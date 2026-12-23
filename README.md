@@ -4,7 +4,7 @@ Go trading framework with three independent process-control planes — strategy 
 
 Design: [docs/DECISIONS.md](docs/DECISIONS.md). Protocols and contracts: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
-> Status: layout only. Every command and package is a stub.
+> Status: active development. All three control planes (STS, MD, TD), the Go strategy SDK with conformance suite, controller, symbol service, and exchange adapters (Binance, OKX, Bybit) are implemented with testnet acceptance tests.
 
 ## Layout
 
