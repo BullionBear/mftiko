@@ -5803,6 +5803,15 @@ type API interface {
 - **pack 填的 `contracts` 加上 C6**：`md.conn` 是 `worker.v1`、`mdctl.v1`、`md.v1`，`td.account` 是 `worker.v1`、`tdctl.v1`、`td.v1`。宣告的 worker 三個都要有；內建的 `latest` 仍只要求前兩個，之前打包的 artifact 照樣能用。
 - **`mftiko-pack -dir`** 打包一整個目錄，給不是單一靜態 binary 的 worker（例如 Python 直譯器加上套件）。`-entrypoint` 是目錄裡的執行檔，要是 ELF：指令稿靠主機上的直譯器，違反 §13.2。裝不進 layer 的項目（socket、指到外面的 symlink）是錯誤，不略過。
 
+### E24-D018 `sources` 在控制平面的處理（E24-06，#578）
+
+- **請求與 spec 的形狀比照策略**：請求寫 `ref`（tag 或 digest），API 解析成 digest 才寫進 spec，回覆是 `digest` 與 `id`。
+- **`source_id` 的算法**：SHA-256 over `repository LF code LF api_id LF params`，取前 8 bytes 的 hex。`params` 是壓縮後的 JSON，不重排 key；放最後，因為只有它可能含換行。
+- **API 在建立時就檢查**：名稱格式與唯一、每個 source 至少有一個 feed 用到、feed 指到的 source 存在、repository 在 allow、manifest 的 `kind` 是 `md.conn`、`contracts` 三個都有。最多 16 個。不檢查那個 MD instance 有沒有開啟 sources：那由 ack 回答。
+- **controller 不信任手寫的 spec**：feed 指到沒宣告的 source、source 重名，都是 `invalid_spec`。漏掉的話，feed 會不聲不響地改用內建。
+- **升級順序是 md-agent、controller、sts-agent、API**。舊的 md-agent 或 controller 不認得 `source`，會當成內建；API 最後升級，宣告就不會在它們之前出現。
+- **console 不加表單，session 頁也不顯示**：宣告寫在 session 檔，比照 inputs（#454 決定不做）。`session show` 在有宣告時多一節 SOURCES：不看它，分不出 feed 用的是哪個實作。
+
 ### E00-D006 專案分三塊，加上獨立的 exchange
 
 | 塊 | 內容 | 位置 | 可見性 |

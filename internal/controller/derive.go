@@ -214,11 +214,16 @@ func providersRetired(spec *sessionv1.SessionSpec, retired map[string]struct{}) 
 
 func (b *builder) running(sess Session) {
 	spec := sess.Spec
+	sources := map[string]*sessionv1.SourceDecl{}
+	for _, s := range spec.GetSources() {
+		sources[s.GetName()] = s
+	}
 	var bindings []*statev1.Binding
 	for _, f := range spec.GetFeeds() {
 		b.putEntry(mdDemandKey(f.GetMdInstance(), sess.ID, "feed/"+f.GetFeed()), b.inst[f.GetMdInstance()].Region, &statev1.DemandEntry{
 			Target:       &statev1.DemandEntry_Feed{Feed: f.GetFeed()},
 			SpecRevision: sess.SpecRev,
+			Source:       proto.CloneOf(sources[f.GetSource()]), // nil is the built-in worker
 		})
 		bindings = append(bindings, &statev1.Binding{
 			Target:   &statev1.Binding_Feed{Feed: f.GetFeed()},
@@ -298,10 +303,22 @@ func terminal(st *statev1.SessionStatus) bool {
 // specInvalid reports a spec N1 refuses (E13-D004, E13-D027). A duplicate feed is the
 // same feed key, a duplicate selector is the same name, and a duplicate
 // account is the same api_id. An instance is usable when its plane label is
-// md for a market-data decl and td for an account.
+// md for a market-data decl and td for an account. A feed's source must be one the spec declares, once
+// (E24-D002): without its declaration the feed would silently go to the built-in worker.
 func specInvalid(spec *sessionv1.SessionSpec, inst map[string]Placement) bool {
+	sources := map[string]struct{}{}
+	for _, s := range spec.GetSources() {
+		if s == nil || s.GetName() == "" || !first(sources, s.GetName()) {
+			return true
+		}
+	}
 	feeds := map[string]struct{}{}
 	for _, f := range spec.GetFeeds() {
+		if name := f.GetSource(); name != "" {
+			if _, ok := sources[name]; !ok {
+				return true
+			}
+		}
 		if f == nil || !first(feeds, f.GetFeed()) || inst[f.GetMdInstance()].Plane != planeMD {
 			return true
 		}

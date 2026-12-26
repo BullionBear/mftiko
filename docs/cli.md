@@ -166,6 +166,30 @@ inputs:
 
 repository 必須在 `allow` 內；不是資料 artifact 或超過 `max_input_bytes`，`session create` exit 10，指到 `/inputs/<i>/…`。流程、上限與帳密見 [operations.md「上傳資料 artifact」](operations.md#上傳資料-artifact)，拉取失敗見 [runbook §3.11](runbook.md#311-input-拉取失敗)。
 
+### 用自己的 MD
+
+feed 可以改用照 PROTOCOL §13 寫的 MD 實作，不用平台內建的。先把它推上 registry，再在 session 檔的 `sources` 宣告，由 feed 的 `source` 指名：
+
+```sh
+mftiko-pack -kind md.conn -bin ./sbe-md -name sbe-md -repo registry:5000/desk/sbe-md -tag v1   # 印出 sha256:…
+```
+
+```yaml
+sources:
+  - name: sbe
+    repository: registry:5000/desk/sbe-md
+    ref: v1                             # tag 或 digest；API 解析成 digest 才寫進 spec
+    params: {streams: [trade]}          # 選填，原樣交給實作
+feeds:
+  - {feed: trade.Binance_Spot_BTCUSDT, md_instance: dev, source: sbe}
+  - {feed: kline_1m.Binance_Spot_BTCUSDT, md_instance: dev}            # 沒寫 source 就是內建
+```
+
+- repository 必須在 `allow` 內，`kind` 必須是 `md.conn`；不合格 `session create` exit 10，指到 `/sources/<i>/…`。
+- 同一個 MD instance 上，repository、digest、`params` 都相同的宣告共用一個 worker，跨 session 也一樣。
+- 同一個 session 裡，一個 feed 只能用一個 source。要比較兩個實作，開兩個 session。
+- `session show` 的 SOURCES 一節列出每個 source 的 `source_id`、digest 與它供應的 feed；DEPENDENCIES 的 REASON 說明還沒 `ready` 的原因，例如 `sources_not_enabled` 是那個 MD instance 還沒開啟（[operations.md「開啟自訂 MD」](operations.md#開啟自訂-md)）。
+
 ## exit code
 
 錯誤訊息同一行印名稱與號碼，例如 `mftiko: not_found (12): ...`，接著是 `detail`、每條 `errors[].path`，以及回應的 `X-Request-Id`（E11-D007、E11-D008）。exit code 依 problem body 的 `code` 決定，不看 HTTP status。

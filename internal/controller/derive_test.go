@@ -203,6 +203,24 @@ func TestDeriveRepairsOneEntry(t *testing.T) {
 	}
 }
 
+// The declaration travels with the demand, so the MD agent needs nothing from the spec (E24-D003).
+func TestDeriveCopiesTheSource(t *testing.T) {
+	spec := sampleSpec()
+	sbe := &sessionv1.SourceDecl{Name: "sbe", Id: "0123456789abcdef", Code: "sha256:x", Repository: "r/sbe", Params: []byte("{}"), ApiId: 7}
+	spec.Sources = []*sessionv1.SourceDecl{sbe}
+	spec.Feeds[0].Source = "sbe"
+	spec.Feeds = append(spec.Feeds, &sessionv1.FeedDecl{Feed: "kline_1m.BinanceUM_Perp_BTCUSDT", MdInstance: "md-jp-1"})
+	v, _ := runningSession(spec)
+	got := byKey(t, controller.Derive(v, places(), deriveNow))
+	declared := asEntry(t, got[state.MDDemandKey("md-jp-1", sessID, "feed/trade.BinanceUM_Perp_BTCUSDT")])
+	if !proto.Equal(declared.GetSource(), sbe) {
+		t.Fatalf("%+v", declared)
+	}
+	if builtin := asEntry(t, got[state.MDDemandKey("md-jp-1", sessID, "feed/kline_1m.BinanceUM_Perp_BTCUSDT")]); builtin.GetSource() != nil {
+		t.Fatalf("%+v", builtin)
+	}
+}
+
 func TestDeriveInvalid(t *testing.T) {
 	base := sampleSpec()
 	cases := []struct {
@@ -220,6 +238,10 @@ func TestDeriveInvalid(t *testing.T) {
 		}},
 		{"duplicate account", func(s *sessionv1.SessionSpec) {
 			s.Accounts = append(s.Accounts, &sessionv1.AccountDecl{Name: "other", ApiId: 7, TdInstance: "td-tw-1"})
+		}},
+		{"undeclared source", func(s *sessionv1.SessionSpec) { s.Feeds[0].Source = "sbe" }},
+		{"duplicate source", func(s *sessionv1.SessionSpec) {
+			s.Sources = []*sessionv1.SourceDecl{{Name: "sbe"}, {Name: "sbe"}}
 		}},
 		{"nil feed", func(s *sessionv1.SessionSpec) { s.Feeds = append(s.Feeds, nil) }},
 	}
