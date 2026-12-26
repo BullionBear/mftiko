@@ -1078,6 +1078,40 @@ components:
             $ref: '#/components/schemas/InputDecl'
         event_log:
           $ref: '#/components/schemas/EventLog'
+        sources:
+          type: array
+          maxItems: 16
+          items:
+            $ref: '#/components/schemas/SourceSelector'
+          description: 這個 session 用到的 MD 實作（E24-D002）。每一項至少要有一個 feed 以 `source` 引用。
+    SourceSelector:
+      type: object
+      description: |
+        一個 MD 的實作：照 PROTOCOL §13 寫的程式。feed 以 `source` 指名；沒有指名的 feed 用內建的實作。
+        同一個 MD instance 上，`repository`、解析出的 digest、`params`、`api_id` 都相同的宣告共用一個 worker（E24-D003）。
+      required: [name, repository, ref]
+      properties:
+        name:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9_-]{0,63}$'
+          description: spec 內唯一。
+          example: sbe
+        repository:
+          type: string
+          description: 完整路徑（registry host 加路徑）。必須在 allow 清單裡，與策略相同（E10-D122）。
+          example: registry.example/desk/binance-sbe-md
+        ref:
+          type: string
+          description: tag 或 digest。tag 由 API 解析成 digest 再寫進 spec（E09-D034）。API 讀 manifest，`kind` 必須是 md.conn。
+        params:
+          type: object
+          additionalProperties: true
+          description: 作者自己的設定，平台不解讀。API 存成緊湊的 JSON bytes，不重排 key。
+          x-go-type: json.RawMessage
+        api_id:
+          allOf:
+            - $ref: '#/components/schemas/APIIDValue'
+          description: 這個實作要用的交易所憑證，是帳號資源的 `api_id`（E24-D006）。不需要就省略。
     StrategySelector:
       type: object
       required: [repository, ref]
@@ -1101,6 +1135,9 @@ components:
           allOf:
             - $ref: '#/components/schemas/InstanceName'
           description: 必填，使用者指定（E10-D032）。必須在 topology 裡、平面是 md。
+        source:
+          type: string
+          description: "`sources` 裡一項的 `name`（E24-D002）。省略就是內建的實作。"
     AccountDeclInput:
       type: object
       required: [name, api_id, td_instance, algo_ids]
@@ -1186,7 +1223,7 @@ components:
     SessionSpecView:
       type: object
       description: etcd 裡的 spec，以 API 的型別呈現。策略已解析成 digest；帳號的 `td_instance` 來自建立 session 的請求（E21-D005）。
-      required: [name, labels, desired_state, strategy, params, feeds, accounts, restart, deps_timeout_s, start_timeout_s, recv_window_ms, grace_ms, limits, inputs, event_log]
+      required: [name, labels, desired_state, strategy, params, feeds, accounts, restart, deps_timeout_s, start_timeout_s, recv_window_ms, grace_ms, limits, inputs, event_log, sources]
       properties:
         name:
           type: string
@@ -1226,6 +1263,32 @@ components:
             $ref: '#/components/schemas/InputDecl'
         event_log:
           $ref: '#/components/schemas/EventLog'
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceDecl'
+    SourceDecl:
+      type: object
+      description: spec 裡的一個 MD 實作。tag 已解析成 digest。
+      required: [name, id, digest, repository]
+      properties:
+        name:
+          type: string
+        id:
+          type: string
+          description: |
+            `source_id`，16 個小寫 hex：`repository`、`digest`、`params`、`api_id` 的 SHA-256 前段（E24-D003）。
+            行情的 subject 與 MD worker 的 key 都帶它。
+        digest:
+          $ref: '#/components/schemas/Digest'
+        repository:
+          type: string
+        params:
+          type: object
+          additionalProperties: true
+          x-go-type: json.RawMessage
+        api_id:
+          $ref: '#/components/schemas/APIIDValue'
     DesiredState:
       type: string
       enum: [running, ended]

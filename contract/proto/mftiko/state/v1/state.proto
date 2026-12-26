@@ -85,6 +85,7 @@ message DemandEntry {
   }
   int64 spec_revision = 10; // 推導自哪一版 session spec；只供除錯，可能來自另一個 cluster，不做比較
   repeated uint32 algo_ids = 11; // 只有帳號項目：同 AccountDecl.algo_ids。TD agent 不讀它（E06-D016）
+  mftiko.session.v1.SourceDecl source = 12; // 只有 feed 項目：FeedDecl.source 指名的宣告，從 spec 原樣抄。不設 = 內建（E24-D003）
 }
 
 // STS 的指派（§3.3）。STS agent 只跑有指派的 session。
@@ -123,7 +124,7 @@ enum EntryState {
 message EntryStatus {
   EntryState state = 1;
   string reason = 2;
-  // feed：完整的 subject（md.v1.f.{inst}.{topic}.{ticker}，E04-D055）。NATS topic 用人讀的名字，不用 UID。selector：成員 subject 的前綴（md.v1.f.{inst}）；
+  // feed：完整的 subject（md.v1.f.{inst}.{topic}.{ticker}，E04-D055；宣告的實作在 {inst} 之後多一段 source_id，E24-D004）。NATS topic 用人讀的名字，不用 UID。selector：成員 subject 的前綴（md.v1.f.{inst}）；
   // 帳號：td.order.{td_instance}.{api_id}。由 provider 決定，訂閱端不自己組（PROTOCOL §7、DECISIONS E01-D006）。
   string subject = 3;
   mftiko.common.v1.WorkerRef worker = 4;

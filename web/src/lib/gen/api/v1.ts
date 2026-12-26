@@ -550,6 +550,32 @@ export interface components {
             limits?: components["schemas"]["Limits"];
             inputs?: components["schemas"]["InputDecl"][];
             event_log?: components["schemas"]["EventLog"];
+            /** @description 這個 session 用到的 MD 實作（E24-D002）。每一項至少要有一個 feed 以 `source` 引用。 */
+            sources?: components["schemas"]["SourceSelector"][];
+        };
+        /**
+         * @description 一個 MD 的實作：照 PROTOCOL §13 寫的程式。feed 以 `source` 指名；沒有指名的 feed 用內建的實作。
+         *     同一個 MD instance 上，`repository`、解析出的 digest、`params`、`api_id` 都相同的宣告共用一個 worker（E24-D003）。
+         */
+        SourceSelector: {
+            /**
+             * @description spec 內唯一。
+             * @example sbe
+             */
+            name: string;
+            /**
+             * @description 完整路徑（registry host 加路徑）。必須在 allow 清單裡，與策略相同（E10-D122）。
+             * @example registry.example/desk/binance-sbe-md
+             */
+            repository: string;
+            /** @description tag 或 digest。tag 由 API 解析成 digest 再寫進 spec（E09-D034）。API 讀 manifest，`kind` 必須是 md.conn。 */
+            ref: string;
+            /** @description 作者自己的設定，平台不解讀。API 存成緊湊的 JSON bytes，不重排 key。 */
+            params?: {
+                [key: string]: unknown;
+            };
+            /** @description 這個實作要用的交易所憑證，是帳號資源的 `api_id`（E24-D006）。不需要就省略。 */
+            api_id?: components["schemas"]["APIIDValue"];
         };
         StrategySelector: {
             /**
@@ -568,6 +594,8 @@ export interface components {
             feed: string;
             /** @description 必填，使用者指定（E10-D032）。必須在 topology 裡、平面是 md。 */
             md_instance: components["schemas"]["InstanceName"];
+            /** @description `sources` 裡一項的 `name`（E24-D002）。省略就是內建的實作。 */
+            source?: string;
         };
         AccountDeclInput: {
             name: string;
@@ -632,6 +660,22 @@ export interface components {
             limits: components["schemas"]["Limits"];
             inputs: components["schemas"]["InputDecl"][];
             event_log: components["schemas"]["EventLog"];
+            sources: components["schemas"]["SourceDecl"][];
+        };
+        /** @description spec 裡的一個 MD 實作。tag 已解析成 digest。 */
+        SourceDecl: {
+            name: string;
+            /**
+             * @description `source_id`，16 個小寫 hex：`repository`、`digest`、`params`、`api_id` 的 SHA-256 前段（E24-D003）。
+             *     行情的 subject 與 MD worker 的 key 都帶它。
+             */
+            id: string;
+            digest: components["schemas"]["Digest"];
+            repository: string;
+            params?: {
+                [key: string]: unknown;
+            };
+            api_id?: components["schemas"]["APIIDValue"];
         };
         /** @enum {string} */
         DesiredState: "running" | "ended";

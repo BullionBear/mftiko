@@ -558,6 +558,7 @@ type DemandEntry struct {
 	Target        isDemandEntry_Target `protobuf_oneof:"target"`
 	SpecRevision  int64                `protobuf:"varint,10,opt,name=spec_revision,json=specRevision,proto3" json:"spec_revision,omitempty"` // 推導自哪一版 session spec；只供除錯，可能來自另一個 cluster，不做比較
 	AlgoIds       []uint32             `protobuf:"varint,11,rep,packed,name=algo_ids,json=algoIds,proto3" json:"algo_ids,omitempty"`         // 只有帳號項目：同 AccountDecl.algo_ids。TD agent 不讀它（E06-D016）
+	Source        *v11.SourceDecl      `protobuf:"bytes,12,opt,name=source,proto3" json:"source,omitempty"`                                  // 只有 feed 項目：FeedDecl.source 指名的宣告，從 spec 原樣抄。不設 = 內建（E24-D003）
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -636,6 +637,13 @@ func (x *DemandEntry) GetSpecRevision() int64 {
 func (x *DemandEntry) GetAlgoIds() []uint32 {
 	if x != nil {
 		return x.AlgoIds
+	}
+	return nil
+}
+
+func (x *DemandEntry) GetSource() *v11.SourceDecl {
+	if x != nil {
+		return x.Source
 	}
 	return nil
 }
@@ -875,7 +883,7 @@ type EntryStatus struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	State  EntryState             `protobuf:"varint,1,opt,name=state,proto3,enum=mftiko.state.v1.EntryState" json:"state,omitempty"`
 	Reason string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
-	// feed：完整的 subject（md.v1.f.{inst}.{topic}.{ticker}，E04-D055）。NATS topic 用人讀的名字，不用 UID。selector：成員 subject 的前綴（md.v1.f.{inst}）；
+	// feed：完整的 subject（md.v1.f.{inst}.{topic}.{ticker}，E04-D055；宣告的實作在 {inst} 之後多一段 source_id，E24-D004）。NATS topic 用人讀的名字，不用 UID。selector：成員 subject 的前綴（md.v1.f.{inst}）；
 	// 帳號：td.order.{td_instance}.{api_id}。由 provider 決定，訂閱端不自己組（PROTOCOL §7、DECISIONS E01-D006）。
 	Subject       string        `protobuf:"bytes,3,opt,name=subject,proto3" json:"subject,omitempty"`
 	Worker        *v1.WorkerRef `protobuf:"bytes,4,opt,name=worker,proto3" json:"worker,omitempty"`
@@ -1264,14 +1272,15 @@ const file_mftiko_state_v1_state_proto_rawDesc = "" +
 	"\vincarnation\x18\x04 \x01(\rR\vincarnation\x12\x13\n" +
 	"\x05at_ns\x18\x05 \x01(\x03R\x04atNs\x12\x1d\n" +
 	"\n" +
-	"size_bytes\x18\x06 \x01(\x04R\tsizeBytes\"\xc5\x01\n" +
+	"size_bytes\x18\x06 \x01(\x04R\tsizeBytes\"\xfc\x01\n" +
 	"\vDemandEntry\x12\x14\n" +
 	"\x04feed\x18\x01 \x01(\tH\x00R\x04feed\x12=\n" +
 	"\bselector\x18\x02 \x01(\v2\x1f.mftiko.session.v1.SelectorDeclH\x00R\bselector\x12\x17\n" +
 	"\x06api_id\x18\x03 \x01(\x03H\x00R\x05apiId\x12#\n" +
 	"\rspec_revision\x18\n" +
 	" \x01(\x03R\fspecRevision\x12\x19\n" +
-	"\balgo_ids\x18\v \x03(\rR\aalgoIdsB\b\n" +
+	"\balgo_ids\x18\v \x03(\rR\aalgoIds\x125\n" +
+	"\x06source\x18\f \x01(\v2\x1d.mftiko.session.v1.SourceDeclR\x06sourceB\b\n" +
 	"\x06target\"\xa0\x02\n" +
 	"\rSessionDemand\x129\n" +
 	"\adesired\x18\x01 \x01(\x0e2\x1f.mftiko.session.v1.DesiredStateR\adesired\x12\x14\n" +
@@ -1373,9 +1382,10 @@ var file_mftiko_state_v1_state_proto_goTypes = []any{
 	(*v1.Condition)(nil),       // 14: mftiko.common.v1.Condition
 	(*v1.ExitInfo)(nil),        // 15: mftiko.common.v1.ExitInfo
 	(*v11.SelectorDecl)(nil),   // 16: mftiko.session.v1.SelectorDecl
-	(v11.DesiredState)(0),      // 17: mftiko.session.v1.DesiredState
-	(*v1.WorkerRef)(nil),       // 18: mftiko.common.v1.WorkerRef
-	(*Universe)(nil),           // 19: mftiko.state.v1.Universe
+	(*v11.SourceDecl)(nil),     // 17: mftiko.session.v1.SourceDecl
+	(v11.DesiredState)(0),      // 18: mftiko.session.v1.DesiredState
+	(*v1.WorkerRef)(nil),       // 19: mftiko.common.v1.WorkerRef
+	(*Universe)(nil),           // 20: mftiko.state.v1.Universe
 }
 var file_mftiko_state_v1_state_proto_depIdxs = []int32{
 	4,  // 0: mftiko.state.v1.Account.settings:type_name -> mftiko.state.v1.AccountSettings
@@ -1384,20 +1394,21 @@ var file_mftiko_state_v1_state_proto_depIdxs = []int32{
 	15, // 3: mftiko.state.v1.SessionStatus.last_exit:type_name -> mftiko.common.v1.ExitInfo
 	6,  // 4: mftiko.state.v1.SessionStatus.state_out:type_name -> mftiko.state.v1.StateSnapshot
 	16, // 5: mftiko.state.v1.DemandEntry.selector:type_name -> mftiko.session.v1.SelectorDecl
-	17, // 6: mftiko.state.v1.SessionDemand.desired:type_name -> mftiko.session.v1.DesiredState
-	9,  // 7: mftiko.state.v1.SessionDemand.bindings:type_name -> mftiko.state.v1.Binding
-	10, // 8: mftiko.state.v1.Binding.status:type_name -> mftiko.state.v1.EntryStatus
-	1,  // 9: mftiko.state.v1.EntryStatus.state:type_name -> mftiko.state.v1.EntryState
-	18, // 10: mftiko.state.v1.EntryStatus.worker:type_name -> mftiko.common.v1.WorkerRef
-	19, // 11: mftiko.state.v1.EntryStatus.universe:type_name -> mftiko.state.v1.Universe
-	18, // 12: mftiko.state.v1.WorkerStatus.worker:type_name -> mftiko.common.v1.WorkerRef
-	15, // 13: mftiko.state.v1.WorkerStatus.last_exit:type_name -> mftiko.common.v1.ExitInfo
-	14, // 14: mftiko.state.v1.WorkerStatus.conditions:type_name -> mftiko.common.v1.Condition
-	15, // [15:15] is the sub-list for method output_type
-	15, // [15:15] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	17, // 6: mftiko.state.v1.DemandEntry.source:type_name -> mftiko.session.v1.SourceDecl
+	18, // 7: mftiko.state.v1.SessionDemand.desired:type_name -> mftiko.session.v1.DesiredState
+	9,  // 8: mftiko.state.v1.SessionDemand.bindings:type_name -> mftiko.state.v1.Binding
+	10, // 9: mftiko.state.v1.Binding.status:type_name -> mftiko.state.v1.EntryStatus
+	1,  // 10: mftiko.state.v1.EntryStatus.state:type_name -> mftiko.state.v1.EntryState
+	19, // 11: mftiko.state.v1.EntryStatus.worker:type_name -> mftiko.common.v1.WorkerRef
+	20, // 12: mftiko.state.v1.EntryStatus.universe:type_name -> mftiko.state.v1.Universe
+	19, // 13: mftiko.state.v1.WorkerStatus.worker:type_name -> mftiko.common.v1.WorkerRef
+	15, // 14: mftiko.state.v1.WorkerStatus.last_exit:type_name -> mftiko.common.v1.ExitInfo
+	14, // 15: mftiko.state.v1.WorkerStatus.conditions:type_name -> mftiko.common.v1.Condition
+	16, // [16:16] is the sub-list for method output_type
+	16, // [16:16] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_mftiko_state_v1_state_proto_init() }
