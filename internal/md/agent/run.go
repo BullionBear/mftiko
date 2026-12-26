@@ -40,9 +40,14 @@ type Config struct {
 	Conn    string // mftiko-md-conn on the host, for development and tests; ignored when Worker is set
 	// Worker is where every new spawn gets the conn worker (P9): a *latest.Source in production (E12-D010). Run
 	// starts its goroutine. Nil runs Conn.
-	Worker    latest.Launcher
-	ShimEnv   []string
-	WorkerEnv []string // MFTIKO_NATS_URL and MFTIKO_NATS_CREDS for the conn worker
+	Worker latest.Launcher
+	// Sources runs the implementations session specs declare (E24-D002). Nil rejects their feeds with
+	// ReasonSourcesOff. A Run method, when it has one, is started like the Worker's.
+	Sources     Sources
+	SourceEnv   []string    // MFTIKO_NATS_URL for a declared worker; its credentials come in Init
+	SourceCreds SourceCreds // a NATS user per spawn of a declared worker
+	ShimEnv     []string
+	WorkerEnv   []string // MFTIKO_NATS_URL and MFTIKO_NATS_CREDS for the conn worker
 	// JournalDir is where each conn worker appends a journal. Tests set it; production leaves it empty.
 	JournalDir string
 	// ExtraEnv is appended to one worker's environment at launch. Tests use it to crash the first spawn.
@@ -115,10 +120,14 @@ func Run(ctx context.Context, cfg Config) error {
 	if src, ok := worker.(interface{ Run(context.Context) }); ok {
 		go src.Run(mctx)
 	}
+	if src, ok := cfg.Sources.(interface{ Run(context.Context) }); ok {
+		go src.Run(mctx)
+	}
 	epochs := &epochTable{}
 	prog := &Program{
 		Worker: worker, Instance: cfg.Instance, Env: cfg.WorkerEnv, JournalDir: cfg.JournalDir,
 		ExtraEnv: cfg.ExtraEnv, Epoch: term.Epoch, epochs: epochs,
+		Sources: cfg.Sources, SourceEnv: cfg.SourceEnv, Creds: cfg.SourceCreds,
 	}
 	f := fleet.New(fleet.Config[Spec, Live]{
 		Plane: state.PlaneMD, Instance: cfg.Instance, Epoch: term.Epoch(), Release: cfg.Release,
@@ -126,20 +135,21 @@ func Run(ctx context.Context, cfg Config) error {
 		Started: cfg.Started, Log: cfg.Log,
 	})
 	defer f.Close()
-	policy := cfg.Policy
-	if policy == nil {
-		policy = agent.Always{Backoff: agent.Backoff{Min: time.Second, Max: 30 * time.Second}, Beat: 30 * time.Second}
+	pol := cfg.Policy
+	if pol == nil {
+		pol = policy{agent.Always{Backoff: agent.Backoff{Min: time.Second, Max: 30 * time.Second}, Beat: 30 * time.Second}}
 	}
 	p := &plane{
 		inst: cfg.Instance, linger: cfg.Linger, markets: cfg.Markets,
 		overrides: cfg.Overrides, get: reader, w: term, log: cfg.Log, now: cfg.Now, pending: worker.Pending,
+		sources: cfg.Sources,
 	}
 	if g, ok := worker.(interface{ GC() error }); ok {
 		p.gc = g.GC
 	}
 	return runner.Run(ctx, runner.Config[Entry, Spec, Live]{
 		Term: term, Demand: m, Statuses: reader, Decode: Decode, Planner: p,
-		Policy: policy, Fleet: &reporting{Fleet: f, epochs: epochs},
+		Policy: pol, Fleet: &reporting{Fleet: f, epochs: epochs},
 		Commit: p.commit, Sync: p.sync, Conditions: workerConditions, Release: cfg.Release, WorkDir: cfg.WorkDir,
 		LogRetain: runner.EffectiveLogRetain(cfg.LogRetain),
 		Resync:    cfg.Resync, StaleAfter: cfg.StaleAfter, LiveRetry: cfg.LiveRetry, Log: cfg.Log, Now: cfg.Now,
@@ -194,6 +204,7 @@ type plane struct {
 	log       zerolog.Logger
 	now       func() time.Time
 	pending   func() string // why a new conn worker cannot start (E12-D009); "" when it can
+	sources   Sources       // nil: declared sources are rejected
 	gc        func() error  // disk GC once per reconcile when the worker comes from the registry (E12-D015)
 
 	loaded   bool
@@ -222,7 +233,7 @@ func (p *plane) clock() time.Time {
 // commit places the demand, writes placements, then publishes the plan. A failure leaves the
 // previous plan in place. The etcd write happens before that publish (E01-D010). Symbol status is
 // the conn worker's concern.
-func (p *plane) commit(ctx context.Context, d agent.Demand[Entry], _ map[agent.WorkerKey]agent.Observed) error {
+func (p *plane) commit(ctx context.Context, d agent.Demand[Entry], observed map[agent.WorkerKey]agent.Observed) error {
 	if !p.loaded {
 		if err := p.load(ctx); err != nil {
 			return err
@@ -234,6 +245,7 @@ func (p *plane) commit(ctx context.Context, d agent.Demand[Entry], _ map[agent.W
 		return err
 	}
 	p.snap = snapshot{Atoms: next.Atoms, Linger: next.Linger}
+	p.holdSources(next.Plans, observed)
 	p.outcomes, p.plans = next.Outcomes, next.Plans
 	p.log.Debug().Int("feeds", len(next.Atoms)).Int("conns", len(next.Plans)).Msg("placement committed")
 	p.gcArtifacts()
