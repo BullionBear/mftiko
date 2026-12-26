@@ -870,12 +870,21 @@ export interface components {
         };
         AccountCreate: {
             name: string;
-            /** @description `GET /account-kinds` 裡 `supported` 的種類。`exchange` 由這個種類推出。 */
+            /**
+             * @description `GET /account-kinds` 裡 `supported` 的種類，`exchange` 由它推出。
+             *     也可以是平台不認得的名字（大寫字母開頭的 ASCII 英數字，最多 64 個），這時要另外寫 `exchange`（E24-D024）。
+             */
             kind: string;
+            /**
+             * @description 交易所，小寫，跟內建的 `binance`、`okx` 同一種寫法。只有平台不認得的 `kind` 才寫，而且必須寫；內建的種類寫了會被拒絕（E24-D024）。
+             * @example ibkr
+             */
+            exchange?: string;
             /** @description 去掉前後空白後 1 到 64 字元，建立之後不能改（E21-D008、E21-D025）。 */
             exch_account_uid: string;
             credentials: components["schemas"]["Credentials"];
             settings?: components["schemas"]["AccountSettings"];
+            worker?: components["schemas"]["AccountWorkerSelector"];
         };
         AccountUpdate: {
             revision: components["schemas"]["Revision"];
@@ -884,23 +893,52 @@ export interface components {
             exch_account_uid?: string;
             credentials?: components["schemas"]["Credentials"];
             settings?: components["schemas"]["AccountSettings"];
+            /**
+             * @description 省略則不變，`null` 是改回內建的實作（E24-D023）。改了之後，正在跑的 worker 會換成新的（E24-D025）。
+             *     平台不認得的 `kind` 沒有內建的實作，`null` 之後只能當 MD 的憑證（E24-D024）。
+             */
+            worker?: components["schemas"]["AccountWorkerSelector"] | null;
+        };
+        /** @description 這個帳號的 TD 實作：照 PROTOCOL §14 寫的程式。沒有宣告就用內建的（E24-D011、E24-D023）。 */
+        AccountWorkerSelector: {
+            /**
+             * @description 完整路徑（registry host 加路徑）。必須在 allow 清單裡，與策略相同（E10-D122）。
+             * @example registry.example/desk/ibkr-td
+             */
+            repository: string;
+            /** @description tag 或 digest。tag 由 API 解析成 digest 才存。API 讀 manifest，`kind` 必須是 td.account。 */
+            ref: string;
+            /** @description 作者自己的設定，平台不解讀。它是明文，不要放憑證。 */
+            params?: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description 帳號上宣告的 TD 實作。tag 已解析成 digest。 */
+        AccountWorker: {
+            repository: string;
+            digest: components["schemas"]["Digest"];
+            params?: {
+                [key: string]: unknown;
+            };
         };
         /**
          * @description 不含憑證、密文或指紋（E10-D063）。沒有 `td_instance`：同一個帳號可以在多個 TD instance 上各有一份副本（E21-D052、E21-D006）。
          *     沒有 `region`：它以前是單一 `td_instance` 的 region（E21-D054）。
          *     `revision` 是 Postgres 的 CAS 序號，從 1 起，成功的更新與軟刪除加 1，不是 etcd 的 `mod_revision`（E21-D027）。
-         *     `exchange` 由 kind 的 registry 推出，不另存（E21-D008、E21-D031）。回應會帶 `exchange` 與 `exch_account_uid`。
+         *     `exchange` 由 kind 的 registry 推出，不另存（E21-D008、E21-D031）；平台不認得的 kind 是建立時寫的（E24-D024）。
+         *     回應會帶 `exchange` 與 `exch_account_uid`。
          *     `deleted_at` 只有軟刪除之後才有。
          */
         Account: {
             api_id: components["schemas"]["APIIDValue"];
             name: string;
             kind: string;
-            /** @description 由 kind 推出的交易所（E21-D008）。回應會帶。 */
+            /** @description 由 kind 推出的交易所，或建立時寫的（E21-D008、E24-D024）。回應會帶。 */
             exchange?: string;
             /** @description 交易所帳戶識別（E21-D008、E21-D025）。回應會帶。 */
             exch_account_uid?: string;
             settings: components["schemas"]["AccountSettings"];
+            worker?: components["schemas"]["AccountWorker"];
             revision: components["schemas"]["Revision"];
             /**
              * Format: date-time

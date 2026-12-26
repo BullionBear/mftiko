@@ -20,6 +20,14 @@ message Account {
   bytes sealed_credentials = 3; // AccountCredentials 以 TD instance 的公鑰封裝（E06-D013、§3.6）；etcd 裡不放明文
   AccountSettings settings = 4;
   bool enabled = 5;
+  AccountWorker worker = 6; // 這個帳號的 TD 實作（E24-D023）。不設就是內建的
+}
+
+// 一個宣告的 TD 實作（PROTOCOL §14.1）。API 把交易員寫的 ref 解析成 digest 才寫進來。
+message AccountWorker {
+  string repository = 1; // 拉取用的 OCI repository，含 host
+  string code = 2;       // OCI image digest（"sha256:…"）
+  bytes params = 3;      // 作者自己的設定，JSON 物件，平台不解讀。明文，不放憑證
 }
 
 // sealed_credentials 封裝前的明文（E06-D013）。只在封裝工具、API server 與 TD agent 的記憶體裡；不進 etcd、不進 log。

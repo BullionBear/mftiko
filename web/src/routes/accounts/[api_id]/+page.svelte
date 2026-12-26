@@ -337,6 +337,17 @@
 				{detail.account.exch_account_uid ?? '—'}
 				{@render fieldError('/exch_account_uid')}
 			</dd>
+			<dt>TD worker</dt>
+			<dd>
+				{#if detail.account.worker}
+					<span class="mono">{detail.account.worker.repository}@{detail.account.worker.digest}</span>
+					{#if detail.account.worker.params}
+						<pre>{JSON.stringify(detail.account.worker.params, null, 2)}</pre>
+					{/if}
+				{:else}
+					built-in
+				{/if}
+			</dd>
 			{#if detail.account.deleted_at}
 				<dt>Deleted</dt>
 				<dd>{detail.account.deleted_at}</dd>
@@ -469,6 +480,15 @@
 	.field-error {
 		color: var(--danger);
 		font-size: 0.9rem;
+	}
+
+	dd pre {
+		margin: 0.3rem 0 0;
+		overflow-x: auto;
+	}
+
+	dd .mono {
+		overflow-wrap: anywhere;
 	}
 
 	.banner-error {

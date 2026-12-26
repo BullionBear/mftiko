@@ -5865,7 +5865,7 @@ type API interface {
 ### E24-D024 平台不認得的帳號種類（E24-11，#583）
 
 - **`kind` 仍是必填。** 是內建的名字時，檢查照舊：`key_type`、`passphrase`、由 registry 推出的 `exchange`。內建種類也可以帶 `worker`，例如換一個 Binance 的下單程式。
-- **不是內建的名字時，必須另外給 `exchange`**，PMS 要靠它分辨帳戶（E21-D008）。名字與 venue 同樣是 CamelCase ASCII。憑證只檢查 `key` 與 `secret` 不是空的，怎麼解讀由實作決定；`key_type` 仍是 `hmac` 或 `ed25519`，帳號密碼這一類填 `hmac`。
+- **不是內建的名字時，必須另外給 `exchange`**，PMS 要靠它分辨帳戶（E21-D008）。名字與 venue 同樣是 CamelCase ASCII，`exchange` 是小寫，跟 registry 的 `binance` 一樣。憑證只檢查 `key` 與 `secret` 不是空的，怎麼解讀由實作決定；`key_type` 仍是 `hmac` 或 `ed25519`，帳號密碼這一類填 `hmac`。
 - 內建種類不收 `exchange`：兩個來源可能不一致。之後平台內建了同名的種類，就以 registry 為準。
 - 不認得的種類可以沒有 `worker`：這樣的帳號只能當 `sources` 的憑證（E24-D006），放進 session 的 `accounts` 時建立就回 400，不等 TD agent 拒絕。
 - 改 `worker` 時不會換種類：`kind` 封在憑證裡，建立之後不能改。

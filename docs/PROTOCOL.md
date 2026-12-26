@@ -49,7 +49,7 @@ Market 頁 `/market` 唯讀列出 MD instance，以及各 instance 上 kind 為 
 
 `cmd/mftiko` 只對 API 說話，用 `contract/gen/api/v1` 的 Go client（E11-D001、E10-D003）。`mftiko-pack` 與 `mftiko-seal` 維持獨立工具。命令列是標準庫 `flag`，分派 `mftiko <資源> <動作>`，另有單字命令 `login`、`whoami`、`help`；不加 cobra，一期不做 shell 補全（E11-D002）。設定檔是 `~/.config/mftiko/config.yaml`，可以有多組具名 context。`--context` 與 `MFTIKO_CONTEXT` 選擇；兩個都設時必須相同，都沒設就拒絕，不挑預設 context。檔案權限寬於 0600 就拒絕讀取。token 來自 `MFTIKO_TOKEN` 或該 context，環境變數優先。`login` 例外：token 只從 stdin 讀，`GET /auth/me` 成功才寫進所選 context，失敗不改檔。token 不是旗標，也不出現在輸出與錯誤訊息。`whoami` 只呼叫 `GET /auth/me`。認證只用 `Authorization: Bearer`，不使用 cookie，也不呼叫 `POST /auth/login`（E11-D003、E11-D004、E11-D006）。context 的 `url` 是這個 client 的 server，路徑是 `/api/v1`。TLS 預設驗證；`ca_file` 的 PEM 是唯一信任根，仍檢查主機名。明文 HTTP 要在該 context 設 `insecure_http: true`，否則拒絕（E11-D005）。成功 exit 0，用法與設定錯誤 exit 1，網路錯誤 exit 2。API problem 的 `code` 對到固定 exit code：`validation_failed` 10、`unauthenticated` 11、`not_found` 12、`conflict` 13、`not_terminal` 14、`referenced` 15、`algo_overlap` 16、`region_unavailable` 17、`storage_unavailable` 18、`registry_unavailable` 19、`internal` 20、`invalid_artifact` 21、`logs_unavailable` 22（E14-D008）、`td_pubkey_unavailable` 23（E21-D039）。錯誤輸出同一行寫名稱與號碼，接著 `detail`、每條 `errors[].path`，以及回應的 `X-Request-Id`。exit code 看 body 的 `code`，不看 HTTP status（E11-D007、E11-D008）。預設是表格，時間用本地時區；`-o json` 原樣寫出 API 的 JSON。HTTP 逾時預設 30 秒，`--timeout` 可改。`User-Agent` 是 `mftiko-cli/<版本>`。沒有 body 的請求不補 `Content-Type`（E10-D110）。刪除類命令在 TTY 上詢問，提示 `[y/N]`，只接受 `y` 或 `Y`；`--yes` 在 TTY 上不跳過詢問。非 TTY 沒有 `--yes` 就拒絕（exit 1），不讀 stdin。確認函式給 E11-04、E11-06 用（E11-D009）。唯讀查詢是 `mftiko strategy list <repository>`、`mftiko instance list`、`mftiko instance show <name>`、`mftiko instance retire <name>`、`mftiko account-kind list`（E11-D010–E11-D013）。strategy list 預設自動翻完全部頁，每一頁請求的 limit 是 1000；`--limit N` 限制總筆數；`--cursor` 只取那一頁。自動翻頁的 `-o json` 合併成單一 `{"items":[...]}`，`unavailable_regions` 取各頁聯集，不帶 `next_cursor`；指定 `--cursor` 時照 E11-D008 原樣輸出該頁。有 `unavailable_regions` 或 `controller_absent` 時 stderr 警告一次，並列出缺少的 region，exit code 不變。單一資源 503 是 `region_unavailable`（exit 17）。`registry_unavailable`（exit 19）的訊息明寫為 registry 連線問題。strategy list 印每個 tag 與完整 digest，digest 等於回應 `latest` 的列標 `latest`（該 tag 不在這一頁也標）。自動翻頁的 `-o json` 另保留 `repository` 與 `latest`（E10-D121）。session show 的短 digest 仍是前 7 碼（不含 `sha256:` 前綴）。instance 的表格含平面、agent 是否在、以及 `last_known`。account-kind 的表格含 `trades`、`key_types`、`passphrase`、`supported`。
 
-`mftiko account list`、`show <api_id>`、`create`、`update <api_id>`、`delete <api_id>` 管理交易帳號（E11-D014–E11-D018）。憑證只從 `-key-file`、`-secret-file`、`-passphrase-file` 讀，旗標值是路徑；`-` 表示 stdin，最多一個。TTY 上沒給的必要檔案改為不回顯的互動輸入：HMAC 的 key、secret、passphrase 各讀一行，ed25519 的 secret 讀到 EOF。ed25519 的 secret 原樣送出（含換行）；HMAC 的值只去掉結尾一個換行，CR LF 算一個。`key_types` 只有一種時用那一種；多於一種時 `-key-type` 必須是其中之一，這個值不是憑證。送出前讀 `/account-kinds`。`supported` 為 false，或種類不在清單裡，client 不送出，exit 10，訊息與 API 的 400 相同（`/kind` 的 reason 是 `is not accepted`）。必要欄位依 `key_types` 與 `passphrase`：passphrase 為 true 則必填，為 false 則不能帶，key 與 secret 不可為空。`account create` 的 `-name`、`-kind`、`-exch-account-uid` 必填。`-td-instance` 不再接受（E21-D052）。`-exch-account-uid` 是交易所帳戶識別，CLI 去掉前後空白後送出（E21-D025）。`account list` 與 `account show` 接受 `-include-deleted true`，送出 `include_deleted=true`（E21-D012）。`account list` 也不再接受 `-td-instance`。`account update` 先讀 `revision`，再以 body 的 `revision` CAS。給了任一憑證檔就換成完整的一組；一組都沒給就不送 `credentials`，沿用原密文（E10-D062）。單獨的 `-key-type` 是用法錯誤。409 `conflict` 不自動重試，exit 13，stderr 提示重新執行。`account delete` 帶讀到的 `revision`，確認用 E11-D009；409 `referenced` 列出 `referenced_by` 的 session，exit 15。stdout、stderr、錯誤與 `-v` 的 `X-Request-Id` 都不含憑證。`account list` 沿用 E11-D010–E11-D012：預設每頁 `limit=1000` 並翻到沒有 `next_cursor`；`-limit N` 限制總筆數；`-cursor` 只取該頁，`-o json` 原樣寫出。自動翻頁的 `-o json` 合併成單一物件，`items` 串接，`freshness.unavailable_regions` 是各頁聯集，`freshness.controller_absent` 是各頁的或，不帶 `next_cursor`。有 `unavailable_regions` 或 `controller_absent` 時 stderr 只警告一次（`mftiko: warning: unavailable regions: <名，排序後以逗號空格隔開>`、`mftiko: warning: controller absent`），exit code 不變。
+`mftiko account list`、`show <api_id>`、`create`、`update <api_id>`、`delete <api_id>` 管理交易帳號（E11-D014–E11-D018）。憑證只從 `-key-file`、`-secret-file`、`-passphrase-file` 讀，旗標值是路徑；`-` 表示 stdin，最多一個。TTY 上沒給的必要檔案改為不回顯的互動輸入：HMAC 的 key、secret、passphrase 各讀一行，ed25519 的 secret 讀到 EOF。ed25519 的 secret 原樣送出（含換行）；HMAC 的值只去掉結尾一個換行，CR LF 算一個。`key_types` 只有一種時用那一種；多於一種時 `-key-type` 必須是其中之一，這個值不是憑證。送出前讀 `/account-kinds`。`supported` 為 false，或種類不在清單裡，client 不送出，exit 10，訊息與 API 的 400 相同（`/kind` 的 reason 是 `is not accepted`）。必要欄位依 `key_types` 與 `passphrase`：passphrase 為 true 則必填，為 false 則不能帶，key 與 secret 不可為空。`account create` 的 `-name`、`-kind`、`-exch-account-uid` 必填。`-td-instance` 不再接受（E21-D052）。`-exch-account-uid` 是交易所帳戶識別，CLI 去掉前後空白後送出（E21-D025）。`account list` 與 `account show` 接受 `-include-deleted true`，送出 `include_deleted=true`（E21-D012）。`account list` 也不再接受 `-td-instance`。`account update` 先讀 `revision`，再以 body 的 `revision` CAS。給了任一憑證檔就換成完整的一組；一組都沒給就不送 `credentials`，沿用原密文（E10-D062）。單獨的 `-key-type` 是用法錯誤。`create` 與 `update` 的 `-worker REPOSITORY:TAG`（或 `@DIGEST`）與 `-worker-params FILE` 宣告自己的 TD 實作，`update -worker none` 送 `null`，改回內建（E24-D023，草案）。清單裡沒有的種類要加 `-exchange` 才送得出去，這時 `-key-type` 必填（E24-D024，草案）。409 `conflict` 不自動重試，exit 13，stderr 提示重新執行。`account delete` 帶讀到的 `revision`，確認用 E11-D009；409 `referenced` 列出 `referenced_by` 的 session，exit 15。stdout、stderr、錯誤與 `-v` 的 `X-Request-Id` 都不含憑證。`account list` 沿用 E11-D010–E11-D012：預設每頁 `limit=1000` 並翻到沒有 `next_cursor`；`-limit N` 限制總筆數；`-cursor` 只取該頁，`-o json` 原樣寫出。自動翻頁的 `-o json` 合併成單一物件，`items` 串接，`freshness.unavailable_regions` 是各頁聯集，`freshness.controller_absent` 是各頁的或，不帶 `next_cursor`。有 `unavailable_regions` 或 `controller_absent` 時 stderr 只警告一次（`mftiko: warning: unavailable regions: <名，排序後以逗號空格隔開>`、`mftiko: warning: controller absent`），exit code 不變。
 
 `mftiko session create -f <file>` 從一份 session 檔建立 session（E11-D019–E11-D023）。檔案與 `SessionCreate` 一對一（snake_case）。YAML 與 JSON 都接受，`-f -` 讀 stdin，三者走同一個 `gopkg.in/yaml.v3` 節點解析器；JSON 視為 YAML 子集。所有數字保留原文、不經 float。重複 key 報錯。會產生非法 JSON 或語意不清的數字（`0755` 這類前導零、`0x1F`、`0o17`、`.inf`、`.nan`）報錯並指出行號，要求加引號，不猜成八進位或十六進位。布林照 YAML 1.2：只有 `true`／`false` 是布林（YAML 1.2 的 `true`、`True`、`TRUE`、`false`、`False`、`FALSE`），`no`、`on`、`yes`、`off` 等一律為字串，不警告。client 只確認檔案能成為合法 JSON，不重複 API 的驗證（E10-D012）。每次執行產生一個 UUID 當 `Idempotency-Key`，`-idempotency-key` 可指定。只在連線失敗或逾時時重試，最多 3 次，間隔 1 秒、2 秒、4 秒，沿用同一個 key 與同一份 body。同 key、不同 body 的 409 `conflict` 說明「此 key 已用於不同內容」並印出 key。錯誤輸出一律附上這個 key。API 的 JSON Pointer 依節點位置對回檔案，印 `檔名:行:欄 路徑 訊息`；對不到時只印路徑。建立成功印 `session_id` 與 API 解析到的策略 digest。`-o json` 原樣寫出 API 的 JSON。
 
@@ -614,6 +614,14 @@ message Account {
   bytes sealed_credentials = 3; // AccountCredentials 以 TD instance 的公鑰封裝（E06-D013、§3.6）；etcd 裡不放明文。API 投影時以 /td/{inst}/pubkey 封（E21-D004、E21-D005）
   AccountSettings settings = 4;
   bool enabled = 5;
+  AccountWorker worker = 6; // 這個帳號的 TD 實作（E24-D023）。不設就是內建的
+}
+
+// 一個宣告的 TD 實作（PROTOCOL §14.1）。API 把交易員寫的 ref 解析成 digest 才寫進來。
+message AccountWorker {
+  string repository = 1; // 拉取用的 OCI repository，含 host
+  string code = 2;       // OCI image digest（"sha256:…"）
+  bytes params = 3;      // 作者自己的設定，JSON 物件，平台不解讀。明文，不放憑證
 }
 
 // sealed_credentials 封裝前的明文（E06-D013）。只在封裝工具、API server 與 TD agent 的記憶體裡；不進 etcd、不進 log。
@@ -1647,6 +1655,7 @@ message InitPayload {
   string rest_url = 7;
   string stream_url = 8; // 私有 websocket
   bool simulated = 9; // 交易所的模擬交易模式是旗標而不是另一個 host 時（OKX）
+  bytes params = 10; // 帳號的 worker.params，JSON 物件（E24-D023）。內建的 worker 與沒有宣告的都是空的
 }
 
 message Credentials {
@@ -3341,7 +3350,7 @@ TD 的實作宣告在帳號上，不在 session spec：同一個 `(td_instance, 
 ```yaml
 name: ib-main
 kind: IBKR                 # 不是內建的種類，所以要寫 exchange（E24-D024）
-exchange: IBKR
+exchange: ibkr
 exch_account_uid: U1234567
 worker:
   repository: ghcr.io/desk/ibkr-td

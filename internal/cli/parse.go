@@ -136,14 +136,16 @@ show
 
 create
   mftiko account create -name NAME -kind KIND
-      -exch-account-uid UID
+      -exch-account-uid UID [-exchange NAME]
       [-key-type hmac|ed25519]
       [-key-file PATH] [-secret-file PATH] [-passphrase-file PATH]
+      [-worker REPOSITORY:TAG|REPOSITORY@DIGEST] [-worker-params FILE]
 
 update
   mftiko account update <api_id>
       [-key-type hmac|ed25519]
       [-key-file PATH] [-secret-file PATH] [-passphrase-file PATH]
+      [-worker REPOSITORY:TAG|REPOSITORY@DIGEST|none] [-worker-params FILE]
 
 delete
   mftiko account delete <api_id>
@@ -157,6 +159,16 @@ newline. A kind with one key type uses it. A kind with several requires
 none, update keeps the stored ciphertext. -exch-account-uid is required on
 create. Leading and trailing spaces are removed before it is sent. delete asks
 for confirmation.
+
+-worker runs your own TD worker for the account instead of the built-in one
+(PROTOCOL section 14). The API resolves a tag to a digest, so a tag that moves
+later changes nothing: update again to follow it. -worker-params is a JSON
+object in a file; it is stored as plain text, so it is no place for a
+credential. On update, -worker replaces both, and -worker none goes back to the
+built-in worker. A worker that is running is replaced at once.
+
+-exchange registers an account of a kind that account-kind list does not have,
+such as -kind IBKR -exchange ibkr. It needs -key-type, and a -worker to trade.
 `
 
 const sessionHelp = `usage: mftiko session create -f FILE
@@ -302,6 +314,9 @@ type options struct {
 	secretFile     stringOpt
 	passFile       stringOpt
 	keyType        stringOpt
+	exchange       stringOpt
+	worker         stringOpt
+	workerParams   stringOpt
 	file           stringOpt
 	idemKey        stringOpt
 	phase          stringList
@@ -508,6 +523,7 @@ func parseArgs(args []string) (options, []string, error) {
 	var output stringOpt
 	var outputLong stringOpt
 	var name, kind, tdInstance, exchAccountUid stringOpt
+	var exchange, worker, workerParams stringOpt
 	var includeDeleted boolOpt
 	var keyFile, secretFile, passFile, keyType, cursor stringOpt
 	var stsInstance, sessionID, strategyID, createdBy, createdAfter, createdBefore, apiID stringOpt
@@ -544,6 +560,9 @@ func parseArgs(args []string) (options, []string, error) {
 	fs.Var(&secretFile, "secret-file", "file to read the credential secret from")
 	fs.Var(&passFile, "passphrase-file", "file to read the credential passphrase from")
 	fs.Var(&keyType, "key-type", "hmac or ed25519")
+	fs.Var(&exchange, "exchange", "exchange of a kind the platform does not know")
+	fs.Var(&worker, "worker", "declared TD worker, REPOSITORY:TAG or REPOSITORY@DIGEST")
+	fs.Var(&workerParams, "worker-params", "JSON file with the worker's params")
 	fs.Var(&phase, "phase", "session phase; may be repeated")
 	fs.Var(&active, "active", "true or false")
 	fs.Var(&stsInstance, "sts-instance", "STS instance")
@@ -593,6 +612,9 @@ func parseArgs(args []string) (options, []string, error) {
 		secretFile:     secretFile,
 		passFile:       passFile,
 		keyType:        keyType,
+		exchange:       exchange,
+		worker:         worker,
+		workerParams:   workerParams,
 		file:           file,
 		idemKey:        idemKey,
 		phase:          phase,
@@ -653,6 +675,7 @@ var (
 		"name": true, "kind": true, "td-instance": true, "exch-account-uid": true,
 		"include-deleted": true,
 		"key-file":        true, "secret-file": true, "passphrase-file": true, "key-type": true,
+		"exchange": true, "worker": true, "worker-params": true,
 		"limit": true, "cursor": true,
 		"phase": true, "active": true, "sts-instance": true,
 		"session-id": true, "strategy-id": true, "created-by": true, "api-id": true,

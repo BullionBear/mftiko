@@ -26,6 +26,9 @@ func projectionBytes(row accountPublic, sealed []byte) ([]byte, error) {
 		Settings:          &statev1.AccountSettings{CancelOnDisconnectS: row.Cancel},
 		Enabled:           true,
 	}
+	if w := row.Worker; w != nil {
+		rec.Worker = &statev1.AccountWorker{Repository: w.Repository, Code: w.Code, Params: []byte(w.Params)}
+	}
 	b, err := proto.Marshal(rec)
 	if err != nil {
 		return nil, errUnreadable
