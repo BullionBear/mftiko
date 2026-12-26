@@ -2734,7 +2734,7 @@ MD、TD 不按 instance 釘版本（P9）。每次 spawn 取當時的最新：md
   "entrypoint": ["bin/worker"],
   "env": {},
   "sdk": { "lang": "", "version": "" },
-  "contracts": ["worker.v1", "mdctl.v1"]
+  "contracts": ["worker.v1", "mdctl.v1", "md.v1"]
 }
 ```
 
@@ -2747,11 +2747,11 @@ MD、TD 不按 instance 釘版本（P9）。每次 spawn 取當時的最新：md
 | `entrypoint` | 相對於 rootfs 的路徑，不得以 `/` 開頭、不得含 `..`；agent 換算成 `Launch` 的 `path`、`args`（§4.6）。Go 策略是 `["bin/strategy"]`。`md.conn` 與 `td.account` 是 `["bin/worker"]`（E09-D088）。Python SDK 例如 `["python/bin/python3", "-m", "<sdk>.run", "<module>:<Class>"]` |
 | `env` | 放在平台注入的環境變數之前（§4.6）；不得設 `MFTIKO_` 開頭的變數 |
 | `sdk` | SDK 的語言與版本。策略由 `mftiko-pack` 從 binary 填入：binary 嵌有 `mftiko.sdk=<lang> <version>` 加換行（`lang` 是小寫字母開頭的小寫字母與數字；`version` 以數字或 `v` 開頭，由字母、數字、`.`、`+`、`-` 組成），就照它填，例如 Rust SDK 的 `mftiko.sdk=rust 1.2.0` 填成 `{"lang":"rust","version":"1.2.0"}`；同一份可重複出現，內容不同就拒絕打包。沒有這一行才是 Go：`lang` 是 `go`，版本取 buildinfo 裡 `github.com/BullionBear/mftiko` 的版本（例如 `v1.2.0`），Go SDK 不嵌這一行。版本照各 SDK 原樣，不正規化（E09-D099）。自己寫 manifest 的 packer（例如 Python SDK 的）自行填寫。`md.conn` 與 `td.account` 留空，`lang` 與 `version` 都是空字串（E09-D089） |
-| `contracts` | 支援的 C4、C5、C6 契約 major；STS 在 spawn 前比對。策略由 SDK 把這份清單以可辨識字串嵌入 binary（Go SDK 與 `Hello.contracts` 同源；其他語言的單一 binary 照同一格式），`mftiko-pack` 從 binary 讀出填入，不比對 sdk 版本；讀不到就拒絕打包（DECISIONS E09-D035，取代 E09-D012；E09-D099）。非策略 kind 不讀嵌入字串：`md.conn` 固定 `worker.v1`、`mdctl.v1`，`td.account` 固定 `worker.v1`、`tdctl.v1`，pack 依 kind 填入（E09-D089） |
+| `contracts` | 支援的 C4、C5、C6 契約 major；STS 在 spawn 前比對。策略由 SDK 把這份清單以可辨識字串嵌入 binary（Go SDK 與 `Hello.contracts` 同源；其他語言的單一 binary 照同一格式），`mftiko-pack` 從 binary 讀出填入，不比對 sdk 版本；讀不到就拒絕打包（DECISIONS E09-D035，取代 E09-D012；E09-D099）。非策略 kind 不讀嵌入字串：`md.conn` 固定 `worker.v1`、`mdctl.v1`、`md.v1`，`td.account` 固定 `worker.v1`、`tdctl.v1`、`td.v1`，pack 依 kind 填入（E09-D089、E24-D017） |
 
 **相容規則（E09-D093）。** manifest 是 JSON，不經 `buf breaking`，規則寫在這裡。同一個 `schema`（`mftiko.worker.v1`；資料 artifact 的 config 是 `mftiko.data.v1`，§8.4）之內只能新增欄位；新欄位的零值（缺席）必須保持舊的意思。讀的一方忽略不認得的欄位。改名、刪除、改型別或改意思就換 `schema` 字串，讀的一方不認得的 `schema` 一律以 `artifact_bad_manifest` 拒絕。
 
-`mftiko-pack` 的 `-kind` 是 `strategy`、`md.conn` 或 `td.account`，預設 `strategy`；省略時與顯式 `strategy` 相同（E09-D088）。一期只打包 `linux/amd64`（E09-D090，E09-D034 不收 OCI index）。
+`mftiko-pack` 的 `-kind` 是 `strategy`、`md.conn` 或 `td.account`，預設 `strategy`；省略時與顯式 `strategy` 相同（E09-D088）。`md.conn` 與 `td.account` 可以改用 `-dir` 打包一整個目錄，`-entrypoint` 指名裡面的執行檔、`-runtime` 寫語言（E24-D017）。一期只打包 `linux/amd64`（E09-D090，E09-D034 不收 OCI index）。
 
 ### 8.3 主機上的處理
 
@@ -3171,13 +3171,14 @@ feeds:
 
   | 狀態 | `reason` | 意思 |
   |---|---|---|
-  | `PENDING` | `artifact_pulling`、`artifact_unavailable`、`artifact_unauthorized`、`artifact_not_found` | artifact 還沒拉好，繼續重試 |
+  | `PENDING` | `artifact_pulling`、`artifact_unavailable` | artifact 還沒拉好，繼續重試 |
   | `REJECTED` | `artifact_bad_manifest`、`artifact_wrong_kind`、`artifact_contracts_mismatch`、`artifact_platform_mismatch`… | 這個 digest 不能用，換 digest 才會好 |
+  | `REJECTED` | `artifact_not_found`、`artifact_unauthorized` | registry 沒有這個 digest，或帳密不對。修好之後開新的 session |
   | `REJECTED` | `sources_not_enabled` | 這個 MD instance 沒有開啟自訂實作（§13.10） |
 
 ### 13.2 打包與環境
 
-1. **必須**以 §8 的 OCI 格式打包，`kind` 是 `md.conn`，`contracts` 包含 `worker.v1`、`mdctl.v1`、`md.v1`。執行時需要的東西全部放進 artifact，不得假設主機上有任何語言的 runtime。
+1. **必須**以 §8 的 OCI 格式打包，`kind` 是 `md.conn`，`contracts` 包含 `worker.v1`、`mdctl.v1`、`md.v1`。執行時需要的東西全部放進 artifact，不得假設主機上有任何語言的 runtime。單一 binary 用 `mftiko-pack -kind md.conn -bin`；其他語言用 `-dir`，把直譯器與套件一起放進目錄（E24-D017）。
 2. **必須**從 §5.4 的環境變數取得身分與 NATS 位址，不得覆蓋 `MFTIKO_*`。宣告的 worker 沒有 `MFTIKO_NATS_CREDS`：憑證在 `Init` 裡。
 3. **必須**讓自己開的子進程跟著 worker 一起結束（§4.3）。
 4. **建議**把診斷 log 以一行一個 JSON 寫到 stderr，欄位同 §9.1 第 7 條。不得把憑證寫進 log。

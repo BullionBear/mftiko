@@ -14,6 +14,7 @@ import (
 	shimv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/shim/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/platform/agent"
+	"github.com/BullionBear/mftiko/internal/platform/agent/declared"
 )
 
 // A declared source is an MD worker a session spec names by digest (E24-D002). The agent does not read its
@@ -45,6 +46,32 @@ type Sources interface {
 	Ready(decl *sessionv1.SourceDecl) (ok bool, reason string, permanent bool)
 	// Launch is the process of decl, with env added to the artifact's.
 	Launch(decl *sessionv1.SourceDecl, env []string) (*shimv1.Launch, error)
+}
+
+// declaredSources is a declared.Store as Sources.
+type declaredSources struct{ *declared.Store }
+
+// DeclaredSources runs what sessions declare from their registries (E24-D009). Its artifacts are kind md.conn.
+func DeclaredSources(st *declared.Store) Sources { return declaredSources{st} }
+
+func sourceRef(d *sessionv1.SourceDecl) declared.Ref {
+	return declared.Ref{Repository: d.GetRepository(), Digest: d.GetCode()}
+}
+
+func (s declaredSources) Want(decls []*sessionv1.SourceDecl) {
+	refs := make([]declared.Ref, len(decls))
+	for i, d := range decls {
+		refs[i] = sourceRef(d)
+	}
+	s.Store.Want(refs)
+}
+
+func (s declaredSources) Ready(d *sessionv1.SourceDecl) (bool, string, bool) {
+	return s.Store.Ready(sourceRef(d))
+}
+
+func (s declaredSources) Launch(d *sessionv1.SourceDecl, env []string) (*shimv1.Launch, error) {
+	return s.Store.Launch(sourceRef(d), env)
 }
 
 // SourceCreds is a new NATS user for one spawn of a declared worker, allowed only that source's subjects on this

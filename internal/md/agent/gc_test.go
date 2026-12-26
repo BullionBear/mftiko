@@ -17,10 +17,10 @@ func TestCommitGCWarns(t *testing.T) {
 	p := &plane{
 		loaded: true,
 		log:    zerolog.New(&buf).Level(zerolog.WarnLevel),
-		gc: func() error {
+		gc: []func() error{func() error {
 			n++
 			return context.DeadlineExceeded
-		},
+		}},
 	}
 	if err := p.commit(context.Background(), agent.Demand[Entry]{}, nil); err != nil {
 		t.Fatal(err)

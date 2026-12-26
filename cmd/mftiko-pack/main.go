@@ -2,10 +2,14 @@
 // (E09-D002, E09-D035–E09-D041, E09-D085–E09-D090, PROTOCOL §8). It does not build the binary.
 //
 //	mftiko-pack -bin FILE -name NAME -repo REGISTRY/REPOSITORY [-kind strategy|md.conn|td.account] [-tag TAG] [-env K=V]... [-plain-http]
+//	mftiko-pack -kind md.conn|td.account -dir DIR -entrypoint PATH[,ARG]... -runtime NAME -name NAME -repo REGISTRY/REPOSITORY [...]
 //	mftiko-pack data -dir DIR -repo REGISTRY/REPOSITORY [-tag TAG] [-plain-http] [-max-bytes N] [-max-unpacked-bytes N] [-max-unpacked-files N] [-L]
 //
 // -kind defaults to strategy. Success prints the image manifest digest on stdout.
 // For a strategy that digest is StrategyRef.code.
+//
+// -dir packs a whole directory as an MD or TD worker that is not one static binary, for example a Python
+// interpreter with its packages (E24-D017). The entrypoint has to be an executable inside it.
 //
 // data packs a directory into a data artifact for a session's inputs (E15-D001–E15-D005,
 // PROTOCOL §8.4). Success prints the manifest digest on stdout and a summary on stderr.
@@ -25,6 +29,7 @@ import (
 )
 
 const usage = "usage: mftiko-pack -bin FILE -name NAME -repo REGISTRY/REPOSITORY [-kind strategy|md.conn|td.account] [-tag TAG] [-env K=V]... [-plain-http]\n" +
+	"       mftiko-pack -kind md.conn|td.account -dir DIR -entrypoint PATH[,ARG]... -runtime NAME -name NAME -repo REGISTRY/REPOSITORY [-tag TAG] [-env K=V]... [-plain-http]\n" +
 	"       mftiko-pack data -dir DIR -repo REGISTRY/REPOSITORY [-tag TAG] [-plain-http] [-max-bytes N] [-max-unpacked-bytes N] [-max-unpacked-files N] [-L]"
 
 func main() {
@@ -43,6 +48,9 @@ func run(args []string, stdout io.Writer) error {
 	version := fs.Bool("version", false, "print the release and exit")
 	bin := fs.String("bin", "", "worker binary")
 	kind := fs.String("kind", artifact.KindStrategy, "strategy, md.conn, or td.account")
+	dir := fs.String("dir", "", "worker directory, instead of -bin")
+	entry := fs.String("entrypoint", "", "with -dir: the executable inside it, then its arguments, separated by commas")
+	runtime := fs.String("runtime", "", "with -dir: what the worker is written in, for example python")
 	name := fs.String("name", "", "manifest name")
 	repo := fs.String("repo", "", "registry/repository")
 	tag := fs.String("tag", "", "optional tag; the digest does not depend on it")
@@ -62,18 +70,25 @@ func run(args []string, stdout io.Writer) error {
 		_, err := fmt.Fprintln(stdout, buildinfo.String())
 		return err
 	}
-	if fs.NArg() != 0 || *bin == "" || *name == "" || *repo == "" {
+	if fs.NArg() != 0 || (*bin == "") == (*dir == "") || *name == "" || *repo == "" ||
+		(*dir == "") != (*entry == "") || (*dir == "") != (*runtime == "") {
 		return errors.New(usage)
 	}
 	env, err := parseEnv(envArgs)
 	if err != nil {
 		return err
 	}
-	binary, err := os.ReadFile(*bin)
-	if err != nil {
-		return err
+	var img artifact.Image
+	if *dir != "" {
+		img, err = artifact.PackWorkerDir(artifact.WorkerDir{
+			Root: *dir, Kind: *kind, Name: *name, Runtime: *runtime, Entrypoint: strings.Split(*entry, ","), Env: env,
+		})
+	} else {
+		var binary []byte
+		if binary, err = os.ReadFile(*bin); err == nil {
+			img, err = pack(*kind, binary, *name, env)
+		}
 	}
-	img, err := pack(*kind, binary, *name, env)
 	if err != nil {
 		return err
 	}

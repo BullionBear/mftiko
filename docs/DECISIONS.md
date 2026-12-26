@@ -2265,6 +2265,7 @@ Binance 一律以 ed25519 經 WS API 收發單（2026-10-10 定）。E03-D002 �
 ### E09-D089 contracts 與 sdk（E9-10，#288）
 
 - 非策略 kind 的 `contracts` 由 pack 依 kind 填固定清單。conn worker 填 `worker.v1`、`mdctl.v1`，account worker 填 `worker.v1`、`tdctl.v1`，以實際實作的契約為準。`sdk` 留空。
+- **E24-D017 修訂（2026-12-27，#577）：** 各加上 C6 的契約：`md.v1`、`td.v1`。agent 對內建的 `latest` 仍只要求原本兩個。
 
 ### E09-D090 平台與 PR 驗證（E9-10，#288）
 
@@ -5793,6 +5794,14 @@ type API interface {
 - **inbox 前綴是 `_INBOX_md_{source_id}`**，不是平面共用的 `_INBOX_md`：不同作者的 worker 讀不到彼此與內建的回覆。同 account worker 的 `_INBOX_td_{api_id}`（E06-D011）。
 - **md-agent 的旗標是 `-nats-account` 與 `-source-signing-key`**，預設空的。空的就是這個 instance 不跑自訂實作；既有部署升級後不用改設定。
 - **`mftiko-nats-dev -check` 驗證範本**：兩個 source 互相發不到，也發不到內建、別的 instance、`td.order`；user 自己帶權限就連不上。
+
+### E24-D017 依 digest 拉取與打包的細節（E24-05，#577）
+
+- **`internal/platform/agent/declared` 負責宣告的 artifact**，MD 與之後的 TD 共用。內建的 `latest` 不動（E12-D008–E12-D010）。
+- **資料目錄分開**：`${DATA}/declared/`。`latest` 的 GC 會刪掉它不認得的 rootfs，兩邊不能共用一個目錄。GC 的 keep 是宣告裡仍在用的、正在拉的、還有進程在跑的 digest。
+- **401、403、404 的 ack 是 `REJECTED`**，session 立刻以說得出原因的 reason 結束，不等到 `deps_timeout`。但 agent 照退避再試，沒有 session 要用時就忘掉這次失敗：registry 修好之後新的 session 不受舊結果影響。內容不合格的 digest 不再拉。
+- **pack 填的 `contracts` 加上 C6**：`md.conn` 是 `worker.v1`、`mdctl.v1`、`md.v1`，`td.account` 是 `worker.v1`、`tdctl.v1`、`td.v1`。宣告的 worker 三個都要有；內建的 `latest` 仍只要求前兩個，之前打包的 artifact 照樣能用。
+- **`mftiko-pack -dir`** 打包一整個目錄，給不是單一靜態 binary 的 worker（例如 Python 直譯器加上套件）。`-entrypoint` 是目錄裡的執行檔，要是 ELF：指令稿靠主機上的直譯器，違反 §13.2。裝不進 layer 的項目（socket、指到外面的 symlink）是錯誤，不略過。
 
 ### E00-D006 專案分三塊，加上獨立的 exchange
 

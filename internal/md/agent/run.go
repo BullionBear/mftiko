@@ -144,8 +144,10 @@ func Run(ctx context.Context, cfg Config) error {
 		overrides: cfg.Overrides, get: reader, w: term, log: cfg.Log, now: cfg.Now, pending: worker.Pending,
 		sources: cfg.Sources,
 	}
-	if g, ok := worker.(interface{ GC() error }); ok {
-		p.gc = g.GC
+	for _, src := range []any{worker, cfg.Sources} {
+		if g, ok := src.(interface{ GC() error }); ok {
+			p.gc = append(p.gc, g.GC)
+		}
 	}
 	return runner.Run(ctx, runner.Config[Entry, Spec, Live]{
 		Term: term, Demand: m, Statuses: reader, Decode: Decode, Planner: p,
@@ -203,9 +205,9 @@ type plane struct {
 	w         writer
 	log       zerolog.Logger
 	now       func() time.Time
-	pending   func() string // why a new conn worker cannot start (E12-D009); "" when it can
-	sources   Sources       // nil: declared sources are rejected
-	gc        func() error  // disk GC once per reconcile when the worker comes from the registry (E12-D015)
+	pending   func() string  // why a new conn worker cannot start (E12-D009); "" when it can
+	sources   Sources        // nil: declared sources are rejected
+	gc        []func() error // disk GC once per reconcile, of each store that comes from a registry (E12-D015)
 
 	loaded   bool
 	placed   map[string]string // feed hash -> conn, as etcd holds it
@@ -255,11 +257,10 @@ func (p *plane) commit(ctx context.Context, d agent.Demand[Entry], observed map[
 // gcArtifacts collects unpacked worker images once per reconcile (E12-D014, E12-D015). It is local file
 // operations. A failure is a warning. A development binary has no GC.
 func (p *plane) gcArtifacts() {
-	if p.gc == nil {
-		return
-	}
-	if err := p.gc(); err != nil {
-		p.log.Warn().Err(err).Msg("artifact gc")
+	for _, gc := range p.gc {
+		if err := gc(); err != nil {
+			p.log.Warn().Err(err).Msg("artifact gc")
+		}
 	}
 }
 

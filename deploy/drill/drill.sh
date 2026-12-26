@@ -185,6 +185,7 @@ NATS_URL=\$nats
 MFTIKO_NATS_CREDS=/etc/mftiko/md-agent/nats.creds
 MFTIKO_NATS_ACCOUNT=\$acct
 MFTIKO_MD_SOURCE_KEY=/etc/mftiko/md-agent/source-signing.nk
+MFTIKO_PLAIN_HTTP_HOSTS=\$reg
 MFTIKO_MD_ENDPOINTS=/etc/mftiko/md-agent/ws.json
 MFTIKO_MD_REST_ENDPOINTS=/etc/mftiko/md-agent/rest.json
 ENV

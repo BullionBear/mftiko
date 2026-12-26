@@ -89,6 +89,7 @@ agent 的 unit 另外：
 | 三種 agent | `MFTIKO_REGISTRY_CREDS`（可省略） | 空的就是匿名；有帳密時是一份 Docker `config.json`，多個 host 各一筆 `auths`，0600，屬該使用者 |
 | md-agent | `NATS_URL`、`MFTIKO_NATS_CREDS` | creds 檔 `/etc/mftiko/md-agent/nats.creds` |
 | md-agent | `MFTIKO_MD_ENDPOINTS`、`MFTIKO_MD_REST_ENDPOINTS`（可省略） | 空的就是交易所預設 URL；有覆寫時是 JSON 檔的路徑 |
+| md-agent | `MFTIKO_PLAIN_HTTP_HOSTS`（可省略） | 自訂 MD 的 registry 裡走 plain HTTP 的 host，逗號分隔。`sources` 的 `repository` 自帶 host，不看 `MFTIKO_REGISTRY` |
 | md-agent | `MFTIKO_NATS_ACCOUNT`、`MFTIKO_MD_SOURCE_KEY`（可省略） | 開啟自訂 MD（session spec 的 `sources`）才要。account 的公鑰，與種子檔 `/etc/mftiko/md-agent/source-signing.nk`（`mftiko-nats-dev` 的 `keys/md-source-{inst}.nk`）的路徑。這把金鑰只簽得出這個 instance 的自訂 worker（E24-D005）；省略就只跑內建，宣告的 feed 回 `sources_not_enabled` |
 | td-agent、sts-agent | `NATS_URL`、`MFTIKO_NATS_ACCOUNT` | account 的公鑰。簽章種子是固定路徑 `/etc/mftiko/<服務>/nats-signing.nk` |
 | td-agent | `MFTIKO_TD_ENDPOINTS`、`MFTIKO_TD_REST_ENDPOINTS`（可省略） | 同 MD，空的就是預設 |
@@ -1075,7 +1076,7 @@ mftiko-migrate up
 1. **產生金鑰。** 對既有的 NATS 目錄再跑一次 `mftiko-nats-dev -out <目錄> -md-inst <inst>`。既有的金鑰沿用，多出 `keys/md-source-<inst>.nk`，account JWT（`resolver/<account>.jwt`）多一把 scoped signing key。
 2. **換 account JWT。** 把 `resolver/<account>.jwt` 裝到 NATS 主機的 resolver 目錄，重啟 nats-server。NATS 是 core pub/sub，重啟期間的行情與訂單事件會漏，各 client 自己重連；挑沒有 session 在跑的時候做。
 3. **裝金鑰。** `keys/md-source-<inst>.nk` 放到 MD 主機的 `/etc/mftiko/md-agent/source-signing.nk`，0600、屬 `mftiko-md`。
-4. **設定並重啟 md-agent。** env 加上 `MFTIKO_NATS_ACCOUNT` 與 `MFTIKO_MD_SOURCE_KEY=/etc/mftiko/md-agent/source-signing.nk`，`systemctl restart mftiko-md-agent`。正在跑的內建 worker 被收養，不會重啟。
+4. **設定並重啟 md-agent。** 拉下來的自訂 artifact 放在 `/var/lib/mftiko/md-agent/declared/`，帳密用同一份 `MFTIKO_REGISTRY_CREDS`。env 加上 `MFTIKO_NATS_ACCOUNT` 與 `MFTIKO_MD_SOURCE_KEY=/etc/mftiko/md-agent/source-signing.nk`，`systemctl restart mftiko-md-agent`。正在跑的內建 worker 被收養，不會重啟。
 5. **檢查。** `mftiko-nats-dev -check -out <目錄> -url <NATS>` 會簽兩個假的 source，確認它們發不出內建、彼此、別的 instance 的行情，也不能下單。
 
 這把金鑰外洩時，拿到的人能冒充這個 instance 的自訂 MD，碰不到內建行情與帳號。換金鑰：刪掉 `keys/md-source-<inst>.nk` 再從第 1 步做起；用舊金鑰連著的 worker 在 NATS 重啟後連不回來，重啟那些 worker 才會拿到新憑證。

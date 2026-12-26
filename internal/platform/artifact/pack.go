@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/opencontainers/go-digest"
@@ -98,9 +101,23 @@ func PackStrategy(binary []byte, name string, env map[string]string) (Image, err
 	}, nil
 }
 
-// WorkerContracts is the fixed contract list pack writes for a non-strategy kind (E09-D089).
+// WorkerContracts is the fixed contract list pack writes for a non-strategy kind (E09-D089, E24-D017): what a
+// worker of that kind implements, C6 included. An agent asks a declared worker for all of it.
 // strategy is not in the list: a strategy's contracts come from the binary (E09-D035).
 func WorkerContracts(kind string) ([]string, bool) {
+	switch kind {
+	case KindMDConn:
+		return []string{"worker.v1", "mdctl.v1", "md.v1"}, true
+	case KindTDAccount:
+		return []string{"worker.v1", "tdctl.v1", "td.v1"}, true
+	default:
+		return nil, false
+	}
+}
+
+// AgentContracts is what the MD or TD agent asks of its built-in worker's latest artifact: the contracts between
+// the two. An artifact packed before WorkerContracts listed the C6 one still passes.
+func AgentContracts(kind string) ([]string, bool) {
 	switch kind {
 	case KindMDConn:
 		return []string{"worker.v1", "mdctl.v1"}, true
@@ -143,14 +160,81 @@ func PackWorker(binary []byte, kind, name string, env map[string]string) (Image,
 		SDK:        SDK{},
 		Contracts:  append([]string(nil), contracts...),
 	}
+	layer, err := fileLayer(workerEntrypoint, binary)
+	if err != nil {
+		return Image{}, err
+	}
+	return image(m, layer)
+}
+
+// WorkerDir is a worker that is a directory instead of one binary: an interpreter with its packages, or a program
+// with its shared libraries (E24-D017). Entrypoint[0] is an executable inside Root; the host has no runtime for it
+// to lean on (PROTOCOL §9.1), so it has to be a program, not a script.
+type WorkerDir struct {
+	Root       string
+	Kind, Name string
+	Runtime    string   // shown only, for example "python"
+	Entrypoint []string // relative to Root, then the arguments
+	Env        map[string]string
+}
+
+// PackWorkerDir packs a directory into one reproducible OCI image, as PackData lays it out: sorted, mtime 0, uid
+// and gid 0, symlinks kept. An entry a layer cannot carry is an error here, not a skip.
+func PackWorkerDir(w WorkerDir) (Image, error) {
+	contracts, ok := WorkerContracts(w.Kind)
+	switch {
+	case !ok:
+		return Image{}, fmt.Errorf("artifact: kind %q is not md.conn or td.account", w.Kind)
+	case w.Name == "":
+		return Image{}, errors.New("artifact: name is empty")
+	case w.Runtime == "":
+		return Image{}, errors.New("artifact: runtime is empty")
+	}
+	m := Manifest{
+		Schema: Schema, Kind: w.Kind, Name: w.Name, Runtime: w.Runtime,
+		Entrypoint: slices.Clone(w.Entrypoint), Env: w.Env, Contracts: contracts,
+	}
+	if err := m.CheckLaunchFields(); err != nil {
+		return Image{}, err
+	}
+	root, err := filepath.EvalSymlinks(w.Root)
+	if err != nil {
+		return Image{}, err
+	}
+	exe, err := filepath.EvalSymlinks(filepath.Join(root, filepath.FromSlash(m.Entrypoint[0])))
+	if err != nil {
+		return Image{}, fmt.Errorf("artifact: entrypoint: %w", err)
+	}
+	if rel, err := filepath.Rel(root, exe); err != nil || !filepath.IsLocal(rel) {
+		return Image{}, fmt.Errorf("artifact: entrypoint %q leaves the directory", m.Entrypoint[0])
+	}
+	binary, err := os.ReadFile(exe)
+	if err != nil {
+		return Image{}, err
+	}
+	if m.OS, m.Arch, err = elfPlatform(binary); err != nil {
+		return Image{}, fmt.Errorf("artifact: entrypoint %q: %w", m.Entrypoint[0], err)
+	}
+	tree, err := walkData(root, walkOptions{maxFiles: DefaultMaxFiles, maxBytes: DefaultMaxUnpackedBytes})
+	if err != nil {
+		return Image{}, err
+	}
+	if len(tree.skipped) > 0 {
+		s := tree.skipped[0]
+		return Image{}, fmt.Errorf("artifact: %s cannot be packed: %s (%d in all)", s.Path, s.Reason, len(tree.skipped))
+	}
+	var layer bytes.Buffer
+	if err := writeDataGzip(&layer, tree.entries); err != nil {
+		return Image{}, err
+	}
+	return image(m, layer.Bytes())
+}
+
+func image(m Manifest, layer []byte) (Image, error) {
 	if err := m.CheckLaunchFields(); err != nil {
 		return Image{}, err
 	}
 	config, err := marshalManifest(m)
-	if err != nil {
-		return Image{}, err
-	}
-	layer, err := fileLayer(workerEntrypoint, binary)
 	if err != nil {
 		return Image{}, err
 	}

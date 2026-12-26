@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/BullionBear/mftiko/exchange/all"
 	"github.com/BullionBear/mftiko/internal/md/agent"
 	mdconn "github.com/BullionBear/mftiko/internal/md/conn"
+	"github.com/BullionBear/mftiko/internal/platform/agent/declared"
 	"github.com/BullionBear/mftiko/internal/platform/agent/latest"
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
@@ -46,6 +48,7 @@ func main() {
 	endpoints := flag.String("endpoints", "", "JSON object of venue to websocket URL override")
 	restEndpoints := flag.String("rest-endpoints", "", "JSON object of venue to REST URL override for the conn worker's depth snapshot")
 	natsAccount := flag.String("nats-account", "", "the MFTIKO account's public key; required with -source-signing-key")
+	plainHosts := flag.String("plain-http-hosts", "", "comma-separated registry hosts of declared sources that are reached over plain HTTP")
 	sourceKey := flag.String("source-signing-key", "", "seed file of this instance's source signing key, which signs the NATS user of each declared source (E24-D005); empty runs only the built-in worker")
 	linger := flag.Duration("linger", agent.DefaultLinger, "how long an atom with no owners stays subscribed")
 	logRetainDays := flag.Int("log-retain-days", 7, "days to keep logs of worker keys that no longer appear")
@@ -62,7 +65,7 @@ func main() {
 		log.Error().Err(err).Msg("exit")
 		os.Exit(1)
 	}
-	if err := run(ctx, *instance, *topology, *password, *workDir, *shim, worker, *natsURL, *creds, *endpoints, *restEndpoints, *linger, *logRetainDays, sourceFlags{account: *natsAccount, key: *sourceKey}, log); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, *instance, *topology, *password, *workDir, *shim, worker, *natsURL, *creds, *endpoints, *restEndpoints, *linger, *logRetainDays, sourceFlags{account: *natsAccount, key: *sourceKey, plainHosts: *plainHosts, art: art}, log); err != nil && !errors.Is(err, context.Canceled) {
 		log.Error().Err(err).Msg("exit")
 		os.Exit(1)
 	}
@@ -118,6 +121,10 @@ func run(ctx context.Context, instance, topology, password, workDir, shimPath st
 	if err != nil {
 		return err
 	}
+	sources, err := src.store(log)
+	if err != nil {
+		return err
+	}
 	reg := all.Registry()
 	host, err := os.Hostname()
 	if err != nil || host == "" {
@@ -129,14 +136,45 @@ func run(ctx context.Context, instance, topology, password, workDir, shimPath st
 		WorkDir: workDir, Shim: shimPath, Worker: worker,
 		WorkerEnv: workerEnv,
 		Markets:   agent.MarketsFrom(reg), Overrides: overrides,
-		SourceEnv: []string{"MFTIKO_NATS_URL=" + natsURL}, SourceCreds: sourceCreds,
+		SourceEnv: []string{"MFTIKO_NATS_URL=" + natsURL}, SourceCreds: sourceCreds, Sources: sources,
 		Linger: linger, LogRetain: retain, Release: buildinfo.Version, Log: log,
 	})
 }
 
 // sourceFlags are what declared sources need besides the built-in worker's settings (E24-D002).
 type sourceFlags struct {
-	account, key string
+	account, key, plainHosts string
+	art                      latest.Flags
+}
+
+// store is where declared sources are pulled to, or nil when the instance has no signing key. It has a directory of
+// its own under -data: package latest collects what it does not know in its own.
+func (f sourceFlags) store(log zerolog.Logger) (agent.Sources, error) {
+	if f.key == "" {
+		return nil, nil
+	}
+	if f.art.DataDir == "" {
+		return nil, errors.New("-data is required with -source-signing-key")
+	}
+	dir, err := cleanAbs(filepath.Join(f.art.DataDir, "declared"))
+	if err != nil {
+		return nil, err
+	}
+	var hosts []string
+	for _, h := range strings.Split(f.plainHosts, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			hosts = append(hosts, h)
+		}
+	}
+	contracts, _ := artifact.WorkerContracts(artifact.KindMDConn)
+	st, err := declared.New(declared.Config{
+		Credentials: f.art.Credentials, PlainHTTPHosts: hosts, DataDir: dir, Kind: artifact.KindMDConn,
+		Contracts: contracts, MaxBytes: f.art.MaxBytes, Log: log,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return agent.DeclaredSources(st), nil
 }
 
 // creds signs one NATS user per spawn of a declared source, or is nil when the instance has no key for it.
