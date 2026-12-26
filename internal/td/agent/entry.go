@@ -43,10 +43,14 @@ func (d decoder) Decode(key string, value []byte) (Entry, error) {
 		if err := proto.Unmarshal(value, a); err != nil {
 			return Entry{}, errBadAccount
 		}
-		return Entry{Account: &Account{
+		acct := &Account{
 			APIID: id, Kind: a.GetKind(), Sealed: append([]byte(nil), a.GetSealedCredentials()...),
 			Enabled: a.GetEnabled(), CancelOnDisconnectS: a.GetSettings().GetCancelOnDisconnectS(),
-		}}, nil
+		}
+		if w := a.GetWorker(); w != nil {
+			acct.Worker = &Worker{Repository: w.GetRepository(), Code: w.GetCode(), Params: append([]byte(nil), w.GetParams()...)}
+		}
+		return Entry{Account: acct}, nil
 	}
 	return Entry{}, errBadKey
 }

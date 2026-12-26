@@ -29,6 +29,7 @@ type Program struct {
 	Env      []string        // MFTIKO_NATS_URL; the shim adds the control fd and the agent the identity
 	Unseal   Unsealer
 	User     NATSUser
+	Workers  Workers // what runs the accounts that declare a worker; nil runs none
 	// ExtraEnv is appended to one worker's environment. Tests use it.
 	ExtraEnv func(agent.WorkerKey) []string
 }
@@ -36,11 +37,21 @@ type Program struct {
 // CarriesLive is false: TD has no live config, and Init has no live_digest to answer.
 func (*Program) CarriesLive() bool { return false }
 
-// Launch is the account worker the Worker has ready: the latest artifact, or a local binary in development.
-func (p *Program) Launch(key agent.WorkerKey, _ Spec) (*shimv1.Launch, error) {
+// Launch is the declared worker of the account, or the account worker the Worker has ready: the latest artifact, or a
+// local binary in development.
+func (p *Program) Launch(key agent.WorkerKey, spec Spec) (*shimv1.Launch, error) {
+	if spec.held != "" {
+		return nil, errors.New("td: the worker of an earlier agent has ended, and the declared one is not ready")
+	}
 	env := append([]string(nil), p.Env...)
 	if p.ExtraEnv != nil {
 		env = append(env, p.ExtraEnv(key)...)
+	}
+	if spec.Worker != nil {
+		if p.Workers == nil {
+			return nil, errors.New("td: " + ReasonWorkersOff)
+		}
+		return p.Workers.Launch(spec.Worker, env)
 	}
 	return p.Worker.Launch(env)
 }
@@ -59,11 +70,16 @@ func (p *Program) Init(_ agent.WorkerKey, spec Spec, _ Live) (*workerv1.Init, er
 	if err != nil {
 		return nil, errors.New("td: nats user: " + strings.TrimSpace(err.Error()))
 	}
+	var params []byte
+	if spec.Worker != nil {
+		params = spec.Worker.Params
+	}
 	b, err := proto.Marshal(&tdctlv1.InitPayload{
 		ApiId: spec.APIID, Kind: spec.Kind, TdInstance: p.Instance, CancelOnDisconnectS: spec.CancelOnDisconnectS,
 		Credentials: &tdctlv1.Credentials{KeyType: c.KeyType, Key: c.Key, Secret: c.Secret, Passphrase: c.Passphrase},
 		Nats:        &tdctlv1.NatsCredentials{UserJwt: jwt, Seed: seed, InboxPrefix: inbox},
 		RestUrl:     spec.Endpoint.REST, StreamUrl: spec.Endpoint.Stream, Simulated: spec.Endpoint.Simulated,
+		Params: params,
 	})
 	if err != nil {
 		return nil, errors.New("td: init payload does not marshal")

@@ -17,10 +17,10 @@ func TestCommitGCWarns(t *testing.T) {
 	p := &plane{
 		loaded: true,
 		log:    zerolog.New(&buf).Level(zerolog.WarnLevel),
-		gc: func() error {
+		gcs: []func() error{func() error {
 			n++
 			return context.DeadlineExceeded
-		},
+		}},
 	}
 	if err := p.commit(context.Background(), agent.Demand[Entry]{}, nil); err != nil {
 		t.Fatal(err)
@@ -29,7 +29,7 @@ func TestCommitGCWarns(t *testing.T) {
 		t.Fatalf("calls %d log %s", n, buf.String())
 	}
 	buf.Reset()
-	p.gc = nil
+	p.gcs = nil
 	if err := p.commit(context.Background(), agent.Demand[Entry]{}, nil); err != nil {
 		t.Fatal(err)
 	}
