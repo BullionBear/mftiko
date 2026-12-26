@@ -301,6 +301,31 @@ func TestTakeLeavesNoGap(t *testing.T) {
 	}
 }
 
+// The replacement took the feed and died, and the old connection is still there: the feed waits for a third one, since a
+// conn_epoch that goes back would make subscribers drop what follows.
+func TestFeedNeverGoesBack(t *testing.T) {
+	h := newTapeBox(t, tapeBoxOptions{})
+	h.want("trade")
+	h.up(1)
+	h.trade("a")
+	old, f := h.l, tapeFeed("trade")
+	ev := func(id string) *mdv1.FeedEvent { return Event(&mdv1.Trade{TradeId: id, Price: 1, Qty: 1}) }
+	next := linkAt(t, h.p, 2)
+	next.Up()
+	if !next.Take(f) || !next.Send(f, ev("b")) {
+		t.Fatal("take")
+	}
+	next.Down()
+	if old.Send(f, ev("c")) || old.Take(f) {
+		t.Fatal("the feed went back to conn_epoch 1")
+	}
+	third := linkAt(t, h.p, 3)
+	third.Up()
+	if !third.Send(f, ev("d")) {
+		t.Fatal("the feed is lost")
+	}
+}
+
 // Numbers are unique among dials that overlap, and one that never came up gives its number back.
 func TestDialNumbers(t *testing.T) {
 	var got []uint64

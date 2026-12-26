@@ -3319,7 +3319,7 @@ mftiko-conformance -plane md [-feeds F,F] [-refused F] [-params JSON] [-credenti
 | `stop`、`sigterm`、`eof` | 三種結束的方式：`Exiting`、`Stopped`、exit code、期限 |
 | `bad_init` | 看不懂的 `Init` 是 `Done(INIT, false)`、`INIT_FAILED`、exit 10 |
 
-內建的 `mftiko-md-conn`、`examples/md/python` 與 `examples/md/go` 都通過同一套，CI 每次都跑。
+內建的 `mftiko-md-conn`、`examples/md/python`、`examples/md/go` 與 `examples/md/binance-sbe` 都通過同一套，CI 每次都跑。
 
 ### 13.10 選用的 Go library
 
@@ -3327,4 +3327,5 @@ mftiko-conformance -plane md [-feeds F,F] [-refused F] [-params JSON] [-credenti
 
 - 一條連線是一個 `Link`，由 `Dial` 取得，號碼在它回傳之前已經報出去。多條連線可以並存。
 - **不留缺口地換連線**：先撥好新的、訂好、對齊之後呼叫 `Link.Take`，feed 從那一刻起由新的連線發佈，`seq` 從 1 重來，book 要先送 `reset`。舊連線之後發的一律丟掉。這樣換的時候 tape 沒有 `gaps`，因為沒有漏；先斷再接的，`gaps` 由 library 記。
-- 範例是 `examples/md/go`。
+- 一個 feed 不會回到較小的 `conn_epoch`：接手的連線斷掉而舊的還在時，它等下一條連線（E24-D022）。
+- 範例是 `examples/md/go`；接真的交易所、換連線不留缺口的是 `examples/md/binance-sbe`。

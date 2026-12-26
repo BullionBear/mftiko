@@ -205,7 +205,7 @@ func (l *Link) Up() {
 	p.epoch = max(p.epoch, l.epoch)
 	p.wasDown = false
 	for _, v := range p.views {
-		if v.link == nil {
+		if v.link == nil && v.last <= l.epoch {
 			p.attach(v, l)
 		}
 	}
@@ -288,7 +288,7 @@ func (p *Publisher) attach(v *viewFeed, l *Link) {
 }
 
 // Send publishes one event of f. It fills in ev.uid. It reports false when the event was dropped: the Link is not up,
-// another Link has the feed, or the feed is no longer one to serve. A Publisher used without a Worker sends a feed it
+// another Link has the feed or had it with a newer conn_epoch, or the feed is no longer one to serve. A Publisher used without a Worker sends a feed it
 // was not told about, without a tape and without md.view.
 //
 // A publish error still consumes the seq: the subscriber sees a gap, not a silent hole.
@@ -306,7 +306,7 @@ func (l *Link) Send(f Feed, ev *mdv1.FeedEvent) bool {
 		return false
 	}
 	if v != nil {
-		if v.link == nil {
+		if v.link == nil && v.last <= l.epoch {
 			p.attach(v, l)
 		}
 		if v.link != l {

@@ -57,6 +57,7 @@ cmd/                      one directory per binary (bin/<name> after `make build
   mftiko-td-accept        drives the TD trading-path acceptance (deploy/accept)
   mftiko-api-accept       drives the end-to-end acceptance through mftiko-api (deploy/accept)
 examples/strategies/      hello, tape-keeper; import only sdk and contract, as an outside author would
+examples/md/              MD workers written to PROTOCOL §13: go, python (no mftiko library), and binance-sbe, a Go module of its own
 migrations/               PostgreSQL schema: NNNN_name.up.sql / .down.sql, embedded into mftiko-migrate
 deploy/dev/               local development services (PostgreSQL, etcd, NATS, registry), SYM with gRPC on 127.0.0.1:7450, mftiko-api serving the console, the controller and sts1; Alloy, Loki, Prometheus and Alertmanager for alerts; Prometheus also scrapes mftiko-latency-exporter (E17-D006)
 deploy/accept/            MD, TD and end-to-end acceptance against a venue's testnet: compose stack, accept.sh, runbook

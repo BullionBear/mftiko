@@ -168,7 +168,7 @@ repository 必須在 `allow` 內；不是資料 artifact 或超過 `max_input_by
 
 ### 用自己的 MD
 
-feed 可以改用照 PROTOCOL §13 寫的 MD 實作，不用平台內建的。先把它推上 registry，再在 session 檔的 `sources` 宣告，由 feed 的 `source` 指名：
+feed 可以改用照 PROTOCOL §13 寫的 MD 實作，不用平台內建的。完整的例子是 [Binance 現貨的 SBE 行情](../examples/md/binance-sbe/README.md)。先把它推上 registry，再在 session 檔的 `sources` 宣告，由 feed 的 `source` 指名：
 
 ```sh
 mftiko-pack -kind md.conn -bin ./sbe-md -name sbe-md -repo registry:5000/desk/sbe-md -tag v1   # 印出 sha256:…

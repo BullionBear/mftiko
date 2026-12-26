@@ -5844,6 +5844,17 @@ type API interface {
 - **內建換過去之後的差異只有一處**：商品下架再上市而 feed 一直在清單上時，`BookSnapshot.uid` 會跟著換；原本留在舊的。conformance 的 `relist` 因此也檢查快照。其餘行為由原有的測試守住，斷言沒有改；測 tape 內部的那些跟著程式搬到 `sdk/md`。
 - 發佈一筆的成本：成交約少一成，book 增量約少兩成（同一台機器交錯跑，2 vCPU），來自少一次 level 的複製。
 
+### E24-D022 Binance SBE 的實作（E24-10，#582）
+
+- **位置是 `examples/md/binance-sbe`，自成一個 Go module**，路徑是 `example.com/binance-sbe`。路徑在 mftiko 底下的話，Go 會放行 `internal/`；在外面就由編譯器擋住，跟真正的交易員一樣。它不在根目錄的 `./...` 裡，由 `make example-md-sbe` 測，CI 放在 `md-conformance` 這一片。
+- **供應 `trade`、`bestquote`、`orderbook_delta`。** 票裡寫的 `orderbook` 已經沒有這個 topic（E04-D053），所以不訂 `@depth20`。
+- **解碼器手寫**，不引進 SBE 的產生器：只有三種訊息。長度一律用線上寫的值，同一個 schema id 之內加長的欄位會略過；schema id 不是 1 就斷線並記下原因。價格與 JSON 解出來的 float64 逐 bit 相同。
+- **用不到私鑰。** 交易所只要 API key 的 header。key 只送到 `wss://`，不跟著 redirect 走，也不隨 REST 的快照送出。
+- **換連線以編號對齊**：新連線的事件先留著，等舊連線發到它的第一筆之前才 `Take`。成交用成交編號，報價用 `bookUpdateId`，深度用 `U`、`u`；book 直接接著舊連線的狀態。等不到重疊的安靜 feed 在 `overlap_s`（預設 60 秒，比兩次 ping 的間隔長）之後換。
+- **`sdk/md` 的修正**：新連線接手之後又斷掉、舊連線還在時，`Send` 與 `Up` 原本會讓 feed 回到較小的 `conn_epoch`。現在 feed 等下一條連線。
+- **book 的同步與換手沒有搬進 `sdk/md`**（E24-D021 留下的問題）：跟內建的共同處只有「先緩衝、拿快照、補上」這個順序，斷號的規則與限流都是交易所的。等有第二個自訂實作再看。
+- 沒有對真的 Binance 跑過，需要使用者的 key。官方文件沒寫明、靠假設的三件事列在它的 README。
+
 ### E00-D006 專案分三塊，加上獨立的 exchange
 
 | 塊 | 內容 | 位置 | 可見性 |

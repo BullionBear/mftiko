@@ -243,6 +243,11 @@ jobs:
           echo "shard $SHARD: $pkgs"
           make test-race PKGS="$pkgs"
 
+      # A Go module of its own, outside ./... (E24-D022).
+      - name: Binance SBE MD worker
+        if: matrix.shard == 'md-conformance'
+        run: make example-md-sbe
+
   # E12-D021: real systemd on the Ubuntu runner. etcd, NATS, and the registry come
   # from deploy/accept; the three agents run on the host and adopt across restart,
   # stop/start, and SIGKILL of MainPID. Not part of make check.
