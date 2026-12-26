@@ -108,9 +108,14 @@ func subjectRoot(inst string, src *sessionv1.SourceDecl) string {
 	return inst + "." + src.GetId()
 }
 
-// sourceHash is the spawn identity of a declared worker. The id already covers the digest, params and api_id.
-func sourceHash(src *sessionv1.SourceDecl) string {
-	sum := sha256.Sum256([]byte("src\n" + src.GetId()))
+// sourceHash is the spawn identity of a declared worker. The id already covers the digest, params and api_id; acct
+// is there when api_id is set, because its credentials can change under the same id.
+func sourceHash(src *sessionv1.SourceDecl, acct *Account) string {
+	in := "src\n" + src.GetId()
+	if acct != nil {
+		in += "\n" + hashAccount(acct)
+	}
+	sum := sha256.Sum256([]byte(in))
 	return hex.EncodeToString(sum[:8])
 }
 

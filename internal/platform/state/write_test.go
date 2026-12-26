@@ -120,7 +120,7 @@ func TestWriteScope(t *testing.T) {
 				TDDemandKey("td-tw-1", sid, 42),
 				MDAckKey("md-jp-1", sid, entry), // the provider's
 				TDAckKey("td-jp-1", sid, 42),
-				PubkeyKey("td-tw-1"),
+				PubkeyKey(PlaneTD, "td-tw-1"),
 				ScopeKey("td-tw-1", 42, 7),
 				WriterKey(PlaneMD, "md-tw-1"),
 				AgentKey(PlaneMD, "md-tw-1"),
@@ -134,15 +134,18 @@ func TestWriteScope(t *testing.T) {
 				SelectorKey("md-tw-1", "s1"),
 				PlacementKey("md-tw-1", "a1"),
 				WorkerStatusKey(PlaneMD, "md-tw-1", h),
+				PubkeyKey(PlaneMD, "md-tw-1"), // E24-D006
 			},
 			denied: append(reserved(PlaneMD, "md-tw-1"),
 				AgentKey(PlaneMD, "md-tw-1"),
 				MDDemandKey("md-tw-1", sid, entry), // providers only read demands (PROTOCOL §3.3 N7)
+				AccountKey(PlaneMD, "md-tw-1", 42), // the API server's
+				PubkeyKey(PlaneMD, "md-tw-2"),
 				MDAckKey("md-tw-2", sid, entry),
 				SelectorKey("md-tw-2", "s1"),
 				AgentKey(PlaneMD, "md-tw-2"),
 				AgentKey(PlaneTD, "td-tw-1"),
-				PubkeyKey("td-tw-1"),
+				PubkeyKey(PlaneTD, "td-tw-1"),
 				ScopeKey("td-tw-1", 42, 7),
 				SessionStatusKey("sts-tw-1", sid),
 			),
@@ -152,15 +155,15 @@ func TestWriteScope(t *testing.T) {
 			writable: []string{
 				TDAckKey("td-tw-1", sid, 42),
 				WorkerStatusKey(PlaneTD, "td-tw-1", h),
-				PubkeyKey("td-tw-1"),
+				PubkeyKey(PlaneTD, "td-tw-1"),
 				ScopeKey("td-tw-1", 42, 7),
 			},
 			denied: append(reserved(PlaneTD, "td-tw-1"),
 				AgentKey(PlaneTD, "td-tw-1"),
-				AccountKey("td-tw-1", 42), // the API server's
+				AccountKey(PlaneTD, "td-tw-1", 42), // the API server's
 				TDDemandKey("td-tw-1", sid, 42),
 				TDAckKey("td-tw-2", sid, 42),
-				PubkeyKey("td-tw-2"),
+				PubkeyKey(PlaneTD, "td-tw-2"),
 				ScopeKey("td-tw-2", 42, 7),
 				WorkerStatusKey(PlaneTD, "td-tw-2", h),
 				MDAckKey("md-tw-1", sid, entry),
@@ -178,11 +181,11 @@ func TestWriteScope(t *testing.T) {
 			denied: append(reserved(PlaneCtl, ControllerInstance),
 				AgentKey(PlaneCtl, ControllerInstance), // PutRecord only
 				SessionSpecKey("sts-tw-1", sid),        // the API server's
-				AccountKey("td-jp-1", 42),
+				AccountKey(PlaneTD, "td-jp-1", 42),
 				SessionStatusKey("sts-tw-1", sid), // the agents' own keys
 				MDAckKey("md-jp-1", sid, entry),
 				TDAckKey("td-tw-1", sid, 42),
-				PubkeyKey("td-tw-1"),
+				PubkeyKey(PlaneTD, "td-tw-1"),
 				ScopeKey("td-tw-1", 42, 7),
 				AgentKey(PlaneMD, "md-tw-1"),
 				WorkerStatusKey(PlaneSTS, "sts-tw-1", h),
@@ -245,7 +248,7 @@ func TestWriteScope(t *testing.T) {
 				AgentKey(PlaneTD, "td-tw-1"),
 				WriterKey(PlaneTD, "td-tw-1"),
 				IncarnationKey(PlaneTD, "td-tw-2", h),
-				PubkeyKey("td-tw-1"),
+				PubkeyKey(PlaneTD, "td-tw-1"),
 				ScopeKey("td-tw-1", 42, 7),
 			},
 		},

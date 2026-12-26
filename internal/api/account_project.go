@@ -36,7 +36,7 @@ func projectionBytes(row accountPublic, sealed []byte) ([]byte, error) {
 // putProjection makes key equal val. A key that already holds val is left alone.
 // A different value is replaced: the Postgres row is the authority (E21-D030).
 func (s *Server) putProjection(ctx context.Context, inst string, id int64, val []byte) error {
-	key := state.AccountKey(inst, id)
+	key := state.AccountKey(s.cfg.Planes[inst], inst, id)
 	w := s.cl.APIWriter()
 	for range idAttempts {
 		resp, err := txn(ctx, w, nil, []clientv3.Op{clientv3.OpGet(key)}, nil)
@@ -69,7 +69,7 @@ func (s *Server) putProjection(ctx context.Context, inst string, id int64, val [
 
 // deleteProjection removes the etcd copy. A key that is already gone is success (E21-D024).
 func (s *Server) deleteProjection(ctx context.Context, inst string, id int64) error {
-	key := state.AccountKey(inst, id)
+	key := state.AccountKey(s.cfg.Planes[inst], inst, id)
 	w := s.cl.APIWriter()
 	for range idAttempts {
 		resp, err := txn(ctx, w, nil, []clientv3.Op{clientv3.OpGet(key)}, nil)
@@ -125,7 +125,7 @@ func (s *Server) reconcileAccounts(ctx context.Context) error {
 			sealed, _, rerr := s.resealAccount(ctx, row.ID, row.Inst, pub)
 			if rerr != nil {
 				if !s.quiet(rerr) {
-					s.log.Error().Err(rerr).Int64("api_id", row.ID).Str("td_instance", row.Inst).Msg("account was not resealed")
+					s.log.Error().Err(rerr).Int64("api_id", row.ID).Str(s.instField(row.Inst), row.Inst).Msg("account was not resealed")
 				}
 				continue
 			}
@@ -135,11 +135,11 @@ func (s *Server) reconcileAccounts(ctx context.Context) error {
 		}
 		val, merr := projectionBytes(row.accountPublic, row.sealed)
 		if merr != nil {
-			s.log.Error().Int64("api_id", row.ID).Str("td_instance", row.Inst).Msg("account projection is unreadable")
+			s.log.Error().Int64("api_id", row.ID).Str(s.instField(row.Inst), row.Inst).Msg("account projection is unreadable")
 			continue
 		}
 		if perr := s.putProjection(ctx, row.Inst, row.ID, val); perr != nil && !s.quiet(perr) {
-			s.log.Error().Err(perr).Int64("api_id", row.ID).Str("td_instance", row.Inst).Msg("project account")
+			s.log.Error().Err(perr).Int64("api_id", row.ID).Str(s.instField(row.Inst), row.Inst).Msg("project account")
 		}
 	}
 	s.warnOrphanAccounts(known)
@@ -153,14 +153,14 @@ func (s *Server) warnOrphanAccounts(known map[replicaKey]struct{}) {
 	for region, view := range views {
 		for key := range view.Entries {
 			inst, id, ok := accountOf(key)
-			if !ok || key != state.AccountKey(inst, id) {
+			if !ok || key != state.AccountKey(s.cfg.Planes[inst], inst, id) {
 				continue
 			}
 			if _, ok := known[replicaKey{inst: inst, id: id}]; ok {
 				continue
 			}
 			n := s.orphanAccount.Add(1)
-			s.log.Warn().Int64("api_id", id).Str("td_instance", inst).Str("region", region).Int64("count", n).Msg("etcd account has no replica")
+			s.log.Warn().Int64("api_id", id).Str(s.instField(inst), inst).Str("region", region).Int64("count", n).Msg("etcd account has no replica")
 		}
 	}
 }

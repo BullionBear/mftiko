@@ -71,8 +71,8 @@ func (apiScope) check(key, end []byte, del bool) error {
 		if del {
 			prefixes = append(prefixes, SessionStatusPrefix(inst))
 		}
-	case PlaneTD:
-		prefixes = []string{AccountPrefix(inst)}
+	case PlaneTD, PlaneMD:
+		prefixes = []string{AccountPrefix(p, inst)}
 	}
 	for _, pre := range prefixes {
 		if !strings.HasPrefix(k, pre) {

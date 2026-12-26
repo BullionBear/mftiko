@@ -373,8 +373,8 @@ func TestCreateSkipsTakenIDs(t *testing.T) {
 		state.SessionStatusKey("sts-tw-1", "bbbbbb"):                           "status put back after W5",
 		state.MDAckKey("md-jp-1", "cccccc", "feed/trade.Binance_Spot_BTCUSDT"): "ack",
 		state.TDDemandKey("td-tw-1", "dddddd", 42):                             "demand entry",
-		state.AccountKey("td-jp-1", 7):                                         "account 7",
-		state.AccountKey("td-tw-1", 8):                                         "account 8",
+		state.AccountKey(state.PlaneTD, "td-jp-1", 7):                          "account 7",
+		state.AccountKey(state.PlaneTD, "td-tw-1", 8):                          "account 8",
 	}
 	for key, val := range before {
 		region := e.region(t, key)

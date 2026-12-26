@@ -17,7 +17,7 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
-// A TD public key in the process cache. unknown is "not looked up yet" and is the only
+// A TD or MD instance's public key in the process cache. unknown is "not looked up yet" and is the only
 // state that causes a direct etcd read (E21-D037). missing and bad are not keys:
 // there is no configured fallback (E21-D040, E21-D064).
 const (
@@ -27,7 +27,7 @@ const (
 	pubOK
 )
 
-// pubkeySlot is one TD instance's cached etcd value. recorded is the fingerprint this
+// pubkeySlot is one instance's cached etcd value. recorded is the fingerprint this
 // process has already written, so a later watch of the same key does not take the SQL lock.
 type pubkeySlot struct {
 	state    int
@@ -40,6 +40,10 @@ type pubkeySlot struct {
 type pubkeyUnavailable struct{ inst string }
 
 func (e *pubkeyUnavailable) Error() string { return e.inst + " has no public key" }
+
+// planeOf and instField name an instance in logs and metrics: "td" and td_instance, or "md" and md_instance.
+func (s *Server) planeOf(inst string) string   { return string(s.cfg.Planes[inst]) }
+func (s *Server) instField(inst string) string { return s.planeOf(inst) + "_instance" }
 
 func (s *Server) slotLocked(inst string) *pubkeySlot {
 	if s.pubs == nil {
@@ -85,7 +89,7 @@ func (s *Server) observeValueLocked(inst string, raw []byte) (sealbox.PublicKey,
 	pub, err := sealbox.ParsePublicKey(text)
 	if err != nil {
 		if sl.state != pubBad || sl.raw != text {
-			s.log.Error().Str("td_instance", inst).Int("len", len(raw)).Msg("td pubkey is unreadable")
+			s.log.Error().Str(s.instField(inst), inst).Int("len", len(raw)).Msg(s.planeOf(inst) + " pubkey is unreadable")
 		}
 		sl.state = pubBad
 		sl.key = sealbox.PublicKey{}
@@ -156,7 +160,7 @@ func (s *Server) readPubkey(ctx context.Context, inst string) ([]byte, bool, err
 	}
 	cctx, cancel := context.WithTimeout(ctx, state.DialTimeout)
 	defer cancel()
-	resp, err := r.Get(cctx, state.PubkeyKey(inst))
+	resp, err := r.Get(cctx, state.PubkeyKey(s.cfg.Planes[inst], inst))
 	if err != nil {
 		return nil, false, classify(err)
 	}
@@ -206,7 +210,7 @@ func (s *Server) recordFingerprint(ctx context.Context, inst string, pub sealbox
 			s.pubChanged = map[string]uint64{}
 		}
 		s.pubChanged[inst]++
-		s.log.Error().Str("td_instance", inst).Str("fingerprint", hex.EncodeToString(sum[:])).Msg("td pubkey changed")
+		s.log.Error().Str(s.instField(inst), inst).Str("fingerprint", hex.EncodeToString(sum[:])).Msg(s.planeOf(inst) + " pubkey changed")
 	}
 	s.pubMu.Unlock()
 	if inserted || changed {
@@ -245,7 +249,7 @@ WHERE td_instance = $1 AND fingerprint <> $2`, inst, sum)
 // recordAdopted retries a fingerprint write the watch did not finish. It does not dial.
 func (s *Server) recordAdopted(ctx context.Context) {
 	for inst, plane := range s.cfg.Planes {
-		if plane != state.PlaneTD {
+		if plane != state.PlaneTD && plane != state.PlaneMD {
 			continue
 		}
 		pub, ok := s.adopted(inst)
@@ -253,7 +257,7 @@ func (s *Server) recordAdopted(ctx context.Context) {
 			continue
 		}
 		if err := s.recordFingerprint(ctx, inst, pub); err != nil && !s.quiet(err) {
-			s.log.Error().Err(err).Str("td_instance", inst).Msg("record td pubkey")
+			s.log.Error().Err(err).Str(s.instField(inst), inst).Msg("record " + s.planeOf(inst) + " pubkey")
 		}
 	}
 }
@@ -264,7 +268,7 @@ func (s *Server) resealInstance(ctx context.Context, inst string, pub sealbox.Pu
 	pool, err := s.db()
 	if err != nil {
 		if !s.quiet(err) {
-			s.log.Error().Err(err).Str("td_instance", inst).Msg("record td pubkey")
+			s.log.Error().Err(err).Str(s.instField(inst), inst).Msg("record " + s.planeOf(inst) + " pubkey")
 		}
 		return
 	}
@@ -275,7 +279,7 @@ WHERE r.td_instance = $1 AND a.deleted_at IS NULL
 ORDER BY r.api_id`, inst)
 	if err != nil {
 		if !s.quiet(err) {
-			s.log.Error().Err(storageErr(err)).Str("td_instance", inst).Msg("record td pubkey")
+			s.log.Error().Err(storageErr(err)).Str(s.instField(inst), inst).Msg("record " + s.planeOf(inst) + " pubkey")
 		}
 		return
 	}
@@ -285,7 +289,7 @@ ORDER BY r.api_id`, inst)
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			if !s.quiet(err) {
-				s.log.Error().Err(storageErr(err)).Str("td_instance", inst).Msg("record td pubkey")
+				s.log.Error().Err(storageErr(err)).Str(s.instField(inst), inst).Msg("record " + s.planeOf(inst) + " pubkey")
 			}
 			return
 		}
@@ -293,7 +297,7 @@ ORDER BY r.api_id`, inst)
 	}
 	if err := rows.Err(); err != nil {
 		if !s.quiet(err) {
-			s.log.Error().Err(storageErr(err)).Str("td_instance", inst).Msg("record td pubkey")
+			s.log.Error().Err(storageErr(err)).Str(s.instField(inst), inst).Msg("record " + s.planeOf(inst) + " pubkey")
 		}
 		return
 	}
@@ -301,7 +305,7 @@ ORDER BY r.api_id`, inst)
 		sealed, publish, rerr := s.resealAccount(ctx, id, inst, pub)
 		if rerr != nil {
 			if !s.quiet(rerr) {
-				s.log.Error().Err(rerr).Int64("api_id", id).Str("td_instance", inst).Msg("account was not resealed")
+				s.log.Error().Err(rerr).Int64("api_id", id).Str(s.instField(inst), inst).Msg("account was not resealed")
 			}
 			s.kickReconcile()
 			continue
@@ -316,12 +320,12 @@ ORDER BY r.api_id`, inst)
 		}
 		val, merr := projectionBytes(row, got)
 		if merr != nil {
-			s.log.Error().Int64("api_id", id).Str("td_instance", inst).Msg("account projection is unreadable")
+			s.log.Error().Int64("api_id", id).Str(s.instField(inst), inst).Msg("account projection is unreadable")
 			continue
 		}
 		if perr := s.putProjection(ctx, inst, id, val); perr != nil {
 			if !s.quiet(perr) {
-				s.log.Error().Err(perr).Int64("api_id", id).Str("td_instance", inst).Msg("project account")
+				s.log.Error().Err(perr).Int64("api_id", id).Str(s.instField(inst), inst).Msg("project account")
 			}
 			s.kickReconcile()
 		}
@@ -357,13 +361,13 @@ WHERE r.api_id = $1 AND r.td_instance = $2 AND a.deleted_at IS NULL`, id, inst).
 	}
 	plain, oerr := s.cfg.AccountKeys.Open(id, kind, cred)
 	if oerr != nil {
-		s.log.Error().Int64("api_id", id).Str("td_instance", inst).Msg("account was not resealed")
+		s.log.Error().Int64("api_id", id).Str(s.instField(inst), inst).Msg("account was not resealed")
 		return cur, false, nil
 	}
 	defer clear(plain)
 	var msg statev1.AccountCredentials
 	if uerr := proto.Unmarshal(plain, &msg); uerr != nil {
-		s.log.Error().Int64("api_id", id).Str("td_instance", inst).Msg("account was not resealed")
+		s.log.Error().Int64("api_id", id).Str(s.instField(inst), inst).Msg("account was not resealed")
 		return cur, false, nil
 	}
 	next, serr := sealbox.SealCredentials(pub, id, kind, sealbox.Credentials{
@@ -412,7 +416,19 @@ WHERE r.api_id = $1 AND r.td_instance = $2 AND a.deleted_at IS NULL`, id, inst).
 	return append([]byte(nil), cur...), nil
 }
 
-func (s *Server) runPubkeyMirror(c *cluster) {
+// pubkeyPrefixes are what the API watches in one region: the whole TD plane (E21-D037), and the one key of each MD
+// instance, whose plane also holds every ack and placement (E24-D006).
+func (s *Server) pubkeyPrefixes(region string) []string {
+	out := []string{state.TDPrefix}
+	for inst, home := range s.cfg.Topology.Instances {
+		if home == region && s.cfg.Planes[inst] == state.PlaneMD {
+			out = append(out, state.PubkeyKey(state.PlaneMD, inst))
+		}
+	}
+	return out
+}
+
+func (s *Server) runPubkeyMirror(c *cluster, prefix string) {
 	defer s.wg.Done()
 	bo := s.minBackoff
 	for {
@@ -434,14 +450,14 @@ func (s *Server) runPubkeyMirror(c *cluster) {
 		opt := s.cfg.Mirror
 		l := s.log.With().Str("region", c.name).Logger()
 		opt.Log = &l
-		m, err := state.NewMirror(r, state.TDPrefix, opt)
+		m, err := state.NewMirror(r, prefix, opt)
 		if err != nil {
 			s.log.Error().Err(err).Str("region", c.name).Msg("pubkey mirror")
 			return
 		}
 		watchCtx, watchCancel := context.WithCancel(s.ctx)
 		s.wg.Add(1)
-		go s.watchPubkeys(watchCtx, c.name, m)
+		go s.watchPubkeys(watchCtx, c.name, prefix, m)
 		err = m.Run(s.ctx)
 		watchCancel()
 		if s.stopped() {
@@ -455,7 +471,7 @@ func (s *Server) runPubkeyMirror(c *cluster) {
 	}
 }
 
-func (s *Server) watchPubkeys(ctx context.Context, region string, m *state.Mirror) {
+func (s *Server) watchPubkeys(ctx context.Context, region, prefix string, m *state.Mirror) {
 	defer s.wg.Done()
 	notify := m.Notify()
 	for {
@@ -470,18 +486,20 @@ func (s *Server) watchPubkeys(ctx context.Context, region string, m *state.Mirro
 			default:
 				continue
 			}
-			s.applyPubkeys(region, m.Snapshot())
+			s.applyPubkeys(region, prefix, m.Snapshot())
 		}
 	}
 }
 
-// applyPubkeys keeps the cache for TD instances whose home is region. Other keys under /td/ are ignored.
-func (s *Server) applyPubkeys(region string, view state.View) {
+// applyPubkeys keeps the cache for the instances whose home is region and whose public key is under prefix. Other
+// keys of view are ignored.
+func (s *Server) applyPubkeys(region, prefix string, view state.View) {
 	for inst, home := range s.cfg.Topology.Instances {
-		if home != region || s.cfg.Planes[inst] != state.PlaneTD {
+		key := state.PubkeyKey(s.cfg.Planes[inst], inst)
+		if home != region || !strings.HasPrefix(key, prefix) {
 			continue
 		}
-		e, ok := view.Entries[state.PubkeyKey(inst)]
+		e, ok := view.Entries[key]
 		s.pubMu.Lock()
 		var pub sealbox.PublicKey
 		var adopted bool
@@ -495,25 +513,25 @@ func (s *Server) applyPubkeys(region string, view state.View) {
 			continue
 		}
 		if err := s.recordFingerprint(s.ctx, inst, pub); err != nil && !s.quiet(err) {
-			s.log.Error().Err(err).Str("td_instance", inst).Msg("record td pubkey")
+			s.log.Error().Err(err).Str(s.instField(inst), inst).Msg("record " + s.planeOf(inst) + " pubkey")
 		}
 	}
 }
 
-func (s *Server) pubkeyChangedLines() []string {
+// pubkeyChangedLines are the samples of one plane's counter.
+func (s *Server) pubkeyChangedLines(plane state.Plane) []string {
 	s.pubMu.Lock()
 	defer s.pubMu.Unlock()
-	if len(s.pubChanged) == 0 {
-		return nil
-	}
-	names := make([]string, 0, len(s.pubChanged))
+	var names []string
 	for name := range s.pubChanged {
-		names = append(names, name)
+		if s.cfg.Planes[name] == plane {
+			names = append(names, name)
+		}
 	}
 	slices.Sort(names)
-	out := make([]string, 0, len(names))
+	var out []string
 	for _, name := range names {
-		out = append(out, counterLine("mftiko_td_pubkey_changed_total", [][2]string{{"td_instance", name}}, s.pubChanged[name]))
+		out = append(out, counterLine("mftiko_"+string(plane)+"_pubkey_changed_total", [][2]string{{s.instField(name), name}}, s.pubChanged[name]))
 	}
 	return out
 }

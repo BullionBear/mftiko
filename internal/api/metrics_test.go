@@ -102,7 +102,10 @@ func TestRenderMetrics(t *testing.T) {
 		"# TYPE mftiko_account_key_old gauge\n" +
 		"\n" +
 		"# HELP mftiko_td_pubkey_changed_total " + helpTDPubkeyChanged + "\n" +
-		"# TYPE mftiko_td_pubkey_changed_total counter\n"
+		"# TYPE mftiko_td_pubkey_changed_total counter\n" +
+		"\n" +
+		"# HELP mftiko_md_pubkey_changed_total " + helpMDPubkeyChanged + "\n" +
+		"# TYPE mftiko_md_pubkey_changed_total counter\n"
 	if string(got) != want {
 		t.Fatalf("metrics:\n%s\nwant:\n%s", got, want)
 	}

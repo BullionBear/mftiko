@@ -53,14 +53,14 @@ func (a AuthTable) Users() []string {
 //
 //   - An agent exists only in its own region's cluster. It reads its whole instance prefix and writes its own keys:
 //     election, epoch, writer, AgentRecord, WorkerStatus, incarnations, and per plane the session status (STS),
-//     acks (MD, TD), the scope prefix and the exact public-key key (TD), selector state and placements (MD).
+//     acks and the exact public-key key (MD, TD), the scope prefix (TD), selector state and placements (MD).
 //     It writes no demand and nothing of another instance. The public key and the scope prefix are not bound
-//     to a lease (E21-D004, E21-D009). The agent never deletes a scope key (E21-D067).
+//     to a lease (E21-D004, E21-D009, E24-D006). The agent never deletes a scope key (E21-D067).
 //   - The controller exists in every cluster. It reads everything and writes its own keys under
 //     /ctl/controller/ and the demands of every agent instance of that region (PROTOCOL §3.3).
 //   - The API server exists in every cluster. It reads everything and writes the session specs of the region's STS
-//     instances and the accounts of its TD instances. It does not write /td/{inst}/pubkey or /td/{inst}/scope/;
-//     those are the TD agent's (E21-D004, E21-D009). It also has write on those STS instances' status prefixes.
+//     instances and the accounts of its TD and MD instances. It does not write a pubkey or /td/{inst}/scope/;
+//     those are the agent's (E21-D004, E21-D009, E24-D006). It also has write on those STS instances' status prefixes.
 //     W5 deletes a terminal status, and etcd RBAC does not separate delete from write, so the grant is the whole
 //     prefix (E10-D040). etcd therefore cannot refuse an api put of status. W1's "only the STS agent writes status"
 //     is kept by the API program, not by etcd. That gap is deliberate: STS does not clear status, which would
@@ -115,8 +115,8 @@ func AuthTables(topo Topology, planes map[string]Plane) (map[string]AuthTable, e
 			case PlaneSTS:
 				api.Permissions = append(api.Permissions, prefixPerm(SessionSpecPrefix(inst), true),
 					prefixPerm(SessionStatusPrefix(inst), true)) // E10-D040: write is the whole prefix; W5 deletes through it
-			case PlaneTD:
-				api.Permissions = append(api.Permissions, prefixPerm(AccountPrefix(inst), true))
+			case PlaneTD, PlaneMD:
+				api.Permissions = append(api.Permissions, prefixPerm(AccountPrefix(p, inst), true))
 			}
 		}
 		roles = append(roles, ctl, api)
@@ -143,10 +143,10 @@ func agentRole(p Plane, inst string) Role {
 		perms = append(perms, prefixPerm(SessionStatusPrefix(inst), true))
 	case PlaneMD:
 		perms = append(perms, prefixPerm(MDAckPrefix(inst), true), prefixPerm(SelectorPrefix(inst), true),
-			prefixPerm(PlacementPrefix(inst), true))
+			prefixPerm(PlacementPrefix(inst), true), Permission{Key: PubkeyKey(PlaneMD, inst), Write: true})
 	case PlaneTD:
 		perms = append(perms, prefixPerm(TDAckPrefix(inst), true), prefixPerm(ScopePrefix(inst), true),
-			Permission{Key: PubkeyKey(inst), Write: true})
+			Permission{Key: PubkeyKey(PlaneTD, inst), Write: true})
 	}
 	return Role{Name: inst, Permissions: perms}
 }

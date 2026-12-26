@@ -25,15 +25,15 @@ func TestScopesIn(t *testing.T) {
 	}
 	views := map[string]state.View{
 		"tw": {Entries: map[string]state.Entry{
-			state.ScopeKey("td-tw-1", 2, 7):       {Value: []byte("200")},
-			state.ScopeKey("td-tw-1", 2, 8):       {Value: []byte("10")},
-			state.ScopeKey("td-jp-1", 2, 7):       {Value: []byte("1")}, // not this region's instance
-			state.ScopeKey("td-tw-1", 2, 9):       {Value: []byte("nope")},
-			state.ScopePrefix("td-tw-1") + "2/0":  {Value: []byte("5")},
-			state.ScopePrefix("td-tw-1") + "02/1": {Value: []byte("5")},
-			state.ScopePrefix("td-tw-1") + "2/01": {Value: []byte("5")},
-			state.ScopeKey("td-tw-1", 3, 1):       {Value: []byte("50")},
-			state.AccountKey("td-tw-1", 2):        {Value: []byte("x")},
+			state.ScopeKey("td-tw-1", 2, 7):               {Value: []byte("200")},
+			state.ScopeKey("td-tw-1", 2, 8):               {Value: []byte("10")},
+			state.ScopeKey("td-jp-1", 2, 7):               {Value: []byte("1")}, // not this region's instance
+			state.ScopeKey("td-tw-1", 2, 9):               {Value: []byte("nope")},
+			state.ScopePrefix("td-tw-1") + "2/0":          {Value: []byte("5")},
+			state.ScopePrefix("td-tw-1") + "02/1":         {Value: []byte("5")},
+			state.ScopePrefix("td-tw-1") + "2/01":         {Value: []byte("5")},
+			state.ScopeKey("td-tw-1", 3, 1):               {Value: []byte("50")},
+			state.AccountKey(state.PlaneTD, "td-tw-1", 2): {Value: []byte("x")},
 		}},
 		"jp": {Entries: map[string]state.Entry{
 			state.ScopeKey("td-jp-1", 2, 7): {Value: []byte("100")},

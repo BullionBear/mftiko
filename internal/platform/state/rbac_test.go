@@ -156,20 +156,20 @@ func TestAuthTables(t *testing.T) {
 		{"tw", "md-tw-1", PlacementKey("md-tw-1", "a"), true},
 		{"tw", "md-tw-1", MDDemandKey("md-tw-1", sid, entry), false},
 		{"tw", "td-tw-1", TDAckKey("td-tw-1", sid, 42), true},
-		{"tw", "td-tw-1", PubkeyKey("td-tw-1"), true},
-		{"tw", "td-tw-1", PubkeyKey("td-jp-1"), false},
+		{"tw", "td-tw-1", PubkeyKey(PlaneTD, "td-tw-1"), true},
+		{"tw", "td-tw-1", PubkeyKey(PlaneTD, "td-jp-1"), false},
 		{"tw", "td-tw-1", ScopeKey("td-tw-1", 42, 7), true},
 		{"tw", "td-tw-1", ScopeKey("td-jp-1", 42, 7), false},
 		{"jp", "td-jp-1", ScopeKey("td-jp-1", 42, 7), true},
 		{"tw", "api", ScopeKey("td-tw-1", 42, 7), false},
 		{"tw", "md-tw-1", ScopeKey("td-tw-1", 42, 7), false},
 		{"tw", "controller", ScopeKey("td-tw-1", 42, 7), false},
-		{"jp", "td-jp-1", PubkeyKey("td-jp-1"), true},
-		{"jp", "td-jp-1", PubkeyKey("td-tw-1"), false},
-		{"tw", "md-tw-1", PubkeyKey("td-tw-1"), false},
-		{"tw", "sts-tw-1", PubkeyKey("td-tw-1"), false},
+		{"jp", "td-jp-1", PubkeyKey(PlaneTD, "td-jp-1"), true},
+		{"jp", "td-jp-1", PubkeyKey(PlaneTD, "td-tw-1"), false},
+		{"tw", "md-tw-1", PubkeyKey(PlaneTD, "td-tw-1"), false},
+		{"tw", "sts-tw-1", PubkeyKey(PlaneTD, "td-tw-1"), false},
 		{"tw", "td-tw-1", TDDemandKey("td-tw-1", sid, 42), false},
-		{"tw", "td-tw-1", AccountKey("td-tw-1", 42), false},
+		{"tw", "td-tw-1", AccountKey(PlaneTD, "td-tw-1", 42), false},
 		// The controller: every demand of the region, its own keys, nothing the agents or the API write.
 		{"tw", "controller", SessionDemandKey("sts-tw-1", sid), true},
 		{"tw", "controller", MDDemandKey("md-tw-1", sid, entry), true},
@@ -177,7 +177,7 @@ func TestAuthTables(t *testing.T) {
 		{"jp", "controller", MDDemandKey("md-jp-1", sid, entry), true},
 		{"jp", "controller", WriterKey(PlaneCtl, ControllerInstance), true},
 		{"tw", "controller", AgentKey(PlaneCtl, ControllerInstance), true},
-		{"tw", "controller", PubkeyKey("td-tw-1"), false},
+		{"tw", "controller", PubkeyKey(PlaneTD, "td-tw-1"), false},
 		{"tw", "controller", MDAckKey("md-tw-1", sid, entry), false},
 		{"tw", "controller", SessionStatusKey("sts-tw-1", sid), false},
 		{"tw", "controller", SessionSpecKey("sts-tw-1", sid), false},
@@ -185,25 +185,27 @@ func TestAuthTables(t *testing.T) {
 		// The API server: spec, account, and the whole status prefix (E10-D040). Nothing else, and
 		// nothing under an instance this region's role was not given.
 		{"tw", "api", SessionSpecKey("sts-tw-1", sid), true},
-		{"tw", "api", AccountKey("td-tw-1", 42), true},
-		{"jp", "api", AccountKey("td-jp-1", 42), true},
+		{"tw", "api", AccountKey(PlaneTD, "td-tw-1", 42), true},
+		{"tw", "api", AccountKey(PlaneMD, "md-tw-1", 42), true}, // E24-D006
+		{"tw", "api", PubkeyKey(PlaneMD, "md-tw-1"), false},
+		{"jp", "api", AccountKey(PlaneTD, "td-jp-1", 42), true},
 		{"tw", "api", SessionStatusKey("sts-tw-1", sid), true}, // E10-D040: write is the whole status/ prefix
 		{"tw", "api", SessionDemandKey("sts-tw-1", sid), false},
 		{"tw", "api", MDDemandKey("md-tw-1", sid, entry), false},
 		{"tw", "api", TDDemandKey("td-tw-1", sid, 42), false},
 		{"tw", "api", MDAckKey("md-tw-1", sid, entry), false},
 		{"tw", "api", TDAckKey("td-tw-1", sid, 42), false},
-		{"tw", "api", PubkeyKey("td-tw-1"), false},
-		{"jp", "api", PubkeyKey("td-jp-1"), false},
+		{"tw", "api", PubkeyKey(PlaneTD, "td-tw-1"), false},
+		{"jp", "api", PubkeyKey(PlaneTD, "td-jp-1"), false},
 		{"tw", "api", AgentKey(PlaneSTS, "sts-tw-1"), false},
 		{"tw", "api", AgentKey(PlaneCtl, ControllerInstance), false},
 		{"tw", "api", WorkerStatusKey(PlaneSTS, "sts-tw-1", h), false},
 		{"tw", "api", WriterKey(PlaneSTS, "sts-tw-1"), false},
 		{"tw", "api", WriterKey(PlaneCtl, ControllerInstance), false},
-		{"jp", "api", SessionSpecKey("sts-tw-1", sid), false},   // another region's instance
-		{"jp", "api", SessionStatusKey("sts-tw-1", sid), false}, // jp has no STS, so no status grant
-		{"tw", "api", AccountKey("td-jp-1", 42), false},         // td-jp-1's account is granted only in jp
-		{"tw", "api", SessionSpecKey("sts-jp-1", sid), false},   // an instance this cluster does not grant
+		{"jp", "api", SessionSpecKey("sts-tw-1", sid), false},    // another region's instance
+		{"jp", "api", SessionStatusKey("sts-tw-1", sid), false},  // jp has no STS, so no status grant
+		{"tw", "api", AccountKey(PlaneTD, "td-jp-1", 42), false}, // td-jp-1's account is granted only in jp
+		{"tw", "api", SessionSpecKey("sts-jp-1", sid), false},    // an instance this cluster does not grant
 		{"tw", "api", SessionStatusKey("sts-jp-1", sid), false},
 		{"tw", "api", RetiredKey("sts-tw-1"), true},
 		{"tw", "api", RetiredKey("td-jp-1"), false},
@@ -217,15 +219,15 @@ func TestAuthTables(t *testing.T) {
 	}
 	for _, c := range []check{
 		{"tw", "md-tw-1", MDDemandKey("md-tw-1", sid, entry), true}, // its own demands, read only
-		{"tw", "td-tw-1", AccountKey("td-tw-1", 42), true},
-		{"tw", "td-tw-1", PubkeyKey("td-tw-1"), true},
-		{"jp", "td-jp-1", PubkeyKey("td-jp-1"), true},
+		{"tw", "td-tw-1", AccountKey(PlaneTD, "td-tw-1", 42), true},
+		{"tw", "td-tw-1", PubkeyKey(PlaneTD, "td-tw-1"), true},
+		{"jp", "td-jp-1", PubkeyKey(PlaneTD, "td-jp-1"), true},
 		{"tw", "td-tw-1", ScopeKey("td-tw-1", 42, 7), true},
 		{"tw", "api", ScopeKey("td-tw-1", 42, 7), true},
 		{"tw", "md-tw-1", ScopeKey("td-tw-1", 42, 7), false},
-		{"tw", "md-tw-1", PubkeyKey("td-tw-1"), false},
-		{"tw", "td-tw-1", PubkeyKey("td-jp-1"), false},
-		{"tw", "api", PubkeyKey("td-tw-1"), true},
+		{"tw", "md-tw-1", PubkeyKey(PlaneTD, "td-tw-1"), false},
+		{"tw", "td-tw-1", PubkeyKey(PlaneTD, "td-jp-1"), false},
+		{"tw", "api", PubkeyKey(PlaneTD, "td-tw-1"), true},
 		{"tw", "sts-tw-1", SessionSpecKey("sts-tw-1", sid), true},
 		{"tw", "md-tw-1", AgentKey(PlaneTD, "td-tw-1"), false}, // nothing of other instances
 		{"tw", "controller", MDAckKey("md-tw-1", sid, entry), true},
@@ -235,7 +237,7 @@ func TestAuthTables(t *testing.T) {
 		{"tw", "api", WriterKey(PlaneCtl, ControllerInstance), true},
 		{"tw", "api", AgentKey(PlaneTD, "td-tw-1"), true},
 		{"tw", "api", SessionSpecKey("sts-jp-1", sid), true}, // read covers another instance's prefix
-		{"jp", "api", AccountKey("td-tw-1", 42), true},
+		{"jp", "api", AccountKey(PlaneTD, "td-tw-1", 42), true},
 		{"tw", "sts-tw-1", RetiredKey("sts-tw-1"), true},
 		{"tw", "sts-tw-1", RetiredKey("md-tw-1"), false},
 		{"tw", "controller", RetiredKey("sts-tw-1"), true},
@@ -299,9 +301,14 @@ func TestRBACEnforced(t *testing.T) {
 	denied("md writes its own demand", put(md, MDDemandKey("md-tw-1", sid, entry)))
 	denied("md writes the STS agent's status", put(md, SessionStatusKey("sts-tw-1", sid)))
 	td := etcdtest.ClientAs(t, s.Endpoints(), "td-tw-1")
-	allowed("td writes its pubkey", put(td, PubkeyKey("td-tw-1")))
-	denied("md writes a td pubkey", put(md, PubkeyKey("td-tw-1")))
-	denied("api writes a td pubkey", put(api, PubkeyKey("td-tw-1")))
+	allowed("td writes its pubkey", put(td, PubkeyKey(PlaneTD, "td-tw-1")))
+	denied("md writes a td pubkey", put(md, PubkeyKey(PlaneTD, "td-tw-1")))
+	allowed("md writes its pubkey", put(md, PubkeyKey(PlaneMD, "md-tw-1")))
+	denied("md writes another instance's pubkey", put(md, PubkeyKey(PlaneMD, "md-tw-2")))
+	denied("md writes its own account", put(md, AccountKey(PlaneMD, "md-tw-1", 42)))
+	denied("td writes an md pubkey", put(td, PubkeyKey(PlaneMD, "md-tw-1")))
+	denied("api writes an md pubkey", put(api, PubkeyKey(PlaneMD, "md-tw-1")))
+	denied("api writes a td pubkey", put(api, PubkeyKey(PlaneTD, "td-tw-1")))
 	allowed("td writes its scope", put(td, ScopeKey("td-tw-1", 42, 7)))
 	denied("md writes a td scope", put(md, ScopeKey("td-tw-1", 42, 7)))
 	denied("api writes a td scope", put(api, ScopeKey("td-tw-1", 42, 7)))
@@ -342,14 +349,14 @@ func TestRBACEnforced(t *testing.T) {
 		WriterKey(PlaneMD, "md-tw-2"),
 		WriterKey(PlaneTD, "td-tw-1"),
 		WriterKey(PlaneCtl, ControllerInstance),
-		AccountKey("td-tw-1", 42),
+		AccountKey(PlaneTD, "td-tw-1", 42),
 		EpochKey(PlaneMD, "md-tw-2"),
 		SelectorKey("md-tw-1", "s"),
 		PlacementKey("md-tw-2", "a"),
 		IncarnationKey(PlaneSTS, "sts-tw-1", h),
 		SessionSpecKey(otherSTS, sid),
 		SessionStatusKey(otherSTS, sid),
-		AccountKey(otherTD, 42),
+		AccountKey(PlaneTD, otherTD, 42),
 	}
 	for _, key := range planted {
 		if _, err := raw.Put(ctx, key, "planted"); err != nil {
@@ -383,7 +390,8 @@ func TestRBACEnforced(t *testing.T) {
 		t.Fatalf("controller reads a retirement: %v", err)
 	}
 	allowed("api writes a spec", put(api, SessionSpecKey("sts-tw-1", sid)))
-	allowed("api writes an account", put(api, AccountKey("td-tw-1", 42)))
+	allowed("api writes an account", put(api, AccountKey(PlaneTD, "td-tw-1", 42)))
+	allowed("api writes an md account", put(api, AccountKey(PlaneMD, "md-tw-1", 42)))
 	statusKey := SessionStatusKey("sts-tw-1", "d1040")
 	allowed("api writes a status", put(api, statusKey))
 	if val, _, ok := kvOf(t, ctx, raw, statusKey); !ok || val != "v" {
@@ -401,7 +409,7 @@ func TestRBACEnforced(t *testing.T) {
 		{"api writes an md ack", MDAckKey("md-tw-1", sid, entry)},
 		{"api writes another instance's ack", MDAckKey("md-tw-2", sid, entry)},
 		{"api writes a td ack", TDAckKey("td-tw-1", sid, 42)},
-		{"api writes a td pubkey", PubkeyKey("td-tw-1")},
+		{"api writes a td pubkey", PubkeyKey(PlaneTD, "td-tw-1")},
 		{"api writes an agent record", AgentKey(PlaneSTS, "sts-tw-1")},
 		{"api writes another instance's agent", AgentKey(PlaneMD, "md-tw-2")},
 		{"api writes the controller's agent", AgentKey(PlaneCtl, ControllerInstance)},
@@ -411,7 +419,8 @@ func TestRBACEnforced(t *testing.T) {
 		{"api writes another instance's writer", WriterKey(PlaneMD, "md-tw-2")},
 		{"api writes the controller's writer", WriterKey(PlaneCtl, ControllerInstance)},
 		{"api writes another instance's spec", SessionSpecKey(otherSTS, sid)},
-		{"api writes another instance's account", AccountKey(otherTD, 42)},
+		{"api writes another instance's account", AccountKey(PlaneTD, otherTD, 42)},
+		{"api writes an account of an md instance it was not given", AccountKey(PlaneMD, "md-tw-9", 42)},
 		{"api writes another instance's status", SessionStatusKey(otherSTS, sid)},
 		{"api writes under another instance", EpochKey(PlaneMD, "md-tw-2")},
 	} {

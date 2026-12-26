@@ -32,8 +32,10 @@ func TestKeys(t *testing.T) {
 	}{
 		{SessionSpecKey("sts-tw-1", "a1b2c3"), r + "/sts/sts-tw-1/spec/a1b2c3", PlaneSTS, "sts-tw-1", "tw"},
 		{SessionStatusKey("sts-tw-1", "a1b2c3"), r + "/sts/sts-tw-1/status/a1b2c3", PlaneSTS, "sts-tw-1", "tw"},
-		{AccountKey("td-jp-1", 42), r + "/td/td-jp-1/account/42", PlaneTD, "td-jp-1", "jp"},
-		{PubkeyKey("td-jp-1"), r + "/td/td-jp-1/pubkey", PlaneTD, "td-jp-1", "jp"},
+		{AccountKey(PlaneTD, "td-jp-1", 42), r + "/td/td-jp-1/account/42", PlaneTD, "td-jp-1", "jp"},
+		{PubkeyKey(PlaneTD, "td-jp-1"), r + "/td/td-jp-1/pubkey", PlaneTD, "td-jp-1", "jp"},
+		{AccountKey(PlaneMD, "md-tw-1", 42), r + "/md/md-tw-1/account/42", PlaneMD, "md-tw-1", "tw"},
+		{PubkeyKey(PlaneMD, "md-tw-1"), r + "/md/md-tw-1/pubkey", PlaneMD, "md-tw-1", "tw"},
 		{ScopeKey("td-jp-1", 42, 7), r + "/td/td-jp-1/scope/42/7", PlaneTD, "td-jp-1", "jp"},
 		{ScopePrefix("td-tw-1"), r + "/td/td-tw-1/scope/", PlaneTD, "td-tw-1", "tw"},
 		{SessionDemandKey("sts-tw-1", "a1b2c3"), r + "/sts/sts-tw-1/demand/a1b2c3", PlaneSTS, "sts-tw-1", "tw"},
@@ -75,7 +77,7 @@ func TestKeys(t *testing.T) {
 
 		{SessionSpecPrefix("sts-tw-1"), r + "/sts/sts-tw-1/spec/", PlaneSTS, "sts-tw-1", "tw"},
 		{SessionStatusPrefix("sts-tw-1"), r + "/sts/sts-tw-1/status/", PlaneSTS, "sts-tw-1", "tw"},
-		{AccountPrefix("td-tw-1"), r + "/td/td-tw-1/account/", PlaneTD, "td-tw-1", "tw"},
+		{AccountPrefix(PlaneTD, "td-tw-1"), r + "/td/td-tw-1/account/", PlaneTD, "td-tw-1", "tw"},
 		{DemandPrefix(PlaneSTS, "sts-tw-1"), r + "/sts/sts-tw-1/demand/", PlaneSTS, "sts-tw-1", "tw"},
 		{DemandPrefix(PlaneMD, "md-jp-1"), r + "/md/md-jp-1/demand/", PlaneMD, "md-jp-1", "jp"},
 		{DemandPrefix(PlaneTD, "td-jp-1"), r + "/td/td-jp-1/demand/", PlaneTD, "td-jp-1", "jp"},
@@ -159,7 +161,7 @@ func TestSessionOf(t *testing.T) {
 	for _, key := range []string{
 		SessionSpecPrefix("sts-tw-1"),
 		SessionSpecKey("sts-tw-1", id) + "/x",
-		AccountKey("td-tw-1", 42),
+		AccountKey(PlaneTD, "td-tw-1", 42),
 		ScopeKey("td-tw-1", 42, 7),
 		DemandPrefix(PlaneMD, "md-jp-1") + id,
 		DemandPrefix(PlaneMD, "md-jp-1") + id + "/",

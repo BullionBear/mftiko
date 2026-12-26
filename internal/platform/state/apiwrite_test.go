@@ -13,7 +13,7 @@ func TestAPIScope(t *testing.T) {
 	topo := twoRegions()
 	spec := SessionSpecKey("sts-tw-1", "a1b2c3")
 	status := SessionStatusKey("sts-tw-1", "a1b2c3")
-	acct := AccountKey("td-jp-1", 42)
+	acct := AccountKey(PlaneTD, "td-jp-1", 42)
 	put := func(k string) clientv3.Op { return clientv3.OpPut(k, "v") }
 	del := func(k string, opts ...clientv3.OpOption) clientv3.Op { return clientv3.OpDelete(k, opts...) }
 	allowed := []struct {
@@ -25,6 +25,8 @@ func TestAPIScope(t *testing.T) {
 		{"delete spec", del(spec)},
 		{"delete status", del(status)},
 		{"delete account", del(acct)},
+		{"put md account", put(AccountKey(PlaneMD, "md-tw-1", 42))},
+		{"delete md account", del(AccountKey(PlaneMD, "md-tw-1", 42))},
 		{"delete specs by prefix", del(SessionSpecPrefix("sts-tw-1"), clientv3.WithPrefix())},
 		{"put retirement", put(RetiredKey("sts-tw-1"))},
 	}
@@ -42,7 +44,8 @@ func TestAPIScope(t *testing.T) {
 		{"delete session demand", del(SessionDemandKey("sts-tw-1", "a1b2c3"))},
 		{"put md demand", put(MDDemandKey("md-tw-1", "a1b2c3", "feed/trade.Binance_Spot_BTCUSDT"))},
 		{"put td ack", put(TDAckKey("td-jp-1", "a1b2c3", 42))},
-		{"put td pubkey", put(PubkeyKey("td-jp-1"))},
+		{"put td pubkey", put(PubkeyKey(PlaneTD, "td-jp-1"))},
+		{"put md pubkey", put(PubkeyKey(PlaneMD, "md-tw-1"))},
 		{"put td scope", put(ScopeKey("td-jp-1", 42, 7))},
 		{"put agent record", put(AgentKey(PlaneSTS, "sts-tw-1"))},
 		{"put writer", put(WriterKey(PlaneTD, "td-jp-1"))},

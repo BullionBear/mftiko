@@ -160,7 +160,7 @@ func account() error {
 	if err != nil {
 		return err
 	}
-	k := state.AccountKey(*instance, *id)
+	k := state.AccountKey(state.PlaneTD, *instance, *id)
 	if err := put(k, &statev1.Account{Name: *name, Kind: *kind, SealedCredentials: sealed, Enabled: !*disabled}); err != nil {
 		return err
 	}

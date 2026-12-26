@@ -180,15 +180,17 @@ sources:
     repository: registry:5000/desk/sbe-md
     ref: v1                             # tag 或 digest；API 解析成 digest 才寫進 spec
     params: {streams: [trade]}          # 選填，原樣交給實作
+    api_id: 4711                        # 選填，這個實作要用的交易所憑證，是 account 的 api_id
 feeds:
   - {feed: trade.Binance_Spot_BTCUSDT, md_instance: dev, source: sbe}
   - {feed: kline_1m.Binance_Spot_BTCUSDT, md_instance: dev}            # 沒寫 source 就是內建
 ```
 
 - repository 必須在 `allow` 內，`kind` 必須是 `md.conn`；不合格 `session create` exit 10，指到 `/sources/<i>/…`。
-- 同一個 MD instance 上，repository、digest、`params` 都相同的宣告共用一個 worker，跨 session 也一樣。
+- 同一個 MD instance 上，repository、digest、`params`、`api_id` 都相同的宣告共用一個 worker，跨 session 也一樣。
+- `api_id` 先用 `mftiko account create` 登記。帳號不存在，或那個 MD instance 不收憑證，`session create` exit 10，指到 `/sources/<i>/api_id`。session 還在用的帳號刪不掉。不要把 key 寫進 `params`：那是明文。
 - 同一個 session 裡，一個 feed 只能用一個 source。要比較兩個實作，開兩個 session。
-- `session show` 的 SOURCES 一節列出每個 source 的 `source_id`、digest 與它供應的 feed；DEPENDENCIES 的 REASON 說明還沒 `ready` 的原因，例如 `sources_not_enabled` 是那個 MD instance 還沒開啟（[operations.md「開啟自訂 MD」](operations.md#開啟自訂-md)）。
+- `session show` 的 SOURCES 一節列出每個 source 的 `source_id`、digest、`api_id` 與它供應的 feed；DEPENDENCIES 的 REASON 說明還沒 `ready` 的原因，例如 `sources_not_enabled` 是那個 MD instance 還沒開啟（[operations.md「開啟自訂 MD」](operations.md#開啟自訂-md)）。
 
 ## exit code
 

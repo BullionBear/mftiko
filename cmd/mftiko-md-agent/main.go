@@ -29,6 +29,7 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
 	"github.com/BullionBear/mftiko/internal/platform/natsdev"
+	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 	"github.com/BullionBear/mftiko/pkg/logger"
 )
@@ -50,6 +51,7 @@ func main() {
 	natsAccount := flag.String("nats-account", "", "the MFTIKO account's public key; required with -source-signing-key")
 	plainHosts := flag.String("plain-http-hosts", "", "comma-separated registry hosts of declared sources that are reached over plain HTTP")
 	sourceKey := flag.String("source-signing-key", "", "seed file of this instance's source signing key, which signs the NATS user of each declared source (E24-D005); empty runs only the built-in worker")
+	sealKey := flag.String("seal-key", "", "this instance's private key for the credentials of declared sources (0600, mftiko-seal keygen); empty runs only sources that name no account")
 	linger := flag.Duration("linger", agent.DefaultLinger, "how long an atom with no owners stays subscribed")
 	logRetainDays := flag.Int("log-retain-days", 7, "days to keep logs of worker keys that no longer appear")
 	flag.Parse()
@@ -65,7 +67,7 @@ func main() {
 		log.Error().Err(err).Msg("exit")
 		os.Exit(1)
 	}
-	if err := run(ctx, *instance, *topology, *password, *workDir, *shim, worker, *natsURL, *creds, *endpoints, *restEndpoints, *linger, *logRetainDays, sourceFlags{account: *natsAccount, key: *sourceKey, plainHosts: *plainHosts, art: art}, log); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, *instance, *topology, *password, *workDir, *shim, worker, *natsURL, *creds, *endpoints, *restEndpoints, *linger, *logRetainDays, sourceFlags{account: *natsAccount, key: *sourceKey, plainHosts: *plainHosts, sealKey: *sealKey, art: art}, log); err != nil && !errors.Is(err, context.Canceled) {
 		log.Error().Err(err).Msg("exit")
 		os.Exit(1)
 	}
@@ -125,6 +127,10 @@ func run(ctx context.Context, instance, topology, password, workDir, shimPath st
 	if err != nil {
 		return err
 	}
+	unseal, pub, err := src.unsealer()
+	if err != nil {
+		return err
+	}
 	reg := all.Registry()
 	host, err := os.Hostname()
 	if err != nil || host == "" {
@@ -137,14 +143,15 @@ func run(ctx context.Context, instance, topology, password, workDir, shimPath st
 		WorkerEnv: workerEnv,
 		Markets:   agent.MarketsFrom(reg), Overrides: overrides,
 		SourceEnv: []string{"MFTIKO_NATS_URL=" + natsURL}, SourceCreds: sourceCreds, Sources: sources,
+		Unseal: unseal, Pubkey: pub,
 		Linger: linger, LogRetain: retain, Release: buildinfo.Version, Log: log,
 	})
 }
 
 // sourceFlags are what declared sources need besides the built-in worker's settings (E24-D002).
 type sourceFlags struct {
-	account, key, plainHosts string
-	art                      latest.Flags
+	account, key, plainHosts, sealKey string
+	art                               latest.Flags
 }
 
 // store is where declared sources are pulled to, or nil when the instance has no signing key. It has a directory of
@@ -193,6 +200,23 @@ func (f sourceFlags) creds() (agent.SourceCreds, error) {
 		}
 		return &mdctlv1.NatsCredentials{UserJwt: token, Seed: seed, InboxPrefix: inbox}, nil
 	}, nil
+}
+
+// unsealer opens the credentials of the accounts that declared sources name (E24-D006), or is nil without a seal key.
+func (f sourceFlags) unsealer() (agent.Unsealer, sealbox.PublicKey, error) {
+	if f.sealKey == "" {
+		return nil, sealbox.PublicKey{}, nil
+	}
+	if f.key == "" {
+		return nil, sealbox.PublicKey{}, errors.New("-seal-key is for declared sources: it needs -source-signing-key")
+	}
+	key, err := sealbox.LoadKeyFile(f.sealKey)
+	if err != nil {
+		return nil, sealbox.PublicKey{}, err
+	}
+	return func(sealed []byte, id int64, kind string) (sealbox.Credentials, error) {
+		return sealbox.OpenCredentials(key, sealed, id, kind)
+	}, key.Public(), nil
 }
 
 // retainFor converts -log-retain-days. Fewer than 1 day, and a duration that does not fit, are rejected (E12-D041).

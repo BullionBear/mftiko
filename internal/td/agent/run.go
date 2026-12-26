@@ -103,7 +103,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	if cfg.Publish {
 		pctx, cancel := context.WithTimeout(ctx, writeTimeout)
-		err := publishPubkey(pctx, reader, term, cfg.Instance, cfg.Pubkey)
+		err := runner.PublishPubkey(pctx, reader, term, state.PlaneTD, cfg.Instance, cfg.Pubkey)
 		cancel()
 		if err != nil {
 			return err
@@ -117,7 +117,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	accounts, err := state.NewMirror(reader, state.AccountPrefix(cfg.Instance), mopt)
+	accounts, err := state.NewMirror(reader, state.AccountPrefix(state.PlaneTD, cfg.Instance), mopt)
 	if err != nil {
 		return err
 	}
@@ -125,8 +125,8 @@ func Run(ctx context.Context, cfg Config) error {
 	defer stop()
 	go demand.Run(mctx)   //nolint:errcheck // ends with mctx
 	go accounts.Run(mctx) //nolint:errcheck // ends with mctx
-	src := newSources(demand, accounts)
-	go src.run(mctx.Done())
+	src := runner.Join(demand, accounts)
+	go src.Run(mctx.Done())
 
 	numbers, err := state.LoadIncarnations(ctx, term)
 	if err != nil {

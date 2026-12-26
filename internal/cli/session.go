@@ -557,7 +557,7 @@ func sessionText(d apiv1.SessionDetail, agent *apiv1.AgentStatus) (string, error
 		return "", err
 	}
 	if len(d.Spec.Sources) > 0 {
-		if err := writeSection(&b, "SOURCES", []string{"NAME", "SOURCE_ID", "REPOSITORY", "DIGEST", "FEEDS"}, sourceRows(d.Spec)); err != nil {
+		if err := writeSection(&b, "SOURCES", []string{"NAME", "SOURCE_ID", "REPOSITORY", "DIGEST", "API_ID", "FEEDS"}, sourceRows(d.Spec)); err != nil {
 			return "", err
 		}
 	}
@@ -618,7 +618,11 @@ func sourceRows(spec apiv1.SessionSpecView) [][]string {
 				feeds = append(feeds, f.Feed)
 			}
 		}
-		rows = append(rows, []string{s.Name, s.Id, s.Repository, shortDigest(s.Digest), strings.Join(feeds, ",")})
+		api := ""
+		if s.ApiId != nil {
+			api = strconv.FormatInt(*s.ApiId, 10)
+		}
+		rows = append(rows, []string{s.Name, s.Id, s.Repository, shortDigest(s.Digest), api, strings.Join(feeds, ",")})
 	}
 	return rows
 }

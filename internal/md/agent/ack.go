@@ -66,8 +66,11 @@ func (p *plane) sync(ctx context.Context, _ agent.Demand[Entry], observed map[ag
 
 // waiting replaces "starting" on a conn worker that has never been spawned with why it cannot be: no worker
 // artifact is ready yet (E12-D009). The entry stays PENDING; pushing a good latest fixes it. A declared source
-// whose artifact can never run is REJECTED (E24-D009).
+// whose artifact can never run is REJECTED (E24-D009); one whose credentials are not there is PENDING.
 func (p *plane) waiting(o outcome, st statev1.EntryState, reason string, observed map[agent.WorkerKey]agent.Observed) (statev1.EntryState, string) {
+	if why := p.noCreds[o.Source.GetId()]; why != "" && o.Reject == "" && st != statev1.EntryState_ENTRY_STATE_UNSPECIFIED {
+		return statev1.EntryState_ENTRY_STATE_PENDING, why // whatever a worker that is on its way out still reports
+	}
 	if st != statev1.EntryState_ENTRY_STATE_PENDING || o.Worker == "" {
 		return st, reason
 	}

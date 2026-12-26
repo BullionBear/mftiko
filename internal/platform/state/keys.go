@@ -63,18 +63,21 @@ func SessionStatusKey(stsInst, sessionID string) string {
 // SessionStatusPrefix lists every session status of an STS instance.
 func SessionStatusPrefix(stsInst string) string { return instPrefix(PlaneSTS, stsInst) + "status/" }
 
-// AccountKey is an account declaration, written by the API server, watched by the TD agent (PROTOCOL §3.1).
-func AccountKey(tdInst string, apiID int64) string { return AccountPrefix(tdInst) + apiIDString(apiID) }
+// AccountKey is an account declaration, written by the API server, watched by the agent of the instance it is sealed
+// to (PROTOCOL §3.1): the TD instance of an account, or the MD instance of a source that names one (E24-D006).
+func AccountKey(p Plane, inst string, apiID int64) string {
+	return AccountPrefix(p, inst) + apiIDString(apiID)
+}
 
-// AccountPrefix lists every account of a TD instance.
-func AccountPrefix(tdInst string) string { return instPrefix(PlaneTD, tdInst) + "account/" }
+// AccountPrefix lists every account sealed to a TD or MD instance.
+func AccountPrefix(p Plane, inst string) string { return instPrefix(p, inst) + "account/" }
 
 // TDPrefix is every key under the TD plane. The API watches it for public keys (E21-D037).
 const TDPrefix = Root + "/td/"
 
-// PubkeyKey is one TD instance's X25519 public key, standard base64, with no lease
-// (E21-D004, E21-D035). The TD agent writes it after the election. The API reads it.
-func PubkeyKey(inst string) string { return instPrefix(PlaneTD, inst) + "pubkey" }
+// PubkeyKey is one TD or MD instance's X25519 public key, standard base64, with no lease
+// (E21-D004, E21-D035, E24-D006). Its agent writes it after the election. The API reads it.
+func PubkeyKey(p Plane, inst string) string { return instPrefix(p, inst) + "pubkey" }
 
 // ScopePrefix lists every scope of a TD instance (E21-D009).
 func ScopePrefix(tdInst string) string { return instPrefix(PlaneTD, tdInst) + "scope/" }

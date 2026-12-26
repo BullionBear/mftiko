@@ -76,14 +76,14 @@ func publishTDPubkeys(t *testing.T, env *writeEnv) map[string]*sealbox.PrivateKe
 		if err != nil {
 			t.Fatal(err)
 		}
-		if kv := env.get(t, region, state.PubkeyKey(inst)); kv != nil && len(kv.Value) > 0 {
+		if kv := env.get(t, region, state.PubkeyKey(state.PlaneTD, inst)); kv != nil && len(kv.Value) > 0 {
 			continue
 		}
 		k, err := sealbox.GenerateKey()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := env.servers[region].Client(t).Put(t.Context(), state.PubkeyKey(inst), k.Public().String()); err != nil {
+		if _, err := env.servers[region].Client(t).Put(t.Context(), state.PubkeyKey(state.PlaneTD, inst), k.Public().String()); err != nil {
 			t.Fatal(err)
 		}
 		keys[inst] = k
@@ -181,7 +181,7 @@ func (f *accountFix) waitAccount(t *testing.T, id int64) apiv1.Account {
 
 func (f *accountFix) stored(t *testing.T, inst string, id int64) *statev1.Account {
 	t.Helper()
-	key := state.AccountKey(inst, id)
+	key := state.AccountKey(f.env.cfg.Planes[inst], inst, id)
 	kv := f.env.get(t, f.env.region(t, key), key)
 	if kv == nil {
 		t.Fatalf("missing %s", key)
@@ -359,7 +359,7 @@ func TestAccounts(t *testing.T) {
 		!bytes.Contains(body, []byte(`"referenced_by":[]`)) || !bytes.Contains(body, []byte(`"cancel_on_disconnect_s":0`)) {
 		t.Fatalf("create body %s", body)
 	}
-	if f.env.get(t, "tw", state.AccountKey("td-tw-1", 2)) != nil {
+	if f.env.get(t, "tw", state.AccountKey(state.PlaneTD, "td-tw-1", 2)) != nil {
 		t.Fatal("account create wrote etcd")
 	}
 	f.project(t, 2, "td-tw-1")
@@ -768,7 +768,7 @@ func TestAccountProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.project(t, created.ApiId, "td-jp-1")
-	key := state.AccountKey("td-jp-1", created.ApiId)
+	key := state.AccountKey(state.PlaneTD, "td-jp-1", created.ApiId)
 	before := f.env.get(t, "jp", key)
 	if before == nil {
 		t.Fatal("missing projection")
@@ -807,7 +807,7 @@ func TestAccountProjection(t *testing.T) {
 func TestAccountOrphanStays(t *testing.T) {
 	f := newAccountFix(t, startAccountsDB(t))
 	ctx := t.Context()
-	orphan := state.AccountKey("td-jp-1", 99)
+	orphan := state.AccountKey(state.PlaneTD, "td-jp-1", 99)
 	putKey(t, ctx, f.env.servers["jp"], orphan, "leftover")
 	seen(t, f.srv, "jp", orphan)
 	f.srv.reconcileOnce(context.Background())
@@ -834,7 +834,7 @@ func TestAccountEtcdFailureThenReconcile(t *testing.T) {
 	if err := json.Unmarshal(body, &created); err != nil {
 		t.Fatal(err)
 	}
-	key := state.AccountKey("td-jp-1", created.ApiId)
+	key := state.AccountKey(state.PlaneTD, "td-jp-1", created.ApiId)
 	if f.env.get(t, "jp", key) != nil {
 		t.Fatal("account create wrote etcd")
 	}
@@ -883,7 +883,7 @@ func TestAccountIDCollisionRetries(t *testing.T) {
 			'{"cancel_on_disconnect_s":0}', true, 'uid-9', now(), now(), 1)`); err != nil {
 		t.Fatal(err)
 	}
-	putKey(t, ctx, f.env.servers["jp"], state.AccountKey("td-jp-1", 8), "garbage")
+	putKey(t, ctx, f.env.servers["jp"], state.AccountKey(state.PlaneTD, "td-jp-1", 8), "garbage")
 	f.srv.ids = apiSeq(6, 8)
 	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", "td-jp-1", "hmac", "k", "s", "", nil))
 	if code != http.StatusCreated {
@@ -893,11 +893,11 @@ func TestAccountIDCollisionRetries(t *testing.T) {
 	if err := json.Unmarshal(body, &created); err != nil || created.ApiId != 8 {
 		t.Fatalf("created %+v %v", created, err)
 	}
-	if got := f.env.get(t, "jp", state.AccountKey("td-jp-1", 8)); got == nil || string(got.Value) != "garbage" {
+	if got := f.env.get(t, "jp", state.AccountKey(state.PlaneTD, "td-jp-1", 8)); got == nil || string(got.Value) != "garbage" {
 		t.Fatal("account create replaced the colliding etcd key")
 	}
 	f.project(t, created.ApiId, "td-jp-1")
-	got := f.env.get(t, "jp", state.AccountKey("td-jp-1", 8))
+	got := f.env.get(t, "jp", state.AccountKey(state.PlaneTD, "td-jp-1", 8))
 	if got == nil {
 		t.Fatal("missing projection")
 	}

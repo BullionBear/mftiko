@@ -19,6 +19,7 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/agent/fleet"
 	"github.com/BullionBear/mftiko/internal/platform/agent/latest"
 	"github.com/BullionBear/mftiko/internal/platform/agent/runner"
+	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
@@ -46,8 +47,13 @@ type Config struct {
 	Sources     Sources
 	SourceEnv   []string    // MFTIKO_NATS_URL for a declared worker; its credentials come in Init
 	SourceCreds SourceCreds // a NATS user per spawn of a declared worker
-	ShimEnv     []string
-	WorkerEnv   []string // MFTIKO_NATS_URL and MFTIKO_NATS_CREDS for the conn worker
+	// Unseal opens the credentials of the account a source names, with this instance's seal key. Nil holds such a
+	// source back with ReasonCredentialsOff. Pubkey is that key's public half, published after the election
+	// (E24-D006); it is ignored when Unseal is nil.
+	Unseal    Unsealer
+	Pubkey    sealbox.PublicKey
+	ShimEnv   []string
+	WorkerEnv []string // MFTIKO_NATS_URL and MFTIKO_NATS_CREDS for the conn worker
 	// JournalDir is where each conn worker appends a journal. Tests set it; production leaves it empty.
 	JournalDir string
 	// ExtraEnv is appended to one worker's environment at launch. Tests use it to crash the first spawn.
@@ -98,6 +104,14 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	if cfg.Unseal != nil {
+		pctx, cancel := context.WithTimeout(ctx, writeTimeout)
+		err := runner.PublishPubkey(pctx, reader, term, state.PlaneMD, cfg.Instance, cfg.Pubkey)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("md: publish the public key: %w", err)
+		}
+	}
 	mopt := cfg.Mirror
 	if mopt.Log == nil {
 		mopt.Log = &cfg.Log
@@ -106,9 +120,16 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	accounts, err := state.NewMirror(reader, state.AccountPrefix(state.PlaneMD, cfg.Instance), mopt)
+	if err != nil {
+		return err
+	}
 	mctx, stop := context.WithCancel(ctx)
 	defer stop()
-	go m.Run(mctx) //nolint:errcheck // ends with mctx
+	go m.Run(mctx)        //nolint:errcheck // ends with mctx
+	go accounts.Run(mctx) //nolint:errcheck // ends with mctx
+	watched := runner.Join(m, accounts)
+	go watched.Run(mctx.Done())
 	numbers, err := state.LoadIncarnations(ctx, term)
 	if err != nil {
 		return err
@@ -127,7 +148,7 @@ func Run(ctx context.Context, cfg Config) error {
 	prog := &Program{
 		Worker: worker, Instance: cfg.Instance, Env: cfg.WorkerEnv, JournalDir: cfg.JournalDir,
 		ExtraEnv: cfg.ExtraEnv, Epoch: term.Epoch, epochs: epochs,
-		Sources: cfg.Sources, SourceEnv: cfg.SourceEnv, Creds: cfg.SourceCreds,
+		Sources: cfg.Sources, SourceEnv: cfg.SourceEnv, Creds: cfg.SourceCreds, Unseal: cfg.Unseal,
 	}
 	f := fleet.New(fleet.Config[Spec, Live]{
 		Plane: state.PlaneMD, Instance: cfg.Instance, Epoch: term.Epoch(), Release: cfg.Release,
@@ -142,7 +163,7 @@ func Run(ctx context.Context, cfg Config) error {
 	p := &plane{
 		inst: cfg.Instance, linger: cfg.Linger, markets: cfg.Markets,
 		overrides: cfg.Overrides, get: reader, w: term, log: cfg.Log, now: cfg.Now, pending: worker.Pending,
-		sources: cfg.Sources,
+		sources: cfg.Sources, unseal: cfg.Unseal,
 	}
 	for _, src := range []any{worker, cfg.Sources} {
 		if g, ok := src.(interface{ GC() error }); ok {
@@ -150,7 +171,7 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 	}
 	return runner.Run(ctx, runner.Config[Entry, Spec, Live]{
-		Term: term, Demand: m, Statuses: reader, Decode: Decode, Planner: p,
+		Term: term, Demand: watched, Statuses: reader, Decode: Decode, Planner: p,
 		Policy: pol, Fleet: &reporting{Fleet: f, epochs: epochs},
 		Commit: p.commit, Sync: p.sync, Conditions: workerConditions, Release: cfg.Release, WorkDir: cfg.WorkDir,
 		LogRetain: runner.EffectiveLogRetain(cfg.LogRetain),
@@ -207,6 +228,7 @@ type plane struct {
 	now       func() time.Time
 	pending   func() string  // why a new conn worker cannot start (E12-D009); "" when it can
 	sources   Sources        // nil: declared sources are rejected
+	unseal    Unsealer       // nil: a source that names an account is held back
 	gc        []func() error // disk GC once per reconcile, of each store that comes from a registry (E12-D015)
 
 	loaded   bool
@@ -215,6 +237,7 @@ type plane struct {
 	snap     snapshot
 	outcomes map[string]outcome
 	plans    map[agent.WorkerKey]agent.Plan[Spec, Live]
+	noCreds  map[string]string // source_id -> why its credentials are not there
 }
 
 // Plan returns the last commit. A stale step does not recompute it (E01-D009).
@@ -247,6 +270,7 @@ func (p *plane) commit(ctx context.Context, d agent.Demand[Entry], observed map[
 		return err
 	}
 	p.snap = snapshot{Atoms: next.Atoms, Linger: next.Linger}
+	p.attachAccounts(next.Plans, accountsOf(d))
 	p.holdSources(next.Plans, observed)
 	p.outcomes, p.plans = next.Outcomes, next.Plans
 	p.log.Debug().Int("feeds", len(next.Atoms)).Int("conns", len(next.Plans)).Msg("placement committed")
@@ -268,9 +292,15 @@ func (p *plane) gcArtifacts() {
 func feedsOf(d agent.Demand[Entry]) []feedIn {
 	var feeds []feedIn
 	for _, k := range slices.Sorted(maps.Keys(d.Items)) {
+		if d.Items[k].Account != nil {
+			continue
+		}
 		feeds = append(feeds, feedIn{Key: k, Entry: d.Items[k]})
 	}
 	for k, err := range d.Rejected {
+		if _, isAccount := accountKey(k); isAccount {
+			continue // its sources say account_not_found
+		}
 		in := feedIn{Key: k, Reject: err.Error()}
 		if _, entry, ok := splitDemand(k); ok {
 			if kind, feed, ok := strings.Cut(entry, "/"); ok && kind == "feed" {
