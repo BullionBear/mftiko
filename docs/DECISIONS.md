@@ -5834,6 +5834,16 @@ type API interface {
 - **明文只在 agent 開封到寫進 fd 3 之間、以及 worker 的記憶體。** 測試掃過 etcd 的每一把 key、agent 的工作目錄與 log。
 - 抽出共用：`runner.Join`（需求與帳號兩個 mirror 併成一個來源）、`runner.PublishPubkey`，TD 改用它們，行為不變。
 
+### E24-D021 `sdk/md` 的介面（E24-09，#581）
+
+- **位置是 `sdk/md`**，跟策略 SDK 並排。它可以用 `sdk/internal/symclient`，只依賴 `contract` 與 `pkg/logger`，所以這個 module 以外的程式也 import 得到。策略 SDK 與 `examples/strategies` 不得連結它，由 `internal/archtest` 檢查。
+- **分兩層。** `Publisher` 是內建與作者共用的：`conn_epoch`、`seq`、envelope、`uid`、tape、`md.view`、book 快照、`Report`。`Worker` 疊在上面，只給作者用：C4、NATS、SYM、feed 的狀態。內建有自己的商品表、atom 與 REST 快照，不走 `Worker`。
+- **每條連線是一個 `Link`，epoch 屬於連線，不屬於 worker。** 內建一次只有一條；作者可以同時有兩條，才能在交易所定時斷線之前先接好新的（E24-10）。一個 feed 同一時間只由一條 `Link` 發佈，`Take` 換手；不能換到 `conn_epoch` 更小的連線，因為 tape 與消費端都假設它只增。
+- **`Accept` 的錯誤是定論（`REJECTED`），其他一律 `PENDING`。** SYM 沒有回應、還沒連上、商品暫停都不會讓 session 結束。
+- **book 的同步規則留給作者。** `Book` 只管發佈與快照，斷號怎麼判斷、快照去哪裡拿，各家不同。內建的那一套綁著 `exchange.BookSync` 與 REST 的限流，沒有一起抽出來：E24-10 會是第二個使用者，到時才看得出共同的部分。
+- **內建換過去之後的差異只有一處**：商品下架再上市而 feed 一直在清單上時，`BookSnapshot.uid` 會跟著換；原本留在舊的。conformance 的 `relist` 因此也檢查快照。其餘行為由原有的測試守住，斷言沒有改；測 tape 內部的那些跟著程式搬到 `sdk/md`。
+- 發佈一筆的成本：成交約少一成，book 增量約少兩成（同一台機器交錯跑，2 vCPU），來自少一次 level 的複製。
+
 ### E00-D006 專案分三塊，加上獨立的 exchange
 
 | 塊 | 內容 | 位置 | 可見性 |

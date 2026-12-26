@@ -214,6 +214,21 @@ func (s *suite) checkRelist() string {
 	}) {
 		return fmt.Sprintf("%s still carries the old uid %s after sym.v1.changed", feed, soon)
 	}
+	for _, f := range s.cfg.Feeds { // the snapshot follows the events
+		if _, t, _ := strings.Cut(f, "."); topicOf(f) != book || t != ticker {
+			continue
+		}
+		var got uint32
+		for end := time.Now().Add(max(soon, s.cfg.Wait)); got != want; time.Sleep(20 * time.Millisecond) {
+			v, e := s.view(f, &mdv1.ViewRequest{})
+			if e != "" {
+				return e
+			}
+			if got = v.GetBook().GetUid(); got != want && time.Now().After(end) {
+				return fmt.Sprintf("md.view of %s still answers with the old uid %d", f, got)
+			}
+		}
+	}
 	return s.subscribed(s.cfg.Feeds)
 }
 

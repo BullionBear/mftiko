@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -15,6 +14,7 @@ import (
 	"github.com/BullionBear/mftiko/contract/symbol"
 	"github.com/BullionBear/mftiko/exchange"
 	"github.com/BullionBear/mftiko/exchange/transport/ws"
+	"github.com/BullionBear/mftiko/sdk/md"
 )
 
 // Instruments is one venue's active symbol table. Get with includeInactive false reads that
@@ -55,7 +55,7 @@ type Config struct {
 	Report func(*mdctlv1.Report) error
 	// Bus is NATS connectivity for Report.bus_up. Nil omits the field. Set may run on the
 	// NATS callback goroutine and must not block; Run samples it and reports on the shim socketpair.
-	Bus *Bus
+	Bus *md.Bus
 	// RetryAfter is the wait after a failed dial. The next failure waits twice as long, up to
 	// RetryMax. Zero means 1s and a cap of 30s. Negative means do not wait, which tests use so a
 	// reconnect is immediate. A dial that follows a connection which came up does not wait,
@@ -106,8 +106,7 @@ type Conn struct {
 	venue, route, inst string
 	url                string
 	market             exchange.Market
-	pub                func(string, []byte) error
-	now                func() time.Time
+	ready              bool // Config.Publish is set
 	retryAfter         time.Duration
 	retryMax           time.Duration
 	log                zerolog.Logger
@@ -122,26 +121,15 @@ type Conn struct {
 	// reconEvery is how often the feed reconcile loop re-reads the venue table. Zero is one second.
 	reconEvery time.Duration
 
+	// out publishes: conn_epoch, seq, the envelope, the UID, the tapes, md.view and the Report. It has a lock of its
+	// own, always taken after mu.
+	out *md.Publisher
+
 	mu sync.Mutex
-	// epoch is the connection that is up, or the last one that was, or Config.Epoch before the
-	// first successful dial.
-	epoch uint64
-	// announced is the conn_epoch handed to Report for a dial that has not landed yet.
-	// A feed snapshot sent while that dial is in flight uses it, so a later report cannot
-	// replace the shim's copy with an older number.
-	announced uint64
-	report    func(*mdctlv1.Report) error
-	reportMu  sync.Mutex
-	// bus is NATS connectivity. busSet is true once a value has been sampled.
-	// busUp is that value. A report omits bus_up until then (E12-D062).
-	bus    *Bus
-	busSet bool
-	busUp  bool
-	// status is the last classification of each feed. statusDirty asks for another Report.
-	status      map[string]feedState
-	statusDirty bool
-	have        bool // a Desired has been applied; the next one must be strictly newer
-	ver         commonv1.Version
+	// status is the last classification of each feed, as out has it, plus the channel it rides on.
+	status map[string]feedState
+	have   bool // a Desired has been applied; the next one must be strictly newer
+	ver    commonv1.Version
 	// feedMode is set once the agent sends topic.UniversalTicker instead of atom ids.
 	// wantFeeds is that list. The reconcile loop derives wanted from it.
 	feedMode  bool
@@ -165,19 +153,6 @@ type Conn struct {
 	// fatal is a book the worker will not run (a channel that is not a book). stop cancels Run.
 	fatal error
 	stop  context.CancelFunc
-
-	subscribe  func(subject string, handler func(reply string, req []byte)) (func(), error)
-	tapeWindow int64
-	tapeMax    int
-	tapeBudget int64
-	tape       *tapeArena
-	views      map[string]*viewFeed
-	viewStop   map[string]*viewSub
-	viewMu     sync.Mutex
-	books      map[string]*atomic.Pointer[bookSnap]
-	// wasDown is set when the connection that was up has ended, until the next one is up.
-	wasDown bool
-	downNs  int64
 }
 
 // feed is one assigned publication: the subject is md.v1.f.{instance}.{topic}.{ticker} (E04-D055).
@@ -188,9 +163,10 @@ type feed struct {
 }
 
 // link is the connection that is up. Reconnect replaces it, which drops observed channels,
-// in-flight acks and per-feed sequence numbers together. An ack that names an id this link did
+// in-flight acks and per-feed sequence numbers (out's) together. An ack that names an id this link did
 // not send is from the previous connection and is ignored.
 type link struct {
+	out           *md.Link
 	session       exchange.Session
 	observed      map[string]struct{}
 	subInflight   map[uint64][]string
@@ -200,13 +176,12 @@ type link struct {
 	// resub is a SnapshotStream channel whose backoff has elapsed. plan unsubscribes it
 	// before subscribing it again (E04-D034). The session rate limit still paces those frames.
 	resub map[string]struct{}
-	seq   map[string]uint64 // feed key topic.ticker, last seq handed out
-	mdTs  map[string]int64  // md_ts_ns of that publish
 	books map[string]*shelf
 }
 
-func newLink(s exchange.Session) *link {
+func newLink(out *md.Link, s exchange.Session) *link {
 	return &link{
+		out:           out,
 		session:       s,
 		observed:      map[string]struct{}{},
 		subInflight:   map[uint64][]string{},
@@ -214,8 +189,6 @@ func newLink(s exchange.Session) *link {
 		subPending:    map[string]struct{}{},
 		unsubPending:  map[string]struct{}{},
 		resub:         map[string]struct{}{},
-		seq:           map[string]uint64{},
-		mdTs:          map[string]int64{},
 		books:         map[string]*shelf{},
 	}
 }
@@ -227,10 +200,6 @@ func New(cfg Config) *Conn {
 		log = *cfg.Log
 	}
 	log = log.With().Str("venue", cfg.Venue).Str("route", cfg.Route).Str("md", cfg.Instance).Logger()
-	now := cfg.Now
-	if now == nil {
-		now = time.Now
-	}
 	bufN := cfg.BufferMax
 	if bufN == 0 {
 		bufN = DefaultBufferMax
@@ -247,40 +216,24 @@ func New(cfg Config) *Conn {
 	if bookNow == nil {
 		bookNow = time.Now
 	}
-	window := int64(cfg.TapeWindow)
-	if window <= 0 {
-		window = defaultTapeWindow
-	}
-	maxEvents := cfg.TapeMaxEvents
-	if maxEvents <= 0 {
-		maxEvents = defaultTapeMaxEvents
-	}
-	budget := cfg.TapeBudget
-	if budget <= 0 {
-		budget = defaultTapeBudget
-	}
 	return &Conn{
 		venue: cfg.Venue, route: cfg.Route, inst: cfg.Instance,
-		url: cfg.URL, market: cfg.Market, pub: cfg.Publish, now: now,
-		epoch: cfg.Epoch, report: cfg.Report, bus: cfg.Bus, retryAfter: cfg.RetryAfter, retryMax: cfg.RetryMax,
+		url: cfg.URL, market: cfg.Market, retryAfter: cfg.RetryAfter, retryMax: cfg.RetryMax,
 		rest: cfg.REST, doer: cfg.Doer,
 		bufferMax: bufN, bufferAge: bufAge, rateHold: hold, bookNow: bookNow, bookUntil: cfg.BookUntil,
-		symbols: cfg.Symbols, subscribe: cfg.Subscribe,
-		tapeWindow: window, tapeMax: maxEvents, tapeBudget: budget,
-		tape:  newTapeArena(budget),
-		views: map[string]*viewFeed{}, viewStop: map[string]*viewSub{},
-		books: map[string]*atomic.Pointer[bookSnap]{},
-		log:   log, kick: make(chan struct{}, 1), bookWake: make(chan struct{}, 1),
+		symbols: cfg.Symbols, ready: cfg.Publish != nil,
+		out: md.NewPublisher(md.PublisherConfig{
+			FeedPrefix: feedPrefix + cfg.Instance, ViewPrefix: viewPrefix + cfg.Instance, Epoch: cfg.Epoch,
+			Publish: cfg.Publish, Subscribe: cfg.Subscribe, Report: cfg.Report, Bus: cfg.Bus, Now: cfg.Now, Log: &log,
+			Tape: md.TapeLimits{Window: cfg.TapeWindow, MaxEvents: cfg.TapeMaxEvents, Budget: cfg.TapeBudget},
+		}),
+		log: log, kick: make(chan struct{}, 1), bookWake: make(chan struct{}, 1),
 	}
 }
 
 // Epoch is the conn_epoch of the connection that is up, or of the last one that was. Before the
 // first successful dial it is the value from Config.
-func (c *Conn) Epoch() uint64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.epoch
-}
+func (c *Conn) Epoch() uint64 { return c.out.Epoch() }
 
 // Run dials, serves, and dials again until ctx is cancelled. A session that cannot be built, or
 // an endpoint that cannot be resolved, is returned as-is: retrying will not make it valid.
@@ -297,8 +250,8 @@ func (c *Conn) Run(ctx context.Context) error {
 	if fatal != nil {
 		return fatal
 	}
-	defer c.closeViews()
-	go c.watchBus(runCtx)
+	defer c.out.Close()
+	go c.out.WatchBus(runCtx)
 	go c.reconcile(runCtx)
 	var wait time.Duration
 	for {
@@ -318,7 +271,7 @@ func (c *Conn) Run(ctx context.Context) error {
 		if err != nil && !retry {
 			return err
 		}
-		wait = nextDelay(wait, up, c.retryAfter, c.retryMax)
+		wait = md.Backoff(wait, up, c.retryAfter, c.retryMax)
 		if !up && err != nil {
 			c.log.Warn().Err(err).Dur("retry_in", wait).Msg("dial")
 		}
@@ -332,7 +285,7 @@ func (c *Conn) fatalErr() error {
 }
 
 func (c *Conn) resolve() error {
-	if c.venue == "" || c.route == "" || c.inst == "" || c.market == nil || c.pub == nil {
+	if c.venue == "" || c.route == "" || c.inst == "" || c.market == nil || !c.ready {
 		return errors.New("conn: venue, route, instance, market and publish are required")
 	}
 	if c.url != "" {
@@ -358,10 +311,11 @@ func (c *Conn) once(ctx context.Context) (up, retry bool, err error) {
 	if err != nil {
 		return false, false, fmt.Errorf("conn: new session: %w", err)
 	}
-	next, err := c.announce()
+	out, err := c.out.Dial()
 	if err != nil {
 		return false, false, err
 	}
+	defer out.Down()
 	lim := session.Limits()
 	conn, err := ws.Dial(ctx, c.url, ws.Options{
 		ReadLimit:   lim.ReadLimit,
@@ -374,11 +328,10 @@ func (c *Conn) once(ctx context.Context) (up, retry bool, err error) {
 	}
 	defer conn.Close()
 
+	epoch := out.Epoch()
 	c.mu.Lock()
-	c.epoch = next
-	epoch := c.epoch
-	c.live = newLink(session)
-	c.onUpLocked()
+	c.live = newLink(out, session)
+	out.Up()
 	c.mu.Unlock()
 	c.log.Info().Uint64("conn_epoch", epoch).Msg("connected")
 
@@ -405,34 +358,13 @@ func (c *Conn) once(ctx context.Context) (up, retry bool, err error) {
 	<-bdone
 	c.fetchWG.Wait()
 	c.mu.Lock()
-	c.onDownLocked()
+	out.Down()
 	c.live = nil
 	c.mu.Unlock()
 	if ctx.Err() == nil {
 		c.log.Info().Err(err).Uint64("conn_epoch", epoch).Msg("connection ended")
 	}
 	return true, true, err
-}
-
-// announce is the conn_epoch the next dial will use. Report runs here, before Dial, and a
-// failure is permanent: publishing with a number the peer was not given would hide a gap.
-func (c *Conn) announce() (uint64, error) {
-	c.reportMu.Lock()
-	defer c.reportMu.Unlock()
-	c.mu.Lock()
-	next := c.epoch + 1
-	c.announced = next
-	rep := c.snapshot(next, mdctlv1.ConnState_CONN_STATE_CONNECTING)
-	report := c.report
-	c.statusDirty = false
-	c.mu.Unlock()
-	if report == nil {
-		return next, nil
-	}
-	if err := report(rep); err != nil {
-		return 0, fmt.Errorf("conn: report conn_epoch %d: %w", next, err)
-	}
-	return next, nil
 }
 
 // handle is the websocket read callback. A decode error drops that frame and leaves the
@@ -463,7 +395,7 @@ func (c *Conn) write(ctx context.Context, conn *ws.Conn, lim *limiter) {
 		if ctx.Err() != nil {
 			return
 		}
-		c.publishStatus()
+		c.out.Flush()
 		for _, frame := range c.plan() {
 			if err := lim.wait(ctx); err != nil {
 				return

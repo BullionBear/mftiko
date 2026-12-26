@@ -3310,7 +3310,7 @@ mftiko-conformance -plane md [-feeds F,F] [-refused F] [-params JSON] [-credenti
 | `tape` | 順序、分頁、`limit`、`since_ns`；內容與發佈過的相同 |
 | `view` | 其他 topic 回 `unsupported` |
 | `halt` | 商品暫停是 `PENDING` 且有 `reason`，恢復後再發佈 |
-| `relist` | 商品換了 UID 之後，行情帶新的 |
+| `relist` | 商品換了 UID 之後，行情與 `BookSnapshot` 都帶新的 |
 | `resubscribe` | 移出清單就停止發佈與回答；加回來再發佈 |
 | `reconnect` | 新的 `conn_epoch`；`seq` 從 1；book 重新 `reset`；tape 照實說中斷 |
 | `beat` | 至少每 2.5 秒一次 |
@@ -3319,4 +3319,12 @@ mftiko-conformance -plane md [-feeds F,F] [-refused F] [-params JSON] [-credenti
 | `stop`、`sigterm`、`eof` | 三種結束的方式：`Exiting`、`Stopped`、exit code、期限 |
 | `bad_init` | 看不懂的 `Init` 是 `Done(INIT, false)`、`INIT_FAILED`、exit 10 |
 
-內建的 `mftiko-md-conn` 與 `examples/md/python` 都通過同一套，CI 每次都跑。
+內建的 `mftiko-md-conn`、`examples/md/python` 與 `examples/md/go` 都通過同一套，CI 每次都跑。
+
+### 13.10 選用的 Go library
+
+`sdk/md` 做掉這一節裡與來源無關的部分：C4、`mdctl`、NATS、SYM、`conn_epoch` 與 `seq`、envelope、`uid`、tape、`md.view` 與 book 的快照。作者只寫 `Source`：接受哪些 feed，以及撥號、訂閱、解碼（E24-D010、E24-D021）。內建的 worker 用的是同一個 `Publisher`。不用它、或用別的語言寫，效力相同。
+
+- 一條連線是一個 `Link`，由 `Dial` 取得，號碼在它回傳之前已經報出去。多條連線可以並存。
+- **不留缺口地換連線**：先撥好新的、訂好、對齊之後呼叫 `Link.Take`，feed 從那一刻起由新的連線發佈，`seq` 從 1 重來，book 要先送 `reset`。舊連線之後發的一律丟掉。這樣換的時候 tape 沒有 `gaps`，因為沒有漏；先斷再接的，`gaps` 由 library 記。
+- 範例是 `examples/md/go`。

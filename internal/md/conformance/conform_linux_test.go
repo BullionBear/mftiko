@@ -68,6 +68,7 @@ func TestFaults(t *testing.T) {
 		{"other_view", CheckView, "want unsupported"},
 		{"reject_halted", CheckHalt, "want PENDING"},
 		{"old_uid", CheckRelist, "old uid"},
+		{"old_view_uid", CheckRelist, "md.view"},
 		{"keep_removed", CheckResub, "after it left the list"},
 		{"no_gap", CheckReconnect, "continuous_since_ns"},
 		{"gap_missing", CheckReconnect, "without a gap"},
@@ -151,6 +152,36 @@ func TestSubjectsAreASessions(t *testing.T) {
 	}
 }
 
+// The Go example is written with sdk/md, and nothing else of mftiko.
+func TestGoExample(t *testing.T) {
+	root, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "md-go")
+	cmd := exec.Command("go", "build", "-o", bin, "./examples/md/go")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	keeps(t, Config{Command: []string{bin}, Params: []byte(`{"interval_ms":10}`)})
+}
+
+// keeps runs every check, the reconnect with SIGUSR1.
+func keeps(t *testing.T, cfg Config) {
+	t.Helper()
+	cfg.Disrupt = func(_ context.Context, pid int) error { return syscall.Kill(pid, syscall.SIGUSR1) }
+	rep, err := Run(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range rep.Checks {
+		if c.Status != conform.Pass {
+			t.Fatalf("\n%s", rep.Table())
+		}
+	}
+}
+
 // The Python example keeps the contract without any of mftiko's code. MFTIKO_PYTHON names an interpreter that has the
 // packages of examples/md/python/requirements-dev.txt; CI sets it.
 func TestPythonExample(t *testing.T) {
@@ -179,25 +210,17 @@ func TestPythonExample(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("protoc: %v\n%s", err, out)
 	}
-	rep, err := Run(context.Background(), Config{
+	keeps(t, Config{
 		Command: []string{python, filepath.Join(root, "examples/md/python/worker.py")},
 		Env:     []string{"PYTHONPATH=" + gen, "HOME=" + t.TempDir()},
-		Disrupt: func(_ context.Context, pid int) error { return syscall.Kill(pid, syscall.SIGUSR1) },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Log("\n" + rep.Table())
-	if rep.Failed() {
-		t.Fail()
-	}
 }
 
 // ---------- the worker under test: a synthetic venue, and one fault ----------
 
 type wfeed struct {
 	topic, ticker string
-	uid           uint32
+	uid, first    uint32
 	state         mdctlv1.FeedState
 	reason        string
 	seq           uint64
@@ -413,6 +436,9 @@ func (w *worker) refresh() {
 		if f.uid == 0 || w.fault != "old_uid" {
 			f.uid = rep.GetInfo().GetUid()
 		}
+		if f.first == 0 {
+			f.first = f.uid
+		}
 		if s := rep.GetInfo().GetStatus(); s != symv1.SymbolStatus_SYMBOL_STATUS_TRADABLE {
 			f.state, f.reason = mdctlv1.FeedState_FEED_STATE_PENDING, s.String()
 			if w.fault == "reject_halted" {
@@ -512,6 +538,9 @@ func (w *worker) view(f *wfeed, m *nats.Msg) {
 		rep.Error = "not_synced"
 	case f.topic == "orderbook_delta":
 		b := &mdv1.BookSnapshot{ConnEpoch: w.epoch, Seq: f.seq, Uid: f.uid, Asks: []*mdv1.Level{{Price: 100.01, Qty: 1}}}
+		if w.fault == "old_view_uid" {
+			b.Uid = f.first
+		}
 		for _, p := range []float64{99.99, 99.98} {
 			b.Bids = append(b.Bids, &mdv1.Level{Price: p, Qty: w.bids[p]})
 		}

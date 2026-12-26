@@ -1,11 +1,11 @@
-package conn
+package md
 
 import (
 	"context"
 	"sync"
 )
 
-// Bus is the NATS connectivity a conn worker reports. Set is non-blocking and
+// Bus is the NATS connectivity an MD worker reports. Set is non-blocking and
 // may run on the NATS client's callback goroutine. Get is the latest value.
 type Bus struct {
 	mu     sync.Mutex
@@ -63,42 +63,36 @@ func BindBus(bus *Bus, onDisconnect, onReconnect func(func())) {
 	onReconnect(func() { bus.Set(true) })
 }
 
-// watchBus samples Bus and sends a Report when connectivity changes. It also
-// sends the value already known at start, which is up after a successful connect.
-func (c *Conn) watchBus(ctx context.Context) {
-	if c == nil || c.bus == nil {
+// WatchBus sends a Report whenever NATS connectivity changes, until ctx ends. It also sends the value already known
+// at the start, which is up after a successful connect. It returns at once without a Bus.
+func (p *Publisher) WatchBus(ctx context.Context) {
+	if p.bus == nil {
 		return
 	}
-	c.noteBus()
+	p.noteBus()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-c.bus.signal:
-			c.noteBus()
+		case <-p.bus.signal:
+			p.noteBus()
 		}
 	}
 }
 
-// noteBus copies the latest sample onto the next Report. It does not hold c.mu
-// across publishStatus: that takes reportMu and then c.mu.
-func (c *Conn) noteBus() {
-	if c == nil || c.bus == nil {
-		return
-	}
-	up, known := c.bus.Get()
+// noteBus copies the latest sample onto the next Report.
+func (p *Publisher) noteBus() {
+	up, known := p.bus.Get()
 	if !known {
 		return
 	}
-	c.mu.Lock()
-	changed := !c.busSet || c.busUp != up
+	p.mu.Lock()
+	changed := !p.busSet || p.busUp != up
 	if changed {
-		c.busSet = true
-		c.busUp = up
-		c.statusDirty = true
+		p.busSet, p.busUp, p.dirty = true, up, true
 	}
-	c.mu.Unlock()
+	p.mu.Unlock()
 	if changed {
-		c.publishStatus()
+		p.Flush()
 	}
 }

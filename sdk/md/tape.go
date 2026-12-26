@@ -1,4 +1,4 @@
-package conn
+package md
 
 import (
 	"sync/atomic"
@@ -9,7 +9,6 @@ import (
 
 	mdv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/md/v1"
 	"github.com/BullionBear/mftiko/contract/wire/envelope"
-	"github.com/BullionBear/mftiko/exchange"
 )
 
 // Tape limits (E04-D038, E04-D039, E04-D049, E04-D058). Zero in InitPayload selects these.
@@ -63,7 +62,7 @@ const tapeRingPad = 128
 // tapeRingAlign is the alignment of a tapeRing allocation.
 const tapeRingAlign = 128
 
-// tapeRing is one feed's append-only log. The conn worker is the only writer.
+// tapeRing is one feed's append-only log. The Publisher is the only writer.
 // page reads the atomics below and takes no lock (E04-D050, E04-D059).
 //
 // slots is the header every load touches: a fixed ring of chunk pointers.
@@ -116,7 +115,7 @@ func newAlignedRing() *tapeRing {
 
 func tapeTopic(topic string) bool {
 	switch topic {
-	case string(exchange.TopicTrade), string(exchange.TopicAggTrade), string(exchange.TopicLiquidation):
+	case "trade", "aggtrade", "liquidation":
 		return true
 	default:
 		return false

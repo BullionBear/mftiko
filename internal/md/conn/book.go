@@ -11,6 +11,7 @@ import (
 	"github.com/BullionBear/mftiko/contract/symbol"
 	"github.com/BullionBear/mftiko/exchange"
 	obook "github.com/BullionBear/mftiko/sdk/book"
+	"github.com/BullionBear/mftiko/sdk/md"
 )
 
 const (
@@ -45,7 +46,7 @@ func (g *depthGate) success() {
 // call after a success waits the base, because success clears wait. A gap or a checksum failure
 // does not wait; only the HTTP error that follows does.
 func (g *depthGate) backoff(now time.Time) {
-	g.wait = nextDelay(g.wait, false, 0, 0)
+	g.wait = md.Backoff(g.wait, false, 0, 0)
 	until := now.Add(g.wait)
 	if until.After(g.notBefore) {
 		g.notBefore = until
@@ -392,7 +393,7 @@ func (c *Conn) scheduleResub(ch string, sh *shelf) {
 		return
 	}
 	now := c.bookNow()
-	delay := nextDelay(sh.resubWait, false, 0, 0)
+	delay := md.Backoff(sh.resubWait, false, 0, 0)
 	sh.resubWait = delay
 	sh.resubAt = now.Add(delay)
 	sh.holdResub = true
