@@ -3,7 +3,7 @@
 //
 // Generate writes into -out, which make dev-up sets to deploy/dev/data/nats. That directory
 // is gitignored. Keys already present are reused. It issues one MD, one md.fetch and one SYM
-// user (E12-D079), and no TD agent user (E06-D039).
+// user (E12-D079), no TD agent user (E06-D039), and one source signing key per MD instance (E24-D005).
 // -check does not generate and does not write session or account worker credentials; it signs
 // one ephemeral caller and one account worker in memory, and rejects a TD agent user.
 package main

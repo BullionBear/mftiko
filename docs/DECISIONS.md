@@ -5708,7 +5708,7 @@ type API interface {
   | | 自訂 MD worker |
   |---|---|
   | publish | `md.v1.f.{inst}.{source_id}.>`、`sym` |
-  | subscribe | `md.v1.view.{inst}.{source_id}.>`、`sym.v1.changed.>`、`_INBOX_md.>` |
+  | subscribe | `md.v1.view.{inst}.{source_id}.>`、`sym.v1.changed.>`、`_INBOX_md_{source_id}.>` |
   | 回覆 | 一則、兩分鐘（E04-D015） |
 
 - **md-agent 用 scoped signing key，不拿 STS、TD 用的那一把。** 範本把 `{inst}` 寫死，`{source_id}` 以 `{{name()}}` 代入 user 的名字。這把金鑰簽不出別的 instance、別的平面的權限；user JWT 自己帶了權限，nats-server 就拒絕連線。
@@ -5786,6 +5786,13 @@ type API interface {
 - **artifact 還沒就緒就不進計畫。** ack 停在 `PENDING`，reason 是原因（例如 `artifact_pulling`）；重試也沒有用的錯誤（例如 `kind` 不對）是 `REJECTED`。已經在跑的 worker 不看 artifact 現在的狀態，照樣留在計畫裡（P9）。
 - **沒有開啟 sources 的 instance 回 `REJECTED`、`sources_not_enabled`。** 不留在 `PENDING`：等再久也不會好。
 - **同一個 session 不能同時訂兩個實作的同一個 feed。** 需求項目與 binding 都以 feed key 為名（§3.3 N1）。要比較兩個實作，開兩個 session。
+
+### E24-D016 source signing key 的產生與部署（E24-04，#576）
+
+- **`mftiko-nats-dev` 為每個 MD instance 產生一把**：`keys/md-source-{inst}.nk`，公鑰以 scoped signing key 加進 account JWT。manifest 多一欄 `md_sources`。既有的目錄再跑一次就會補上，其他金鑰不變。
+- **inbox 前綴是 `_INBOX_md_{source_id}`**，不是平面共用的 `_INBOX_md`：不同作者的 worker 讀不到彼此與內建的回覆。同 account worker 的 `_INBOX_td_{api_id}`（E06-D011）。
+- **md-agent 的旗標是 `-nats-account` 與 `-source-signing-key`**，預設空的。空的就是這個 instance 不跑自訂實作；既有部署升級後不用改設定。
+- **`mftiko-nats-dev -check` 驗證範本**：兩個 source 互相發不到，也發不到內建、別的 instance、`td.order`；user 自己帶權限就連不上。
 
 ### E00-D006 專案分三塊，加上獨立的 exchange
 

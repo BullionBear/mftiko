@@ -1770,6 +1770,11 @@ message Report {
   - publish：`md.v1.f.{inst}.>`、`sym`。
   - subscribe：`md.v1.view.{inst}.>`、`sym.v1.changed.>`、`_INBOX_md.>`。conn worker 在 Init 以 `List` 載入自己那個 venue 的活躍表，並且只訂自己的 venue：`sym.v1.changed.{venue}.>`（E04-D057）。JWT 仍是 `sym.v1.changed.>`，一個 MD instance 可以有多個 venue。通知到了，或定期 revision 比對落後時，重載該表（E02-D003、E04-D026）。
   - 回答 `md.view` 時帶 response permission：一則、兩分鐘（NATS `allow_responses` 的預設）。不能發佈到 `_INBOX.>`。
+- **宣告的 MD worker 的 NATS 權限（草案，E24-D005）。** 每次 spawn 一份 user JWT，由 md-agent 以這個 instance 的 scoped signing key 簽，經 `mdctl.InitPayload.nats` 送進去，不放環境變數、不落檔：
+  - publish：`md.v1.f.{inst}.{source_id}.>`、`sym`。
+  - subscribe：`md.v1.view.{inst}.{source_id}.>`、`sym.v1.changed.>`、`_INBOX_md_{source_id}.>`。
+  - 回答 `md.view` 時帶 response permission：一則、兩分鐘。
+  - 權限寫在 account JWT 的範本裡，`{inst}` 寫死、`{source_id}` 是 user 的名字。user JWT 自己帶權限的話，nats-server 拒絕連線。
 - **md.fetch 的 NATS 權限（E04-D015、E04-D018、E04-D022、E04-D056）。** 無狀態服務，不是 MD worker（E04-D002）。每個 md.fetch instance 一份 user JWT：
   - publish：`sym`（恰好這個 subject，不是 `sym.>`）。
   - subscribe：`md.v1.fetch.>`（queue group；行程只訂部署清單裡的 `md.v1.fetch.{venue}`）、`sym.v1.changed.>`（NATS Resolver）、`_INBOX_fetch.>`。恰好 subject `md.v1.fetch` 不能訂。
@@ -3260,7 +3265,7 @@ message SourceDecl {
 message NatsCredentials {
   string user_jwt = 1;
   string seed = 2;         // NKey seed，只在進程記憶體裡
-  string inbox_prefix = 3; // _INBOX_md
+  string inbox_prefix = 3; // _INBOX_md_{source_id}
 }
 message Credentials {
   string key_type = 1; // hmac | ed25519

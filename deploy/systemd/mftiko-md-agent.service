@@ -23,7 +23,9 @@ ExecStart=/opt/mftiko/current/bin/mftiko-md-agent \
   -data /var/lib/mftiko/md-agent \
   -registry-creds ${MFTIKO_REGISTRY_CREDS} \
   -endpoints ${MFTIKO_MD_ENDPOINTS} \
-  -rest-endpoints ${MFTIKO_MD_REST_ENDPOINTS}
+  -rest-endpoints ${MFTIKO_MD_REST_ENDPOINTS} \
+  -nats-account ${MFTIKO_NATS_ACCOUNT} \
+  -source-signing-key ${MFTIKO_MD_SOURCE_KEY}
 Restart=always
 RestartSec=1s
 KillMode=process
