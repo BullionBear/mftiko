@@ -159,6 +159,9 @@ func (s *Server) buildSessionSpec(ctx context.Context, req apiv1.SessionCreate) 
 	if err := s.fillInputs(ctx, req, spec, &fields); err != nil || len(fields) > 0 {
 		return nil, fields, err
 	}
+	if err := s.fillSources(ctx, req, spec, &fields); err != nil || len(fields) > 0 {
+		return nil, fields, err
+	}
 	if _, err := s.availableViews(req.StsInstance); err != nil {
 		return nil, nil, err
 	}
@@ -226,9 +229,7 @@ func (s *Server) structural(req apiv1.SessionCreate) fieldList {
 			s.checkInstance(f.MdInstance, p+"/md_instance", state.PlaneMD, &fields)
 		}
 	}
-	if req.Sources != nil && len(*req.Sources) > 0 {
-		fields.add("/sources", "is not accepted yet") // E24-06 (#578)
-	}
+	s.structuralSources(req, &fields)
 	seenAcct := map[int64]struct{}{}
 	if req.Accounts != nil {
 		for i, a := range *req.Accounts {
@@ -433,7 +434,11 @@ func (s *Server) fillNumbers(req apiv1.SessionCreate, spec *sessionv1.SessionSpe
 	}
 	if req.Feeds != nil {
 		for _, f := range *req.Feeds {
-			spec.Feeds = append(spec.Feeds, &sessionv1.FeedDecl{Feed: f.Feed, MdInstance: f.MdInstance})
+			decl := &sessionv1.FeedDecl{Feed: f.Feed, MdInstance: f.MdInstance}
+			if f.Source != nil {
+				decl.Source = *f.Source
+			}
+			spec.Feeds = append(spec.Feeds, decl)
 		}
 	}
 	return nil
