@@ -1,0 +1,366 @@
+// Package open_test runs the whole way of a session whose market data and trading end are its author's own programs
+// (EPIC E24): the real API, controller, agents and shims as processes of their own, with etcd under RBAC, PostgreSQL,
+// a NATS server that enforces every user's permissions, and a registry. The exchanges are in this process or in the
+// workers, and SYM is a stand-in.
+package open_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	tdv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/td/v1"
+	"github.com/BullionBear/mftiko/contract/symbol"
+	"github.com/BullionBear/mftiko/exchange/exchangetest"
+	"github.com/BullionBear/mftiko/internal/platform/artifact/artifacttest"
+	"github.com/BullionBear/mftiko/internal/platform/conform"
+	"github.com/BullionBear/mftiko/internal/platform/natsdev"
+	"github.com/BullionBear/mftiko/internal/platform/pgtest"
+	"github.com/BullionBear/mftiko/internal/platform/state"
+	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
+)
+
+const (
+	btc   = "Binance_Spot_BTCUSDT"
+	aapl  = "Ibkr_Spot_AAPLUSD" // of a venue mftiko has no adapter for
+	token = "test-token-a"
+)
+
+// Three sessions ask one MD instance for the same feed: from the built-in worker, and from two workers of their own. A
+// fourth asks for a venue that only its own worker knows. Each gets its source's prices, and all of them trade one
+// account, whose worker is declared too.
+func TestSessionOnDeclaredWorkers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the platform")
+	}
+	d := deployment(t)
+	venue := filepath.Join(d.dir, "venue.json") // the simulated exchange's account
+	d.file("td.json", fmt.Sprintf(`{"state": %q, "prices": {%q: 100000, %q: 100000}}`, venue, btc, aapl))
+	d.file("key", "test-key-a")
+	d.file("secret", "test-secret-a")
+
+	d.push("strategies/hello", "", "hello")
+	d.push("desk/md", "md.conn", "go")
+	d.push("desk/td", "td.account", "paper")
+
+	var acct struct {
+		APIID int64 `json:"api_id"`
+	}
+	d.cli(&acct, "account", "create", "-name", "main", "-kind", "Paper", "-exchange", "paper", "-exch-account-uid", "u1",
+		"-key-type", "hmac", "-key-file", d.path("key"), "-secret-file", d.path("secret"),
+		"-worker", d.registry+"/desk/td:v1", "-worker-params", d.path("td.json"))
+
+	sessions := []struct {
+		name, ticker string
+		base         int // the price of the source; 0 is the built-in worker, whose exchange is at 100
+		id           string
+	}{{"builtin", btc, 0, ""}, {"mine", btc, 1000, ""}, {"other", btc, 2000, ""}, {"ibkr", aapl, 3000, ""}}
+	for i := range sessions {
+		s, feed := &sessions[i], "orderbook_delta."+sessions[i].ticker
+		spec := map[string]any{
+			"name": s.name, "sts_instance": "sts1", "strategy": map[string]any{"repository": d.registry + "/strategies/hello", "ref": "v1"},
+			"params":   map[string]any{"tickers": []string{s.ticker}, "api_id": acct.APIID, "algo_id": i + 1, "offset": 10, "qty": 0.002},
+			"feeds":    []any{map[string]any{"feed": feed, "md_instance": "md1"}},
+			"accounts": []any{map[string]any{"name": "main", "api_id": acct.APIID, "algo_ids": []int{i + 1}, "td_instance": "td1"}},
+			"restart":  map[string]any{"mode": "never"},
+		}
+		if s.base != 0 {
+			spec["feeds"] = []any{map[string]any{"feed": feed, "md_instance": "md1", "source": "own"}}
+			spec["sources"] = []any{map[string]any{"name": "own", "repository": d.registry + "/desk/md", "ref": "v1", "params": map[string]any{"base": s.base}}}
+		}
+		b, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.file(s.name+".json", string(b))
+		var got struct {
+			ID string `json:"id"`
+		}
+		d.cli(&got, "session", "create", "-f", d.path(s.name+".json"), "--wait", "running")
+		s.id = got.ID
+	}
+
+	// hello buys 10 below the best bid of its feed, and cancels when the order is on the book. So the exchange ends up
+	// with one cancelled order of each session, near the price of its source.
+	var orders []venueOrder
+	d.wait("an order of each session, cancelled", func() bool {
+		orders = readOrders(t, venue)
+		return len(orders) == len(sessions) && !slices.ContainsFunc(orders, func(o venueOrder) bool {
+			return o.Status != tdv1.OrderStatus_ORDER_STATUS_CANCELLED
+		})
+	}, func() string { return fmt.Sprint(orders) })
+	for _, s := range sessions {
+		n, near := 0, float64(max(s.base, 100)-10)
+		for _, o := range orders {
+			if o.Ticker == s.ticker && o.Price > near-5 && o.Price < near+5 {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("session %s: %d orders of %s near %v, want 1: %+v", s.name, n, s.ticker, near, orders)
+		}
+	}
+	for _, s := range sessions {
+		d.cli(nil, "session", "end", s.id, "--yes", "--wait")
+	}
+}
+
+type venueOrder struct {
+	Ticker string           `json:"ticker"`
+	Price  float64          `json:"price"`
+	Status tdv1.OrderStatus `json:"status"`
+}
+
+func readOrders(t *testing.T, path string) []venueOrder {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil // the worker has not started
+	}
+	var a struct {
+		Orders []venueOrder `json:"orders"`
+	}
+	if err := json.Unmarshal(b, &a); err != nil {
+		t.Fatal(err)
+	}
+	return a.Orders
+}
+
+// ---------- the deployment ----------
+
+type stack struct {
+	t                  *testing.T
+	dir, bin, registry string
+}
+
+func (d *stack) path(name string) string { return filepath.Join(d.dir, name) }
+
+func (d *stack) file(name, content string) {
+	d.t.Helper()
+	if err := os.WriteFile(d.path(name), []byte(content), 0o600); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+func must[T any](t *testing.T) func(T, error) T {
+	return func(v T, err error) T {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+}
+
+// deployment builds the platform and starts it: one region, one instance of each plane.
+func deployment(t *testing.T) *stack {
+	t.Helper()
+	etcd, pg := etcdtest.Start(t), pgtest.Start(t)        // both skip when their server is not there
+	dir := must[string](t)(os.MkdirTemp("/tmp", "open-")) // the shims' sockets need a short path
+	d := &stack{t: t, dir: dir, bin: filepath.Join(dir, "bin"), registry: artifacttest.New(t).Addr()}
+	t.Cleanup(func() { killUnder(dir); os.RemoveAll(dir) })
+	root := must[string](t)(filepath.Abs("../.."))
+	build := exec.Command("go", "build", "-o", d.bin+"/")
+	for _, p := range []string{"", "-api", "-controller", "-sts-agent", "-md-agent", "-td-agent", "-shim", "-md-conn", "-td-account", "-migrate", "-seal", "-pack"} {
+		build.Args = append(build.Args, "./cmd/mftiko"+p)
+	}
+	build.Args = append(build.Args, "./examples/strategies/hello", "./examples/md/go", "./examples/td/paper")
+	build.Dir = root
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+
+	instances := map[string]state.Plane{"md1": state.PlaneMD, "td1": state.PlaneTD, "sts1": state.PlaneSTS}
+	topo := state.Topology{Regions: map[string]state.Region{"tw": {Endpoints: etcd.Endpoints()}}, Instances: map[string]string{"controller": "tw"}}
+	for name := range instances {
+		topo.Instances[name] = "tw"
+	}
+	tables := must[map[string]state.AuthTable](t)(state.AuthTables(topo, instances))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := state.EnsureAuth(ctx, etcd.Client(t), tables["tw"], etcdtest.Password); err != nil {
+		t.Fatal(err)
+	}
+	d.file("deployment.json", string(must[[]byte](t)(json.Marshal(map[string]any{
+		"regions": map[string]any{"tw": map[string]any{"endpoints": etcd.Endpoints()}}, "instances": topo.Instances, "planes": instances,
+	}))))
+
+	nats := must[*conform.NATS](t)(conform.StartNATS(natsdev.Options{MDInsts: []string{"md1"}}))
+	t.Cleanup(nats.Close)
+	symCtx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	sym := must[*conform.SYM](t)(conform.StartSYM(symCtx, nats, nil, []symbol.Info{
+		{
+			UID: 1001, Ticker: must[symbol.UniversalTicker](t)(symbol.Parse(btc)), ExchTicker: "BTCUSDT", Base: "BTC", Quote: "USDT",
+			Status: symbol.Tradable, Filters: symbol.Filters{symbol.PriceTick: 0.01, symbol.QtyStep: 0.00001, symbol.MinQty: 0.00001},
+		},
+		{
+			UID: 1002, Ticker: must[symbol.UniversalTicker](t)(symbol.Parse(aapl)), ExchTicker: "AAPL", Base: "AAPL", Quote: "USD",
+			Status: symbol.Tradable, Filters: symbol.Filters{symbol.PriceTick: 0.01, symbol.QtyStep: 0.001},
+		},
+	}))
+	t.Cleanup(sym.Close)
+	binance := httptest.NewServer(exchangetest.NewBinanceSpot())
+	t.Cleanup(binance.Close)
+
+	d.once("mftiko-migrate", "-database", pg.DSN(), "up")
+	d.once("mftiko-seal", "keygen", "-key", d.path("seal.key"))
+	listen := freeAddr(t)
+	sum := sha256.Sum256([]byte(token))
+	d.file("api.json", string(must[[]byte](t)(json.Marshal(map[string]any{
+		"users": []any{map[string]any{"name": "dev", "token_sha256": hex.EncodeToString(sum[:])}},
+		"allow": []string{d.registry}, "plain_http_hosts": []string{d.registry}, "listen": listen,
+	}))))
+	if err := os.MkdirAll(d.path(".config/mftiko"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d.file(".config/mftiko/config.yaml", "contexts:\n  test:\n    url: http://"+listen+"/api/v1\n    insecure_http: true\n")
+
+	secret := func(b byte) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)) }
+	d.run("mftiko-api", "api", []string{
+		"MFTIKO_POSTGRES_DSN=" + pg.DSN(), "MFTIKO_COOKIE_KEY=" + secret(1), "MFTIKO_ACCOUNT_KEYS=v1:" + secret(2),
+	}, "-in", d.path("deployment.json"), "-config", d.path("api.json"))
+	d.run("mftiko-controller", "controller", nil, "-in", d.path("deployment.json"))
+	agent := func(plane, name string, args ...string) {
+		work := d.path(name)
+		if err := os.Mkdir(work, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		d.run("mftiko-"+plane+"-agent", name, nil, append([]string{
+			"-instance", name, "-topology", d.path("deployment.json"), "-work-dir", work, "-data", work, "-shim", d.bin + "/mftiko-shim",
+			"-nats", nats.URL(), "-nats-account", nats.Manifest.Account, "-plain-http-hosts", d.registry,
+		}, args...)...)
+	}
+	d.file("md-ws.json", `{"Binance":"ws`+strings.TrimPrefix(binance.URL, "http")+`/stream"}`)
+	d.file("md-rest.json", `{"Binance":"`+binance.URL+`"}`)
+	signing := nats.File(nats.Manifest.SigningKeyFile)
+	agent("md", "md1", "-conn", d.bin+"/mftiko-md-conn", "-nats-creds", nats.File(nats.Manifest.MD[0].Creds),
+		"-source-signing-key", nats.File(nats.Manifest.MDSources[0].SigningKeyFile),
+		"-endpoints", d.path("md-ws.json"), "-rest-endpoints", d.path("md-rest.json"))
+	agent("td", "td1", "-account", d.bin+"/mftiko-td-account", "-nats-signing-key", signing, "-seal-key", d.path("seal.key"), "-declared-workers", "true")
+	agent("sts", "sts1", "-nats-signing-key", signing, "-log-listen", "")
+	list := func() string {
+		out, err := d.try("instance", "list", "-o", "json")
+		return fmt.Sprintf("%s %v", out, err)
+	}
+	d.wait("every instance", func() bool {
+		s := list()
+		return strings.Contains(s, "md1") && strings.Contains(s, "td1") && strings.Contains(s, "sts1")
+	}, list)
+	return d
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l := must[net.Listener](t)(net.Listen("tcp", "127.0.0.1:0"))
+	defer l.Close()
+	return l.Addr().String()
+}
+
+// once runs a command to its end.
+func (d *stack) once(name string, args ...string) {
+	d.t.Helper()
+	if out, err := exec.Command(filepath.Join(d.bin, name), args...).CombinedOutput(); err != nil {
+		d.t.Fatalf("%s: %v\n%s", name, err, out)
+	}
+}
+
+// killUnder ends the shims and the workers, which outlive their agents on purpose.
+func killUnder(dir string) {
+	exes, _ := filepath.Glob("/proc/[0-9]*/exe")
+	for _, exe := range exes {
+		if to, err := os.Readlink(exe); err == nil && strings.HasPrefix(to, dir+"/") {
+			if pid, err := strconv.Atoi(filepath.Base(filepath.Dir(exe))); err == nil {
+				syscall.Kill(pid, syscall.SIGKILL) //nolint:errcheck // it has ended
+			}
+		}
+	}
+}
+
+// run starts a server as the etcd user of that name, and ends it with the test.
+func (d *stack) run(name, user string, env []string, args ...string) {
+	d.t.Helper()
+	log := must[*os.File](d.t)(os.Create(d.path(user + ".log")))
+	cmd := exec.Command(filepath.Join(d.bin, name), args...)
+	cmd.Env = append(append(os.Environ(), "MFTIKO_ETCD_PASSWORD="+etcdtest.Password(user)), env...)
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Start(); err != nil {
+		d.t.Fatal(err)
+	}
+	d.t.Cleanup(func() {
+		cmd.Process.Signal(syscall.SIGTERM) //nolint:errcheck // it may have ended
+		done := make(chan struct{})
+		go func() { cmd.Wait(); close(done) }() //nolint:errcheck // it was told to end
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			cmd.Process.Kill() //nolint:errcheck // as above
+			<-done
+		}
+		log.Close()
+		if d.t.Failed() {
+			b, _ := os.ReadFile(d.path(user + ".log"))
+			d.t.Logf("%s:\n%s", name, b[max(0, len(b)-6000):])
+		}
+	})
+}
+
+// push packs a built program and pushes it as v1.
+func (d *stack) push(repository, kind, name string) {
+	d.t.Helper()
+	args := []string{"-bin", filepath.Join(d.bin, name), "-name", name, "-repo", d.registry + "/" + repository, "-tag", "v1", "-plain-http"}
+	if kind != "" {
+		args = append([]string{"-kind", kind}, args...)
+	}
+	d.once("mftiko-pack", args...)
+}
+
+func (d *stack) try(args ...string) ([]byte, error) {
+	cmd := exec.Command(filepath.Join(d.bin, "mftiko"), args...)
+	cmd.Env = append(os.Environ(), "MFTIKO_TOKEN="+token, "MFTIKO_CONTEXT=test", "HOME="+d.dir)
+	var errs bytes.Buffer
+	cmd.Stderr = &errs
+	out, err := cmd.Output()
+	if err != nil {
+		err = fmt.Errorf("%w: %s", err, errs.String())
+	}
+	return out, err
+}
+
+// cli runs mftiko and decodes what it prints into v.
+func (d *stack) cli(v any, args ...string) {
+	d.t.Helper()
+	out, err := d.try(append(args, "-o", "json")...)
+	if err != nil {
+		d.t.Fatalf("mftiko %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	if v == nil {
+		return
+	}
+	if err := json.Unmarshal(out, v); err != nil {
+		d.t.Fatalf("mftiko %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
+func (d *stack) wait(what string, ok func() bool, last func() string) {
+	d.t.Helper()
+	for deadline := time.Now().Add(60 * time.Second); !ok(); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			d.t.Fatalf("timed out waiting for %s; last %s", what, last())
+		}
+	}
+}

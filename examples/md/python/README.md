@@ -1,6 +1,6 @@
 # 用 Python 寫的 MD worker
 
-`worker.py` 只依 [PROTOCOL §13](../../../docs/PROTOCOL.md#13-md-worker-的實作契約草案e24) 寫成，沒有用到 mftiko 的程式庫，只用 `contract/proto` 產生的型別。它供應 `trade.*` 與 `orderbook_delta.*`，行情是合成的。要接真的來源，換掉 `Market` 就好；其他部分都是協議。
+`worker.py` 只依 [PROTOCOL §13](../../../docs/PROTOCOL.md#13-md-worker-的實作契約e24) 寫成，沒有用到 mftiko 的程式庫，只用 `contract/proto` 產生的型別。它供應 `trade.*` 與 `orderbook_delta.*`，行情是合成的。要接真的來源，換掉 `Market` 就好；其他部分都是協議。
 
 `params`（都可省略）：`{"base": 100, "interval_ms": 20}`。
 
