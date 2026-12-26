@@ -385,7 +385,8 @@ type APIIDValue = int64
 // Account 不含憑證、密文或指紋（E10-D063）。沒有 `td_instance`：同一個帳號可以在多個 TD instance 上各有一份副本（E21-D052、E21-D006）。
 // 沒有 `region`：它以前是單一 `td_instance` 的 region（E21-D054）。
 // `revision` 是 Postgres 的 CAS 序號，從 1 起，成功的更新與軟刪除加 1，不是 etcd 的 `mod_revision`（E21-D027）。
-// `exchange` 由 kind 的 registry 推出，不另存（E21-D008、E21-D031）。回應會帶 `exchange` 與 `exch_account_uid`。
+// `exchange` 由 kind 的 registry 推出，不另存（E21-D008、E21-D031）；平台不認得的 kind 是建立時寫的（E24-D024）。
+// 回應會帶 `exchange` 與 `exch_account_uid`。
 // `deleted_at` 只有軟刪除之後才有。
 type Account struct {
 	// ApiId API 隨機配發，1 到 2⁵³−1（E10-D008）。
@@ -397,7 +398,7 @@ type Account struct {
 	// ExchAccountUid 交易所帳戶識別（E21-D008、E21-D025）。回應會帶。
 	ExchAccountUid *string `json:"exch_account_uid,omitempty"`
 
-	// Exchange 由 kind 推出的交易所（E21-D008）。回應會帶。
+	// Exchange 由 kind 推出的交易所，或建立時寫的（E21-D008、E24-D024）。回應會帶。
 	Exchange *string `json:"exchange,omitempty"`
 	Kind     string  `json:"kind"`
 	Name     string  `json:"name"`
@@ -408,6 +409,9 @@ type Account struct {
 	// Revision etcd 的 `mod_revision`。只在同一個資源上比較有意義。
 	Revision Revision        `json:"revision"`
 	Settings AccountSettings `json:"settings"`
+
+	// Worker 帳號上宣告的 TD 實作。tag 已解析成 digest。
+	Worker *AccountWorker `json:"worker,omitempty"`
 }
 
 // AccountCreate defines model for AccountCreate.
@@ -418,10 +422,19 @@ type AccountCreate struct {
 	// ExchAccountUid 去掉前後空白後 1 到 64 字元，建立之後不能改（E21-D008、E21-D025）。
 	ExchAccountUid string `json:"exch_account_uid"`
 
-	// Kind `GET /account-kinds` 裡 `supported` 的種類。`exchange` 由這個種類推出。
+	// Exchange 交易所，小寫，跟內建的 `binance`、`okx` 同一種寫法。只有平台不認得的 `kind` 才寫，而且必須寫；內建的種類寫了會被拒絕（E24-D024）。
+	//
+	// Example: ibkr
+	Exchange *string `json:"exchange,omitempty"`
+
+	// Kind `GET /account-kinds` 裡 `supported` 的種類，`exchange` 由它推出。
+	// 也可以是平台不認得的名字（大寫字母開頭的 ASCII 英數字，最多 64 個），這時要另外寫 `exchange`（E24-D024）。
 	Kind     string           `json:"kind"`
 	Name     string           `json:"name"`
 	Settings *AccountSettings `json:"settings,omitempty"`
+
+	// Worker 這個帳號的 TD 實作：照 PROTOCOL §14 寫的程式。沒有宣告就用內建的（E24-D011、E24-D023）。
+	Worker *AccountWorkerSelector `json:"worker,omitempty"`
 }
 
 // AccountDecl defines model for AccountDecl.
@@ -495,6 +508,31 @@ type AccountUpdate struct {
 	// Revision etcd 的 `mod_revision`。只在同一個資源上比較有意義。
 	Revision Revision         `json:"revision"`
 	Settings *AccountSettings `json:"settings,omitempty"`
+
+	// Worker 省略則不變，`null` 是改回內建的實作（E24-D023）。改了之後，正在跑的 worker 會換成新的（E24-D025）。
+	// 平台不認得的 `kind` 沒有內建的實作，`null` 之後只能當 MD 的憑證（E24-D024）。
+	Worker *AccountWorkerSelector `json:"worker,omitempty"`
+}
+
+// AccountWorker 帳號上宣告的 TD 實作。tag 已解析成 digest。
+type AccountWorker struct {
+	Digest     Digest           `json:"digest"`
+	Params     *json.RawMessage `json:"params,omitempty"`
+	Repository string           `json:"repository"`
+}
+
+// AccountWorkerSelector 這個帳號的 TD 實作：照 PROTOCOL §14 寫的程式。沒有宣告就用內建的（E24-D011、E24-D023）。
+type AccountWorkerSelector struct {
+	// Params 作者自己的設定，平台不解讀。它是明文，不要放憑證。
+	Params *json.RawMessage `json:"params,omitempty"`
+
+	// Ref tag 或 digest。tag 由 API 解析成 digest 才存。API 讀 manifest，`kind` 必須是 td.account。
+	Ref string `json:"ref"`
+
+	// Repository 完整路徑（registry host 加路徑）。必須在 allow 清單裡，與策略相同（E10-D122）。
+	//
+	// Example: registry.example/desk/ibkr-td
+	Repository string `json:"repository"`
 }
 
 // AgentStatus `AgentRecord`。綁在選主 session 上（PROTOCOL §3.2 W7）。
@@ -643,6 +681,9 @@ type FeedDeclInput struct {
 
 	// MdInstance 必填，使用者指定（E10-D032）。必須在 topology 裡、平面是 md。
 	MdInstance InstanceName `json:"md_instance"`
+
+	// Source `sources` 裡一項的 `name`（E24-D002）。省略就是內建的實作。
+	Source *string `json:"source,omitempty"`
 }
 
 // FieldError defines model for FieldError.
@@ -911,10 +952,13 @@ type SessionCreate struct {
 	Params *json.RawMessage `json:"params,omitempty"`
 
 	// RecvWindowMs 0 = STS 的預設值（E08-D003）。
-	RecvWindowMs  *int             `json:"recv_window_ms,omitempty"`
-	Restart       *RestartPolicy   `json:"restart,omitempty"`
-	StartTimeoutS *int             `json:"start_timeout_s,omitempty"`
-	Strategy      StrategySelector `json:"strategy"`
+	RecvWindowMs *int           `json:"recv_window_ms,omitempty"`
+	Restart      *RestartPolicy `json:"restart,omitempty"`
+
+	// Sources 這個 session 用到的 MD 實作（E24-D002）。每一項至少要有一個 feed 以 `source` 引用。
+	Sources       *[]SourceSelector `json:"sources,omitempty"`
+	StartTimeoutS *int              `json:"start_timeout_s,omitempty"`
+	Strategy      StrategySelector  `json:"strategy"`
 
 	// StsInstance 必填，使用者指定（E10-D032）。必須在 topology 裡、平面是 sts。
 	StsInstance InstanceName `json:"sts_instance"`
@@ -1029,6 +1073,7 @@ type SessionSpecView struct {
 	Params        json.RawMessage `json:"params"`
 	RecvWindowMs  int             `json:"recv_window_ms"`
 	Restart       RestartPolicy   `json:"restart"`
+	Sources       []SourceDecl    `json:"sources"`
 	StartTimeoutS int             `json:"start_timeout_s"`
 	Strategy      StrategyRef     `json:"strategy"`
 }
@@ -1045,6 +1090,43 @@ type SessionStatus struct {
 	RestartCount int            `json:"restart_count"`
 	StateOut     *StateSnapshot `json:"state_out,omitempty"`
 	UpdatedAt    time.Time      `json:"updated_at"`
+}
+
+// SourceDecl spec 裡的一個 MD 實作。tag 已解析成 digest。
+type SourceDecl struct {
+	// ApiId API 隨機配發，1 到 2⁵³−1（E10-D008）。
+	ApiId  *APIIDValue `json:"api_id,omitempty"`
+	Digest Digest      `json:"digest"`
+
+	// Id `source_id`，16 個小寫 hex：`repository`、`digest`、`params`、`api_id` 的 SHA-256 前段（E24-D003）。
+	// 行情的 subject 與 MD worker 的 key 都帶它。
+	Id         string           `json:"id"`
+	Name       string           `json:"name"`
+	Params     *json.RawMessage `json:"params,omitempty"`
+	Repository string           `json:"repository"`
+}
+
+// SourceSelector 一個 MD 的實作：照 PROTOCOL §13 寫的程式。feed 以 `source` 指名；沒有指名的 feed 用內建的實作。
+// 同一個 MD instance 上，`repository`、解析出的 digest、`params`、`api_id` 都相同的宣告共用一個 worker（E24-D003）。
+type SourceSelector struct {
+	// ApiId 這個實作要用的交易所憑證，是帳號資源的 `api_id`（E24-D006）。不需要就省略。
+	ApiId *APIIDValue `json:"api_id,omitempty"`
+
+	// Name spec 內唯一。
+	//
+	// Example: sbe
+	Name string `json:"name"`
+
+	// Params 作者自己的設定，平台不解讀。API 存成緊湊的 JSON bytes，不重排 key。
+	Params *json.RawMessage `json:"params,omitempty"`
+
+	// Ref tag 或 digest。tag 由 API 解析成 digest 再寫進 spec（E09-D034）。API 讀 manifest，`kind` 必須是 md.conn。
+	Ref string `json:"ref"`
+
+	// Repository 完整路徑（registry host 加路徑）。必須在 allow 清單裡，與策略相同（E10-D122）。
+	//
+	// Example: registry.example/desk/binance-sbe-md
+	Repository string `json:"repository"`
 }
 
 // StateSnapshot defines model for StateSnapshot.

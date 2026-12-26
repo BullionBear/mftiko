@@ -238,7 +238,7 @@ func TestMirrorListThenWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	prefix := TDAckPrefix("td-tw-1")
-	noise := AccountKey("td-tw-1", 7) // same instance, another prefix
+	noise := AccountKey(PlaneTD, "td-tw-1", 7) // same instance, another prefix
 	for i := range 5 {
 		mustPut(t, ctx, raw, ackKey(i), fmt.Sprint(i))
 	}
@@ -631,7 +631,7 @@ func TestMirrorRandomized(t *testing.T) {
 					}
 					_, err = raw.Txn(ctx).Then(clientv3.OpPut(ackKey(a), "txn"), clientv3.OpDelete(ackKey(b))).Commit()
 				case op < 9:
-					_, err = raw.Put(ctx, AccountKey("td-tw-1", int64(rng.IntN(keys))), "noise")
+					_, err = raw.Put(ctx, AccountKey(PlaneTD, "td-tw-1", int64(rng.IntN(keys))), "noise")
 				default:
 					var l *clientv3.LeaseGrantResponse
 					if l, err = raw.Grant(ctx, 1); err == nil {
@@ -890,7 +890,7 @@ func TestMirrorRewatchesAfterBrokenWatch(t *testing.T) {
 	m := startMirror(t, b, TDAckPrefix("td-tw-1"), MirrorOptions{MaxBackoff: 200 * time.Millisecond})
 	last := mustPut(t, ctx, raw, ackKey(1), "v1")
 	waitConverged(t, ctx, m, raw, 20*time.Second)
-	mustPut(t, ctx, raw, AccountKey("td-tw-1", 1), "noise") // advances the cluster, not the prefix
+	mustPut(t, ctx, raw, AccountKey(PlaneTD, "td-tw-1", 1), "noise") // advances the cluster, not the prefix
 
 	release := b.breakAndHold()
 	mustPut(t, ctx, raw, ackKey(2), "while broken")
@@ -1110,7 +1110,7 @@ func TestMirrorWaitRev(t *testing.T) {
 		t.Fatal("WaitRev returned before the write it waited for was in the view")
 	}
 	// A write outside the prefix is reached through a progress notification.
-	rev = mustPut(t, ctx, raw, AccountKey("td-tw-1", 1), "elsewhere")
+	rev = mustPut(t, ctx, raw, AccountKey(PlaneTD, "td-tw-1", 1), "elsewhere")
 	if err := m.WaitRev(ctx, rev); err != nil {
 		t.Fatalf("WaitRev past a write outside the prefix: %v", err)
 	}

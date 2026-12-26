@@ -50,32 +50,6 @@ func TestSessionError(t *testing.T) {
 	}
 }
 
-func TestNextDelay(t *testing.T) {
-	// Run stores the returned wait. A connection that came up yields 0, so the next failure
-	// starts again at the base instead of continuing the old doubling.
-	if d := nextDelay(0, false, 0, 0); d != time.Second {
-		t.Fatalf("first failure: %s", d)
-	}
-	if d := nextDelay(time.Second, false, 0, 0); d != 2*time.Second {
-		t.Fatalf("second failure: %s", d)
-	}
-	if d := nextDelay(16*time.Second, false, 0, 0); d != 30*time.Second {
-		t.Fatalf("cap: %s", d)
-	}
-	if d := nextDelay(30*time.Second, false, 0, 0); d != 30*time.Second {
-		t.Fatalf("stay at cap: %s", d)
-	}
-	if d := nextDelay(5*time.Second, true, 0, 0); d != 0 {
-		t.Fatalf("after a connection: %s", d)
-	}
-	if d := nextDelay(5*time.Second, false, -1, 0); d != 0 {
-		t.Fatalf("disabled: %s", d)
-	}
-	if d := nextDelay(2*time.Second, false, 2*time.Second, 3*time.Second); d != 3*time.Second {
-		t.Fatalf("custom cap: %s", d)
-	}
-}
-
 func TestLimiter(t *testing.T) {
 	now := time.Unix(100, 0)
 	l := newLimiter([]exchange.RateLimit{{N: 2, Per: 100 * time.Millisecond}})
@@ -178,7 +152,7 @@ func TestDesiredVersion(t *testing.T) {
 func TestPlan(t *testing.T) {
 	s := &memSession{per: 1}
 	c := New(Config{Venue: "V", Route: "r", Instance: "i", Market: &stubMarket{s: s}, Publish: func(string, []byte) error { return nil }})
-	c.live = newLink(s)
+	c.live = liveAt(t, c, 1, s)
 	c.wanted = map[string][]feed{
 		"a": {{topic: "trade", ticker: "A"}},
 		"b": {{topic: "trade", ticker: "B"}},
@@ -241,17 +215,6 @@ func TestPlan(t *testing.T) {
 	}
 }
 
-func TestViewSubjectReplacesFeedPrefix(t *testing.T) {
-	feed := subject("md1", "orderbook_delta", "BinanceUM_Perp_BTCUSDT")
-	view := viewSubject("md1", "orderbook_delta", "BinanceUM_Perp_BTCUSDT")
-	if feed != "md.v1.f.md1.orderbook_delta.BinanceUM_Perp_BTCUSDT" {
-		t.Fatal(feed)
-	}
-	if !strings.HasPrefix(feed, feedPrefix) || viewPrefix+strings.TrimPrefix(feed, feedPrefix) != view {
-		t.Fatalf("view %s", view)
-	}
-}
-
 func TestPublish(t *testing.T) {
 	rec := newRecorder()
 	stamp := time.Unix(0, 42)
@@ -259,8 +222,7 @@ func TestPublish(t *testing.T) {
 		Venue: "V", Route: "r", Instance: "md1", Market: &stubMarket{},
 		Publish: rec.publish, Now: func() time.Time { return stamp },
 	})
-	c.epoch = 4
-	c.live = newLink(nil)
+	c.live = liveAt(t, c, 4, nil)
 	const ch = "ch"
 	c.wanted = map[string][]feed{
 		ch: {

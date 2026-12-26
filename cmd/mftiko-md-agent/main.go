@@ -14,17 +14,22 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/rs/zerolog"
 
+	mdctlv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/mdctl/v1"
 	"github.com/BullionBear/mftiko/exchange/all"
 	"github.com/BullionBear/mftiko/internal/md/agent"
 	mdconn "github.com/BullionBear/mftiko/internal/md/conn"
+	"github.com/BullionBear/mftiko/internal/platform/agent/declared"
 	"github.com/BullionBear/mftiko/internal/platform/agent/latest"
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
+	"github.com/BullionBear/mftiko/internal/platform/natsdev"
+	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 	"github.com/BullionBear/mftiko/pkg/logger"
 )
@@ -43,6 +48,10 @@ func main() {
 	creds := flag.String("nats-creds", os.Getenv("MFTIKO_NATS_CREDS"), "NATS user credentials file (default $MFTIKO_NATS_CREDS)")
 	endpoints := flag.String("endpoints", "", "JSON object of venue to websocket URL override")
 	restEndpoints := flag.String("rest-endpoints", "", "JSON object of venue to REST URL override for the conn worker's depth snapshot")
+	natsAccount := flag.String("nats-account", "", "the MFTIKO account's public key; required with -source-signing-key")
+	plainHosts := flag.String("plain-http-hosts", "", "comma-separated registry hosts of declared sources that are reached over plain HTTP")
+	sourceKey := flag.String("source-signing-key", "", "seed file of this instance's source signing key, which signs the NATS user of each declared source (E24-D005); empty runs only the built-in worker")
+	sealKey := flag.String("seal-key", "", "this instance's private key for the credentials of declared sources (0600, mftiko-seal keygen); empty runs only sources that name no account")
 	linger := flag.Duration("linger", agent.DefaultLinger, "how long an atom with no owners stays subscribed")
 	logRetainDays := flag.Int("log-retain-days", 7, "days to keep logs of worker keys that no longer appear")
 	flag.Parse()
@@ -58,7 +67,7 @@ func main() {
 		log.Error().Err(err).Msg("exit")
 		os.Exit(1)
 	}
-	if err := run(ctx, *instance, *topology, *password, *workDir, *shim, worker, *natsURL, *creds, *endpoints, *restEndpoints, *linger, *logRetainDays, log); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, *instance, *topology, *password, *workDir, *shim, worker, *natsURL, *creds, *endpoints, *restEndpoints, *linger, *logRetainDays, sourceFlags{account: *natsAccount, key: *sourceKey, plainHosts: *plainHosts, sealKey: *sealKey, art: art}, log); err != nil && !errors.Is(err, context.Canceled) {
 		log.Error().Err(err).Msg("exit")
 		os.Exit(1)
 	}
@@ -71,7 +80,7 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-func run(ctx context.Context, instance, topology, password, workDir, shimPath string, worker latest.Launcher, natsURL, creds, endpoints, restEndpoints string, linger time.Duration, logRetainDays int, log zerolog.Logger) error {
+func run(ctx context.Context, instance, topology, password, workDir, shimPath string, worker latest.Launcher, natsURL, creds, endpoints, restEndpoints string, linger time.Duration, logRetainDays int, src sourceFlags, log zerolog.Logger) error {
 	retain, err := retainFor(logRetainDays)
 	if err != nil {
 		return err
@@ -110,6 +119,18 @@ func run(ctx context.Context, instance, topology, password, workDir, shimPath st
 		}
 		workerEnv = append(workerEnv, mdconn.EnvRESTOverrides+"="+v)
 	}
+	sourceCreds, err := src.creds()
+	if err != nil {
+		return err
+	}
+	sources, err := src.store(log)
+	if err != nil {
+		return err
+	}
+	unseal, pub, err := src.unsealer()
+	if err != nil {
+		return err
+	}
 	reg := all.Registry()
 	host, err := os.Hostname()
 	if err != nil || host == "" {
@@ -121,8 +142,81 @@ func run(ctx context.Context, instance, topology, password, workDir, shimPath st
 		WorkDir: workDir, Shim: shimPath, Worker: worker,
 		WorkerEnv: workerEnv,
 		Markets:   agent.MarketsFrom(reg), Overrides: overrides,
+		SourceEnv: []string{"MFTIKO_NATS_URL=" + natsURL}, SourceCreds: sourceCreds, Sources: sources,
+		Unseal: unseal, Pubkey: pub,
 		Linger: linger, LogRetain: retain, Release: buildinfo.Version, Log: log,
 	})
+}
+
+// sourceFlags are what declared sources need besides the built-in worker's settings (E24-D002).
+type sourceFlags struct {
+	account, key, plainHosts, sealKey string
+	art                               latest.Flags
+}
+
+// store is where declared sources are pulled to, or nil when the instance has no signing key. It has a directory of
+// its own under -data: package latest collects what it does not know in its own.
+func (f sourceFlags) store(log zerolog.Logger) (agent.Sources, error) {
+	if f.key == "" {
+		return nil, nil
+	}
+	if f.art.DataDir == "" {
+		return nil, errors.New("-data is required with -source-signing-key")
+	}
+	dir, err := cleanAbs(filepath.Join(f.art.DataDir, "declared"))
+	if err != nil {
+		return nil, err
+	}
+	var hosts []string
+	for _, h := range strings.Split(f.plainHosts, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			hosts = append(hosts, h)
+		}
+	}
+	contracts, _ := artifact.WorkerContracts(artifact.KindMDConn)
+	st, err := declared.New(declared.Config{
+		Credentials: f.art.Credentials, PlainHTTPHosts: hosts, DataDir: dir, Kind: artifact.KindMDConn,
+		Contracts: contracts, MaxBytes: f.art.MaxBytes, Log: log,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return agent.DeclaredSources(st), nil
+}
+
+// creds signs one NATS user per spawn of a declared source, or is nil when the instance has no key for it.
+func (f sourceFlags) creds() (agent.SourceCreds, error) {
+	if f.key == "" {
+		return nil, nil
+	}
+	signer, err := natsdev.LoadSourceSigner(f.account, f.key)
+	if err != nil {
+		return nil, err
+	}
+	return func(id string) (*mdctlv1.NatsCredentials, error) {
+		token, seed, inbox, err := signer.Source(id)
+		if err != nil {
+			return nil, err
+		}
+		return &mdctlv1.NatsCredentials{UserJwt: token, Seed: seed, InboxPrefix: inbox}, nil
+	}, nil
+}
+
+// unsealer opens the credentials of the accounts that declared sources name (E24-D006), or is nil without a seal key.
+func (f sourceFlags) unsealer() (agent.Unsealer, sealbox.PublicKey, error) {
+	if f.sealKey == "" {
+		return nil, sealbox.PublicKey{}, nil
+	}
+	if f.key == "" {
+		return nil, sealbox.PublicKey{}, errors.New("-seal-key is for declared sources: it needs -source-signing-key")
+	}
+	key, err := sealbox.LoadKeyFile(f.sealKey)
+	if err != nil {
+		return nil, sealbox.PublicKey{}, err
+	}
+	return func(sealed []byte, id int64, kind string) (sealbox.Credentials, error) {
+		return sealbox.OpenCredentials(key, sealed, id, kind)
+	}, key.Public(), nil
 }
 
 // retainFor converts -log-retain-days. Fewer than 1 day, and a duration that does not fit, are rejected (E12-D041).

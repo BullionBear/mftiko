@@ -556,6 +556,11 @@ func sessionText(d apiv1.SessionDetail, agent *apiv1.AgentStatus) (string, error
 	if err := writeSection(&b, "DEPENDENCIES", []string{"KIND", "ITEM", "PROVIDER", "STATE", "REASON", "MARK"}, depRows(d.Dependencies)); err != nil {
 		return "", err
 	}
+	if len(d.Spec.Sources) > 0 {
+		if err := writeSection(&b, "SOURCES", []string{"NAME", "SOURCE_ID", "REPOSITORY", "DIGEST", "API_ID", "FEEDS"}, sourceRows(d.Spec)); err != nil {
+			return "", err
+		}
+	}
 	if err := writeSection(&b, "CONDITIONS", []string{"TYPE", "STATUS", "REASON", "MESSAGE"}, condRows(d.Status)); err != nil {
 		return "", err
 	}
@@ -599,6 +604,25 @@ func depRows(deps []apiv1.Dependency) [][]string {
 			mark = "DEAD"
 		}
 		rows = append(rows, []string{string(d.Kind), item, d.ProviderInstance, string(d.State), deref(d.Reason), mark})
+	}
+	return rows
+}
+
+// sourceRows is the MD implementations a session declares and the feeds each one serves (E24-D002).
+func sourceRows(spec apiv1.SessionSpecView) [][]string {
+	rows := make([][]string, 0, len(spec.Sources))
+	for _, s := range spec.Sources {
+		var feeds []string
+		for _, f := range spec.Feeds {
+			if deref(f.Source) == s.Name {
+				feeds = append(feeds, f.Feed)
+			}
+		}
+		api := ""
+		if s.ApiId != nil {
+			api = strconv.FormatInt(*s.ApiId, 10)
+		}
+		rows = append(rows, []string{s.Name, s.Id, s.Repository, shortDigest(s.Digest), api, strings.Join(feeds, ",")})
 	}
 	return rows
 }

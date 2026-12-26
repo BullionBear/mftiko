@@ -47,6 +47,9 @@ func TestEtcdctl(t *testing.T) {
 		"etcdctl role grant-permission 'api' readwrite '/mftiko/v1/sts/sts-tw-1/spec/' '/mftiko/v1/sts/sts-tw-1/spec0'\n",
 		"etcdctl role grant-permission 'api' readwrite '/mftiko/v1/sts/sts-tw-1/status/' '/mftiko/v1/sts/sts-tw-1/status0'\n",
 		"etcdctl role grant-permission 'api' readwrite '/mftiko/v1/td/td-jp-1/account/' '/mftiko/v1/td/td-jp-1/account0'\n",
+		// The credentials of a declared source (E24-D006): the account keys of an MD instance, and nothing else of it.
+		"etcdctl role grant-permission 'api' readwrite '/mftiko/v1/md/md-tw-1/account/' '/mftiko/v1/md/md-tw-1/account0'\n",
+		"etcdctl role grant-permission 'md-tw-1' readwrite '/mftiko/v1/md/md-tw-1/pubkey'\n",
 		"etcdctl role grant-permission 'api' readwrite '/mftiko/v1/retired/sts-tw-1'\n",
 		"etcdctl role grant-permission 'sts-tw-1' read '/mftiko/v1/retired/sts-tw-1'\n",
 		"etcdctl role grant-permission 'api' readwrite '/mftiko/v1/retired/td-jp-1'\n",
@@ -58,9 +61,11 @@ func TestEtcdctl(t *testing.T) {
 	if strings.Index(out.String(), "# region jp") > strings.Index(out.String(), "# region tw") {
 		t.Error("regions out of order")
 	}
+	if n := strings.Count(out.String(), "grant-permission 'api' readwrite '/mftiko/v1/md/"); n != 1 {
+		t.Errorf("api has %d write grants on md-tw-1, want only its accounts", n)
+	}
 	for _, forbidden := range []string{
 		"grant-permission 'api' readwrite '/mftiko/v1/sts/sts-tw-1/demand/",
-		"grant-permission 'api' readwrite '/mftiko/v1/md/",
 		"grant-permission 'api' readwrite '/mftiko/v1/td/td-jp-1/ack/",
 		"grant-permission 'api' readwrite '/mftiko/v1/td/td-jp-1/demand/",
 		"grant-permission 'api' readwrite '/mftiko/v1/td/td-jp-1/pubkey'",

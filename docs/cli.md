@@ -55,10 +55,10 @@ make cli-dist     # bin/dist/：與 Release 相同的四個 tarball 與 SHA256SU
 ```sh
 $ mftiko version
 mftiko v0.2.0 (commit 12c62e6, built 2026-10-24T11:22:25Z)
-api.v1 3.3.0
+api.v1 3.4.0
 ```
 
-第一行是 CLI 的版本：Makefile 或 release 注入的 `git describe`（符合 `vX.Y.Z` 的 tag）、短 commit 與 UTC build 時間。第二行是這個 CLI 編譯時所用 `api.v1` 的 `info.version`（E10-D116、E10-D118）。`2.0.0` 在原地拿掉策略 `id`。對著 `1.x` 編譯的 CLI 不能在 `2.0.0` 的 API 上建立 session 或列出策略。`2.1.0` 在契約加上 session log 的讀取與匯出（E14-D011–E14-D015）。`2.2.0` 加上 session spec 的 `event_log`（E20-D007）。`2.3.0` 加上帳號的 `exchange`、`exch_account_uid`、`deleted_at` 與 `include_deleted`（E21-D027）。`2.4.0` 加上 `td_pubkey_unavailable`（E21-D039）。`3.0.0` 在原地拿掉帳號的 `td_instance` 與 `region`，並把建立 session 的 `td_instance` 改成必填（E21-D052、E21-D054）。對著 `2.x` 編譯的 CLI 不能在 `3.0.0` 的 API 上建立帳號或建立帶帳號的 session。`3.1.0` 加上 `GET /scopes`（E21-D068）。CLI 沒有對應的子命令；PMS 直接呼叫 API。`3.2.0` 加上 `record list -api-id`，對應 `GET /session-records?api_id=`（E21-D072）。`3.3.0` 加上 session 紀錄的 `sts_retired_at`（E21-D083）。`3.0.0` 之後，同一個 major 只加相容欄位，直到下一次打破另開 v2。`-version` 印一樣的內容。`-o json` 印 `{"version","commit","built","api_version"}`。這個命令不讀設定檔，也不呼叫 API。每個請求的 `User-Agent` 是 `mftiko-cli/<版本>`。
+第一行是 CLI 的版本：Makefile 或 release 注入的 `git describe`（符合 `vX.Y.Z` 的 tag）、短 commit 與 UTC build 時間。第二行是這個 CLI 編譯時所用 `api.v1` 的 `info.version`（E10-D116、E10-D118）。`2.0.0` 在原地拿掉策略 `id`。對著 `1.x` 編譯的 CLI 不能在 `2.0.0` 的 API 上建立 session 或列出策略。`2.1.0` 在契約加上 session log 的讀取與匯出（E14-D011–E14-D015）。`2.2.0` 加上 session spec 的 `event_log`（E20-D007）。`2.3.0` 加上帳號的 `exchange`、`exch_account_uid`、`deleted_at` 與 `include_deleted`（E21-D027）。`2.4.0` 加上 `td_pubkey_unavailable`（E21-D039）。`3.0.0` 在原地拿掉帳號的 `td_instance` 與 `region`，並把建立 session 的 `td_instance` 改成必填（E21-D052、E21-D054）。對著 `2.x` 編譯的 CLI 不能在 `3.0.0` 的 API 上建立帳號或建立帶帳號的 session。`3.1.0` 加上 `GET /scopes`（E21-D068）。CLI 沒有對應的子命令；PMS 直接呼叫 API。`3.2.0` 加上 `record list -api-id`，對應 `GET /session-records?api_id=`（E21-D072）。`3.3.0` 加上 session 紀錄的 `sts_retired_at`（E21-D083）。`3.4.0` 加上 session 的 `sources` 與帳號的 `worker`（E24-D002、E24-D023）。`3.0.0` 之後，同一個 major 只加相容欄位，直到下一次打破另開 v2。`-version` 印一樣的內容。`-o json` 印 `{"version","commit","built","api_version"}`。這個命令不讀設定檔，也不呼叫 API。每個請求的 `User-Agent` 是 `mftiko-cli/<版本>`。
 
 ## 設定與認證
 
@@ -165,6 +165,54 @@ inputs:
 ```
 
 repository 必須在 `allow` 內；不是資料 artifact 或超過 `max_input_bytes`，`session create` exit 10，指到 `/inputs/<i>/…`。流程、上限與帳密見 [operations.md「上傳資料 artifact」](operations.md#上傳資料-artifact)，拉取失敗見 [runbook §3.11](runbook.md#311-input-拉取失敗)。
+
+### 用自己的 MD
+
+feed 可以改用照 PROTOCOL §13 寫的 MD 實作，不用平台內建的。完整的例子是 [Binance 現貨的 SBE 行情](../examples/md/binance-sbe/README.md)。先把它推上 registry，再在 session 檔的 `sources` 宣告，由 feed 的 `source` 指名：
+
+```sh
+mftiko-pack -kind md.conn -bin ./sbe-md -name sbe-md -repo registry:5000/desk/sbe-md -tag v1   # 印出 sha256:…
+```
+
+```yaml
+sources:
+  - name: sbe
+    repository: registry:5000/desk/sbe-md
+    ref: v1                             # tag 或 digest；API 解析成 digest 才寫進 spec
+    params: {streams: [trade]}          # 選填，原樣交給實作
+    api_id: 4711                        # 選填，這個實作要用的交易所憑證，是 account 的 api_id
+feeds:
+  - {feed: trade.Binance_Spot_BTCUSDT, md_instance: dev, source: sbe}
+  - {feed: kline_1m.Binance_Spot_BTCUSDT, md_instance: dev}            # 沒寫 source 就是內建
+```
+
+- repository 必須在 `allow` 內，`kind` 必須是 `md.conn`；不合格 `session create` exit 10，指到 `/sources/<i>/…`。
+- 同一個 MD instance 上，repository、digest、`params`、`api_id` 都相同的宣告共用一個 worker，跨 session 也一樣。
+- `api_id` 先用 `mftiko account create` 登記。帳號不存在，或那個 MD instance 不收憑證，`session create` exit 10，指到 `/sources/<i>/api_id`。session 還在用的帳號刪不掉。不要把 key 寫進 `params`：那是明文。
+- 同一個 session 裡，一個 feed 只能用一個 source。要比較兩個實作，開兩個 session。
+- `session show` 的 SOURCES 一節列出每個 source 的 `source_id`、digest、`api_id` 與它供應的 feed；DEPENDENCIES 的 REASON 說明還沒 `ready` 的原因，例如 `sources_not_enabled` 是那個 MD instance 還沒開啟（[operations.md「開啟自訂 MD」](operations.md#開啟自訂-md)）。
+
+### 用自己的 TD
+
+交易端也可以換成照 PROTOCOL §14 寫的實作。完整的例子是[模擬交易所](../examples/td/paper/README.md)；上線之前先讓它通過 `mftiko-conformance -plane td`（PROTOCOL §14.10）。它宣告在帳號上，不在 session 檔：一個帳號只有一個 worker，用到它的 session 都一起換。
+
+```sh
+mftiko-pack -kind td.account -bin ./ibkr-td -name ibkr-td -repo registry:5000/desk/ibkr-td -tag v3
+
+mftiko account create -name ib-main -kind IBKR -exchange ibkr -exch-account-uid U1234567 \
+    -key-type hmac -key-file user.txt -secret-file password.txt \
+    -worker registry:5000/desk/ibkr-td:v3 -worker-params ibkr.json      # {"host": "10.0.0.5", "port": 7497}
+
+mftiko account update 4711 -worker registry:5000/desk/ibkr-td:v4 -worker-params ibkr.json   # 換版
+mftiko account update 4711 -worker none                                                     # 改回內建
+```
+
+- repository 必須在 `allow` 內，`kind` 必須是 `td.account`；不合格 exit 10，指到 `/worker/…`。
+- tag 在當下解析成 digest。之後 tag 移動不會影響帳號，要跟上就再 `update` 一次。
+- `-worker` 一次換掉 repository、版本與 `params`；沒帶 `-worker` 的 `update` 不動它。
+- 平台認得的種類（`mftiko account-kind list`）不寫 `-exchange`。不認得的要寫，憑證只檢查 key 與 secret 不是空的，怎麼用由你的實作決定。
+- 換版會停掉舊的 worker 再起新的，交易所上的單不動；新的拉好之前舊的繼續跑。TD instance 要開啟這個功能（[operations.md](operations.md)）。
+- console 的帳號頁顯示宣告了什麼，但不能改。
 
 ## exit code
 

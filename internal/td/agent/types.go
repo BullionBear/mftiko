@@ -34,6 +34,7 @@ type Account struct {
 	Sealed              []byte
 	Enabled             bool
 	CancelOnDisconnectS uint32
+	Worker              *Worker // nil runs the built-in worker
 }
 
 // splitDemand splits {session}/{api_id}.

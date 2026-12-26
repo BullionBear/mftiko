@@ -117,12 +117,19 @@ E21-03a（#525）起，API 啟動要讀 `MFTIKO_ACCOUNT_KEYS`（E21-D020）。**
 
 E21-06c（#535，E21-D064）起，API 的 `-config` 不得再有 `td_keys`。欄位還在（含 `null` 或空物件），新版的 API 起不來，錯誤寫明公鑰只在 etcd。**`switch` 之前**從每個副本的 `/etc/mftiko/api/api.json` 刪掉它。公鑰由 TD agent 在當選後寫進 `/td/{inst}/pubkey`（E21-D004）。agent 還沒寫上時，要封給該 instance 的 session 回 409 `td_pubkey_unavailable`，API 本身照常起來。拿掉 `td_keys` 本身不改 `api.v1`。
 
+### 換到可以用自訂 MD、TD 的版本
+
+E24（#571）起，session 可以宣告 `sources`，帳號可以宣告 `worker`。**換版本身不用加設定**：沒有開啟的 instance 只跑內建，沒有宣告的 session 與帳號照舊。migration 是 `0014`，只加欄位。開啟的步驟另見 [operations.md「開啟自訂 MD」](operations.md#開啟自訂-md)與[「開啟自訂 TD」](operations.md#開啟自訂-td)。
+
+- **所有主機都換完之前不要宣告。** 舊的 md-agent、td-agent 或 controller 不認得宣告，會**改用內建**，不會報錯：feed 變成內建的行情，宣告了 `worker` 的帳號由內建的 worker 下單。分批換的話，順序是 md-agent 與 td-agent、controller、sts-agent、API，API 最後（E24-D018）。
+- **rollback 之前先收掉宣告**，理由相同：結束有 `sources` 的 session；帳號改回 `mftiko account update <api_id> -worker none`，種類是平台不認得的帳號沒有內建可用，先刪掉。
+
 ## API 契約（`api.v1`）
 
 依 E10-D002、E10-D018、E10-D116（E10-20，#325）。`contract/openapi/api/v1.yaml` 從 E10-20 起定案。
 
 - **同一個 major 只做相容擴充**：加端點、加選填的請求欄位、加回應欄位。讀取端忽略不認得的欄位（PROTOCOL §1）。原地打破、路徑仍是 `/api/v1` 的例外：`2.0.0` 拿掉策略 `id`（E10-D118，#429）；`3.0.0` 拿掉帳號的 `td_instance` 與 `region`，並把 session 的 `td_instance` 改成必填（E21-D052、E21-D054，#533）。
 - **CI 擋不相容的改動。** `make openapi-breaking` 以 PR 的 base 為基準跑 `oasdiff breaking --fail-on ERR`，刪端點、刪欄位、把選填改成必填、改型別都會失敗。WARN 只印出、不擋。E10-D118 的那一次 diff 寫在 `contract/openapi/api-v1-err-ignore.txt`；base 已經含這次打破之後，那些行對不到任何改動。
-- **`info.version`**：目前 `3.3.0`（session 紀錄的 `sts_retired_at`，E21-D083；`3.2.0` 是 `GET /session-records?api_id=`，E21-D072；`3.1.0` 是 `GET /scopes`，E21-D068；`3.0.0` 是帳號拿掉 `td_instance` 與 `region`，session 的 `td_instance` 必填，E21-D052、E21-D054；`2.4.0` 是 `td_pubkey_unavailable`，E21-D039；`2.3.0` 是帳號的 `exchange`、`exch_account_uid`、`deleted_at` 與 `include_deleted`，E21-D027；`2.2.0` 是策略事件紀錄的開關，E20-D007；`2.1.0` 是 session log 的讀取與匯出，E14-D011–E14-D015）。相容擴充加 minor，只改說明加 patch。和 git tag 無關，不跟著 `v*` tag 走。
+- **`info.version`**：目前 `3.4.0`（session 的 `sources` 與帳號的 `worker`，E24-D002、E24-D023；`3.3.0` 是 session 紀錄的 `sts_retired_at`，E21-D083；`3.2.0` 是 `GET /session-records?api_id=`，E21-D072；`3.1.0` 是 `GET /scopes`，E21-D068；`3.0.0` 是帳號拿掉 `td_instance` 與 `region`，session 的 `td_instance` 必填，E21-D052、E21-D054；`2.4.0` 是 `td_pubkey_unavailable`，E21-D039；`2.3.0` 是帳號的 `exchange`、`exch_account_uid`、`deleted_at` 與 `include_deleted`，E21-D027；`2.2.0` 是策略事件紀錄的開關，E20-D007；`2.1.0` 是 session log 的讀取與匯出，E14-D011–E14-D015）。相容擴充加 minor，只改說明加 patch。和 git tag 無關，不跟著 `v*` tag 走。
 - **下一次不相容的改動是新的 major**：另開 `contract/openapi/api/v2.yaml` 與 `/api/v2` 路徑，和 v1 並存到 console、CLI 都換過去。v1 的檔案照舊受 `oasdiff` 保護。
 - 改契約的 PR 一起提交 `make openapi` 的產物（`contract/gen/api/v1`、`web/src/lib/gen/api`），`make gen-check` 會檢查。

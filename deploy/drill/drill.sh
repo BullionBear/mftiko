@@ -174,6 +174,7 @@ pub rest.json md-agent mftiko-md
 pub rest.json td-agent mftiko-td
 
 sec nats/creds/md-md-jp-1.creds md-agent mftiko-md nats.creds
+sec nats/keys/md-source-md-jp-1.nk md-agent mftiko-md source-signing.nk
 cat >/etc/mftiko/md-agent/env <<ENV
 MFTIKO_ETCD_PASSWORD=\$(pw md-jp-1)
 MFTIKO_INSTANCE=md-jp-1
@@ -182,6 +183,9 @@ MFTIKO_PLAIN_HTTP=true
 MFTIKO_REGISTRY_CREDS=
 NATS_URL=\$nats
 MFTIKO_NATS_CREDS=/etc/mftiko/md-agent/nats.creds
+MFTIKO_NATS_ACCOUNT=\$acct
+MFTIKO_MD_SOURCE_KEY=/etc/mftiko/md-agent/source-signing.nk
+MFTIKO_PLAIN_HTTP_HOSTS=\$reg
 MFTIKO_MD_ENDPOINTS=/etc/mftiko/md-agent/ws.json
 MFTIKO_MD_REST_ENDPOINTS=/etc/mftiko/md-agent/rest.json
 ENV

@@ -286,7 +286,7 @@ WHERE td_instance = $1 AND api_id = $2`, inst, id).Scan(&n); err != nil {
 
 func (f *accountFix) hasEtcdAccount(t *testing.T, inst string, id int64) bool {
 	t.Helper()
-	key := state.AccountKey(inst, id)
+	key := state.AccountKey(f.env.cfg.Planes[inst], inst, id)
 	return f.env.get(t, f.env.region(t, key), key) != nil
 }
 

@@ -314,7 +314,7 @@ func (e *env) ready() {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	e.put(state.AccountKey(inst, apiID), &statev1.Account{Name: "a", Kind: "Fake", SealedCredentials: sealed, Enabled: true})
+	e.put(state.AccountKey(state.PlaneTD, inst, apiID), &statev1.Account{Name: "a", Kind: "Fake", SealedCredentials: sealed, Enabled: true})
 	e.put(state.TDDemandKey(inst, session, apiID), &statev1.DemandEntry{Target: &statev1.DemandEntry_ApiId{ApiId: apiID}})
 	e.ack(statev1.EntryState_ENTRY_STATE_READY, "")
 }

@@ -9,13 +9,15 @@
 # still /api/v1. The oasdiff ERR lines are in api-v1-err-ignore.txt.
 # 2.4.0 adds td_pubkey_unavailable (E21-D039, E21-D041). Compatible: one ErrorCode.
 # 3.2.0 adds optional query api_id on GET /session-records (E21-D069–E21-D072). Compatible.
+# 3.4.0 adds sources and FeedDecl.source to sessions, and worker and exchange to accounts (E24-D002, E24-D023,
+# E24-D024). Compatible: optional request fields and response fields.
 # The oasdiff response-property-enum-value-added lines are in api-v1-err-ignore.txt.
 # oasdiff ignores only the lines in contract/openapi/api-v1-err-ignore.txt.
 # console 與 CLI 只認這份契約，不認平台的 proto（E10-D002）。
 openapi: 3.0.3
 info:
   title: mftiko API
-  version: 3.3.0
+  version: 3.4.0
   description: |
     mftiko API server 的對外契約（DECISIONS E10-D001、E10-D002）。
 
@@ -1078,6 +1080,40 @@ components:
             $ref: '#/components/schemas/InputDecl'
         event_log:
           $ref: '#/components/schemas/EventLog'
+        sources:
+          type: array
+          maxItems: 16
+          items:
+            $ref: '#/components/schemas/SourceSelector'
+          description: 這個 session 用到的 MD 實作（E24-D002）。每一項至少要有一個 feed 以 `source` 引用。
+    SourceSelector:
+      type: object
+      description: |
+        一個 MD 的實作：照 PROTOCOL §13 寫的程式。feed 以 `source` 指名；沒有指名的 feed 用內建的實作。
+        同一個 MD instance 上，`repository`、解析出的 digest、`params`、`api_id` 都相同的宣告共用一個 worker（E24-D003）。
+      required: [name, repository, ref]
+      properties:
+        name:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9_-]{0,63}$'
+          description: spec 內唯一。
+          example: sbe
+        repository:
+          type: string
+          description: 完整路徑（registry host 加路徑）。必須在 allow 清單裡，與策略相同（E10-D122）。
+          example: registry.example/desk/binance-sbe-md
+        ref:
+          type: string
+          description: tag 或 digest。tag 由 API 解析成 digest 再寫進 spec（E09-D034）。API 讀 manifest，`kind` 必須是 md.conn。
+        params:
+          type: object
+          additionalProperties: true
+          description: 作者自己的設定，平台不解讀。API 存成緊湊的 JSON bytes，不重排 key。
+          x-go-type: json.RawMessage
+        api_id:
+          allOf:
+            - $ref: '#/components/schemas/APIIDValue'
+          description: 這個實作要用的交易所憑證，是帳號資源的 `api_id`（E24-D006）。不需要就省略。
     StrategySelector:
       type: object
       required: [repository, ref]
@@ -1101,6 +1137,9 @@ components:
           allOf:
             - $ref: '#/components/schemas/InstanceName'
           description: 必填，使用者指定（E10-D032）。必須在 topology 裡、平面是 md。
+        source:
+          type: string
+          description: "`sources` 裡一項的 `name`（E24-D002）。省略就是內建的實作。"
     AccountDeclInput:
       type: object
       required: [name, api_id, td_instance, algo_ids]
@@ -1186,7 +1225,7 @@ components:
     SessionSpecView:
       type: object
       description: etcd 裡的 spec，以 API 的型別呈現。策略已解析成 digest；帳號的 `td_instance` 來自建立 session 的請求（E21-D005）。
-      required: [name, labels, desired_state, strategy, params, feeds, accounts, restart, deps_timeout_s, start_timeout_s, recv_window_ms, grace_ms, limits, inputs, event_log]
+      required: [name, labels, desired_state, strategy, params, feeds, accounts, restart, deps_timeout_s, start_timeout_s, recv_window_ms, grace_ms, limits, inputs, event_log, sources]
       properties:
         name:
           type: string
@@ -1226,6 +1265,32 @@ components:
             $ref: '#/components/schemas/InputDecl'
         event_log:
           $ref: '#/components/schemas/EventLog'
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceDecl'
+    SourceDecl:
+      type: object
+      description: spec 裡的一個 MD 實作。tag 已解析成 digest。
+      required: [name, id, digest, repository]
+      properties:
+        name:
+          type: string
+        id:
+          type: string
+          description: |
+            `source_id`，16 個小寫 hex：`repository`、`digest`、`params`、`api_id` 的 SHA-256 前段（E24-D003）。
+            行情的 subject 與 MD worker 的 key 都帶它。
+        digest:
+          $ref: '#/components/schemas/Digest'
+        repository:
+          type: string
+        params:
+          type: object
+          additionalProperties: true
+          x-go-type: json.RawMessage
+        api_id:
+          $ref: '#/components/schemas/APIIDValue'
     DesiredState:
       type: string
       enum: [running, ended]
@@ -1575,7 +1640,14 @@ components:
           maxLength: 128
         kind:
           type: string
-          description: '`GET /account-kinds` 裡 `supported` 的種類。`exchange` 由這個種類推出。'
+          description: |
+            `GET /account-kinds` 裡 `supported` 的種類，`exchange` 由它推出。
+            也可以是平台不認得的名字（大寫字母開頭的 ASCII 英數字，最多 64 個），這時要另外寫 `exchange`（E24-D024）。
+        exchange:
+          type: string
+          pattern: '^[a-z][a-z0-9]{0,63}$'
+          example: ibkr
+          description: 交易所，小寫，跟內建的 `binance`、`okx` 同一種寫法。只有平台不認得的 `kind` 才寫，而且必須寫；內建的種類寫了會被拒絕（E24-D024）。
         exch_account_uid:
           type: string
           minLength: 1
@@ -1585,6 +1657,8 @@ components:
           $ref: '#/components/schemas/Credentials'
         settings:
           $ref: '#/components/schemas/AccountSettings'
+        worker:
+          $ref: '#/components/schemas/AccountWorkerSelector'
     AccountUpdate:
       type: object
       required: [revision]
@@ -1604,6 +1678,45 @@ components:
           $ref: '#/components/schemas/Credentials'
         settings:
           $ref: '#/components/schemas/AccountSettings'
+        worker:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/AccountWorkerSelector'
+          description: |
+            省略則不變，`null` 是改回內建的實作（E24-D023）。改了之後，正在跑的 worker 會換成新的（E24-D025）。
+            平台不認得的 `kind` 沒有內建的實作，`null` 之後只能當 MD 的憑證（E24-D024）。
+    AccountWorkerSelector:
+      type: object
+      description: |
+        這個帳號的 TD 實作：照 PROTOCOL §14 寫的程式。沒有宣告就用內建的（E24-D011、E24-D023）。
+      required: [repository, ref]
+      properties:
+        repository:
+          type: string
+          description: 完整路徑（registry host 加路徑）。必須在 allow 清單裡，與策略相同（E10-D122）。
+          example: registry.example/desk/ibkr-td
+        ref:
+          type: string
+          description: tag 或 digest。tag 由 API 解析成 digest 才存。API 讀 manifest，`kind` 必須是 td.account。
+        params:
+          type: object
+          additionalProperties: true
+          description: 作者自己的設定，平台不解讀。它是明文，不要放憑證。
+          x-go-type: json.RawMessage
+    AccountWorker:
+      type: object
+      description: 帳號上宣告的 TD 實作。tag 已解析成 digest。
+      required: [repository, digest]
+      properties:
+        repository:
+          type: string
+        digest:
+          $ref: '#/components/schemas/Digest'
+        params:
+          type: object
+          additionalProperties: true
+          x-go-type: json.RawMessage
     Account:
       type: object
       required: [api_id, name, kind, settings, revision, referenced_by]
@@ -1611,7 +1724,8 @@ components:
         不含憑證、密文或指紋（E10-D063）。沒有 `td_instance`：同一個帳號可以在多個 TD instance 上各有一份副本（E21-D052、E21-D006）。
         沒有 `region`：它以前是單一 `td_instance` 的 region（E21-D054）。
         `revision` 是 Postgres 的 CAS 序號，從 1 起，成功的更新與軟刪除加 1，不是 etcd 的 `mod_revision`（E21-D027）。
-        `exchange` 由 kind 的 registry 推出，不另存（E21-D008、E21-D031）。回應會帶 `exchange` 與 `exch_account_uid`。
+        `exchange` 由 kind 的 registry 推出，不另存（E21-D008、E21-D031）；平台不認得的 kind 是建立時寫的（E24-D024）。
+        回應會帶 `exchange` 與 `exch_account_uid`。
         `deleted_at` 只有軟刪除之後才有。
       properties:
         api_id:
@@ -1622,12 +1736,14 @@ components:
           type: string
         exchange:
           type: string
-          description: 由 kind 推出的交易所（E21-D008）。回應會帶。
+          description: 由 kind 推出的交易所，或建立時寫的（E21-D008、E24-D024）。回應會帶。
         exch_account_uid:
           type: string
           description: 交易所帳戶識別（E21-D008、E21-D025）。回應會帶。
         settings:
           $ref: '#/components/schemas/AccountSettings'
+        worker:
+          $ref: '#/components/schemas/AccountWorker'
         revision:
           $ref: '#/components/schemas/Revision'
         deleted_at:

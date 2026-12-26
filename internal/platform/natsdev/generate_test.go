@@ -181,8 +181,22 @@ func TestGenerateMaterial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if acc.Name != AccountName || !acc.SigningKeys.Contains(lay.Manifest.SigningKey) || len(acc.SigningKeys) != 1 {
+	if acc.Name != AccountName || !acc.SigningKeys.Contains(lay.Manifest.SigningKey) || len(acc.SigningKeys) != 2 {
 		t.Fatalf("account signing keys %+v", acc.SigningKeys)
+	}
+	if len(lay.Manifest.MDSources) != 1 || lay.Manifest.MDSources[0].Inst != "box" {
+		t.Fatalf("source signing keys %+v", lay.Manifest.MDSources)
+	}
+	scope, _ := acc.SigningKeys.GetScope(lay.Manifest.MDSources[0].SigningKey)
+	us, ok := scope.(*jwt.UserScope)
+	if !ok {
+		t.Fatalf("the source signing key is not scoped: %+v", acc.SigningKeys)
+	}
+	if got := us.Template.Pub.Allow; !slices.Equal(got, []string{"md.v1.f.box.{{name()}}.>", "sym"}) {
+		t.Fatalf("source publish template %v", got)
+	}
+	if got := us.Template.Sub.Allow; !slices.Equal(got, []string{"md.v1.view.box.{{name()}}.>", "sym.v1.changed.>", "_INBOX_md_{{name()}}.>"}) {
+		t.Fatalf("source subscribe template %v", got)
 	}
 	if len(acc.Imports) != 0 || len(acc.Exports) != 0 || acc.Limits.IsJSEnabled() {
 		t.Fatal("account has imports, exports, or JetStream")

@@ -49,6 +49,10 @@ type Config struct {
 	Pubkey  sealbox.PublicKey
 	Publish bool
 	User    NATSUser // signs the worker's NATS user, at spawn
+	// Workers runs the implementations accounts declare (E24-D023). Nil, the default, rejects those accounts with
+	// ReasonWorkersOff: such a program can read what this agent's user can, which is every key of this instance
+	// (E24-D026). A Run method, when it has one, is started like the Worker's.
+	Workers Workers
 
 	Policy     agent.Policy // DefaultPolicy if nil
 	Linger     time.Duration
@@ -103,7 +107,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	if cfg.Publish {
 		pctx, cancel := context.WithTimeout(ctx, writeTimeout)
-		err := publishPubkey(pctx, reader, term, cfg.Instance, cfg.Pubkey)
+		err := runner.PublishPubkey(pctx, reader, term, state.PlaneTD, cfg.Instance, cfg.Pubkey)
 		cancel()
 		if err != nil {
 			return err
@@ -117,7 +121,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	accounts, err := state.NewMirror(reader, state.AccountPrefix(cfg.Instance), mopt)
+	accounts, err := state.NewMirror(reader, state.AccountPrefix(state.PlaneTD, cfg.Instance), mopt)
 	if err != nil {
 		return err
 	}
@@ -125,8 +129,8 @@ func Run(ctx context.Context, cfg Config) error {
 	defer stop()
 	go demand.Run(mctx)   //nolint:errcheck // ends with mctx
 	go accounts.Run(mctx) //nolint:errcheck // ends with mctx
-	src := newSources(demand, accounts)
-	go src.run(mctx.Done())
+	src := runner.Join(demand, accounts)
+	go src.Run(mctx.Done())
 
 	numbers, err := state.LoadIncarnations(ctx, term)
 	if err != nil {
@@ -136,12 +140,18 @@ func Run(ctx context.Context, cfg Config) error {
 	if worker == nil {
 		worker = latest.Local{Path: cfg.Account}
 	}
-	if w, ok := worker.(interface{ Run(context.Context) }); ok {
-		go w.Run(mctx)
+	var gcs []func() error
+	for _, src := range []any{worker, cfg.Workers} {
+		if w, ok := src.(interface{ Run(context.Context) }); ok {
+			go w.Run(mctx)
+		}
+		if g, ok := src.(interface{ GC() error }); ok {
+			gcs = append(gcs, g.GC)
+		}
 	}
 	prog := &Program{
 		Worker: worker, Instance: cfg.Instance, Env: cfg.WorkerEnv,
-		Unseal: cfg.Unseal, User: cfg.User, ExtraEnv: cfg.ExtraEnv,
+		Unseal: cfg.Unseal, User: cfg.User, ExtraEnv: cfg.ExtraEnv, Workers: cfg.Workers,
 	}
 	f := fleet.New(fleet.Config[Spec, Live]{
 		Plane: state.PlaneTD, Instance: cfg.Instance, Epoch: term.Epoch(), Release: cfg.Release,
@@ -156,9 +166,7 @@ func Run(ctx context.Context, cfg Config) error {
 	p := &plane{
 		inst: cfg.Instance, linger: cfg.Linger, kinds: cfg.Kinds, open: cfg.Open, endpoints: cfg.Endpoints,
 		get: reader, w: term, log: cfg.Log, now: cfg.Now, pending: worker.Pending,
-	}
-	if g, ok := worker.(interface{ GC() error }); ok {
-		p.gc = g.GC
+		workers: cfg.Workers, gcs: gcs,
 	}
 	return runner.Run(ctx, runner.Config[Entry, Spec, Live]{
 		Term: term, Demand: src, Statuses: reader, Decode: decoder{inst: cfg.Instance}.Decode, Planner: p,
@@ -190,7 +198,8 @@ type plane struct {
 	log       zerolog.Logger
 	now       func() time.Time
 	pending   func() string // why a new account worker cannot start (E12-D009); "" when it can
-	gc        func() error  // disk GC once per reconcile when the worker comes from the registry (E12-D015)
+	workers   Workers
+	gcs       []func() error // disk GC once per reconcile when workers come from a registry (E12-D015)
 
 	loaded    bool
 	acks      map[string]string
@@ -221,7 +230,7 @@ func (p *plane) clock() time.Time {
 
 // commit plans from the demand and the accounts. TD writes nothing before the plan: a restart
 // rebuilds the owners from the demand, and a linger in progress starts over, which is harmless.
-func (p *plane) commit(ctx context.Context, d agent.Demand[Entry], _ map[agent.WorkerKey]agent.Observed) error {
+func (p *plane) commit(ctx context.Context, d agent.Demand[Entry], observed map[agent.WorkerKey]agent.Observed) error {
 	if !p.loaded {
 		if err := p.load(ctx); err != nil {
 			return err
@@ -230,8 +239,11 @@ func (p *plane) commit(ctx context.Context, d agent.Demand[Entry], _ map[agent.W
 	}
 	out := plan(planIn{
 		now: p.clock(), linger: p.linger, kinds: p.kinds, open: p.open, endpoints: p.endpoints,
-		demand: d, lingering: p.lingering, prev: p.specs,
+		demand: d, lingering: p.lingering, prev: p.specs, workers: p.workers, pending: p.pending, observed: observed,
 	})
+	if p.workers != nil {
+		p.workers.Want(out.wanted)
+	}
 	p.lingering, p.specs, p.outcomes, p.plans = out.lingering, out.specs, out.outcomes, out.plans
 	p.gcArtifacts()
 	return nil
@@ -240,11 +252,10 @@ func (p *plane) commit(ctx context.Context, d agent.Demand[Entry], _ map[agent.W
 // gcArtifacts collects unpacked worker images once per reconcile (E12-D014, E12-D015). It is local file
 // operations. A failure is a warning. A development binary has no GC.
 func (p *plane) gcArtifacts() {
-	if p.gc == nil {
-		return
-	}
-	if err := p.gc(); err != nil {
-		p.log.Warn().Err(err).Msg("artifact gc")
+	for _, gc := range p.gcs {
+		if err := gc(); err != nil {
+			p.log.Warn().Err(err).Msg("artifact gc")
+		}
 	}
 }
 

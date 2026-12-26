@@ -29,7 +29,7 @@ func (p *plane) sync(ctx context.Context, _ agent.Demand[Entry], observed map[ag
 			continue
 		}
 		st, reason, write := decide(o, observed, gaveUp)
-		reason = p.waiting(o, st, reason, observed)
+		st, reason = p.waiting(o, st, reason, observed)
 		if !write {
 			keep[ack] = true
 			continue
@@ -65,18 +65,28 @@ func (p *plane) sync(ctx context.Context, _ agent.Demand[Entry], observed map[ag
 }
 
 // waiting replaces "starting" on a conn worker that has never been spawned with why it cannot be: no worker
-// artifact is ready yet (E12-D009). The entry stays PENDING; pushing a good latest fixes it.
-func (p *plane) waiting(o outcome, st statev1.EntryState, reason string, observed map[agent.WorkerKey]agent.Observed) string {
-	if st != statev1.EntryState_ENTRY_STATE_PENDING || p.pending == nil || o.Worker == "" {
-		return reason
+// artifact is ready yet (E12-D009). The entry stays PENDING; pushing a good latest fixes it. A declared source
+// whose artifact can never run is REJECTED (E24-D009); one whose credentials are not there is PENDING.
+func (p *plane) waiting(o outcome, st statev1.EntryState, reason string, observed map[agent.WorkerKey]agent.Observed) (statev1.EntryState, string) {
+	if why := p.noCreds[o.Source.GetId()]; why != "" && o.Reject == "" && st != statev1.EntryState_ENTRY_STATE_UNSPECIFIED {
+		return statev1.EntryState_ENTRY_STATE_PENDING, why // whatever a worker that is on its way out still reports
+	}
+	if st != statev1.EntryState_ENTRY_STATE_PENDING || o.Worker == "" {
+		return st, reason
 	}
 	if _, seen := observed[o.Worker]; seen {
-		return reason
+		return st, reason
+	}
+	if o.Source != nil {
+		return p.sourceWaiting(o, st, reason)
+	}
+	if p.pending == nil {
+		return st, reason
 	}
 	if why := p.pending(); why != "" {
-		return why
+		return st, why
 	}
-	return reason
+	return st, reason
 }
 
 // decide is the ack for one outcome. LOST keeps the previous ack (P6). READY is a feed the

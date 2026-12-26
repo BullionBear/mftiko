@@ -156,6 +156,7 @@ type Account struct {
 	SealedCredentials []byte           `protobuf:"bytes,3,opt,name=sealed_credentials,json=sealedCredentials,proto3" json:"sealed_credentials,omitempty"` // AccountCredentials 以 TD instance 的公鑰封裝（E06-D013、§3.6）；etcd 裡不放明文
 	Settings          *AccountSettings `protobuf:"bytes,4,opt,name=settings,proto3" json:"settings,omitempty"`
 	Enabled           bool             `protobuf:"varint,5,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	Worker            *AccountWorker   `protobuf:"bytes,6,opt,name=worker,proto3" json:"worker,omitempty"` // 這個帳號的 TD 實作（E24-D023）。不設就是內建的
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -225,6 +226,74 @@ func (x *Account) GetEnabled() bool {
 	return false
 }
 
+func (x *Account) GetWorker() *AccountWorker {
+	if x != nil {
+		return x.Worker
+	}
+	return nil
+}
+
+// 一個宣告的 TD 實作（PROTOCOL §14.1）。API 把交易員寫的 ref 解析成 digest 才寫進來。
+type AccountWorker struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Repository    string                 `protobuf:"bytes,1,opt,name=repository,proto3" json:"repository,omitempty"` // 拉取用的 OCI repository，含 host
+	Code          string                 `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`             // OCI image digest（"sha256:…"）
+	Params        []byte                 `protobuf:"bytes,3,opt,name=params,proto3" json:"params,omitempty"`         // 作者自己的設定，JSON 物件，平台不解讀。明文，不放憑證
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AccountWorker) Reset() {
+	*x = AccountWorker{}
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccountWorker) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccountWorker) ProtoMessage() {}
+
+func (x *AccountWorker) ProtoReflect() protoreflect.Message {
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AccountWorker.ProtoReflect.Descriptor instead.
+func (*AccountWorker) Descriptor() ([]byte, []int) {
+	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *AccountWorker) GetRepository() string {
+	if x != nil {
+		return x.Repository
+	}
+	return ""
+}
+
+func (x *AccountWorker) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *AccountWorker) GetParams() []byte {
+	if x != nil {
+		return x.Params
+	}
+	return nil
+}
+
 // sealed_credentials 封裝前的明文（E06-D013）。只在封裝工具、API server 與 TD agent 的記憶體裡；不進 etcd、不進 log。
 // api_id 與 kind 一起封進去，解開之後與帳號的 key、宣告比對：一個帳號的密文搬到另一個帳號底下就解不出來用。
 type AccountCredentials struct {
@@ -241,7 +310,7 @@ type AccountCredentials struct {
 
 func (x *AccountCredentials) Reset() {
 	*x = AccountCredentials{}
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[1]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -253,7 +322,7 @@ func (x *AccountCredentials) String() string {
 func (*AccountCredentials) ProtoMessage() {}
 
 func (x *AccountCredentials) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[1]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -266,7 +335,7 @@ func (x *AccountCredentials) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountCredentials.ProtoReflect.Descriptor instead.
 func (*AccountCredentials) Descriptor() ([]byte, []int) {
-	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{1}
+	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *AccountCredentials) GetApiId() int64 {
@@ -320,7 +389,7 @@ type AccountSettings struct {
 
 func (x *AccountSettings) Reset() {
 	*x = AccountSettings{}
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[2]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -332,7 +401,7 @@ func (x *AccountSettings) String() string {
 func (*AccountSettings) ProtoMessage() {}
 
 func (x *AccountSettings) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[2]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -345,7 +414,7 @@ func (x *AccountSettings) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountSettings.ProtoReflect.Descriptor instead.
 func (*AccountSettings) Descriptor() ([]byte, []int) {
-	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{2}
+	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *AccountSettings) GetCancelOnDisconnectS() uint32 {
@@ -372,7 +441,7 @@ type SessionStatus struct {
 
 func (x *SessionStatus) Reset() {
 	*x = SessionStatus{}
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[3]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -384,7 +453,7 @@ func (x *SessionStatus) String() string {
 func (*SessionStatus) ProtoMessage() {}
 
 func (x *SessionStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[3]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -397,7 +466,7 @@ func (x *SessionStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionStatus.ProtoReflect.Descriptor instead.
 func (*SessionStatus) Descriptor() ([]byte, []int) {
-	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{3}
+	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *SessionStatus) GetObservedGeneration() int64 {
@@ -477,7 +546,7 @@ type StateSnapshot struct {
 
 func (x *StateSnapshot) Reset() {
 	*x = StateSnapshot{}
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[4]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -489,7 +558,7 @@ func (x *StateSnapshot) String() string {
 func (*StateSnapshot) ProtoMessage() {}
 
 func (x *StateSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[4]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -502,7 +571,7 @@ func (x *StateSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StateSnapshot.ProtoReflect.Descriptor instead.
 func (*StateSnapshot) Descriptor() ([]byte, []int) {
-	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{4}
+	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *StateSnapshot) GetDigest() string {
@@ -558,13 +627,14 @@ type DemandEntry struct {
 	Target        isDemandEntry_Target `protobuf_oneof:"target"`
 	SpecRevision  int64                `protobuf:"varint,10,opt,name=spec_revision,json=specRevision,proto3" json:"spec_revision,omitempty"` // 推導自哪一版 session spec；只供除錯，可能來自另一個 cluster，不做比較
 	AlgoIds       []uint32             `protobuf:"varint,11,rep,packed,name=algo_ids,json=algoIds,proto3" json:"algo_ids,omitempty"`         // 只有帳號項目：同 AccountDecl.algo_ids。TD agent 不讀它（E06-D016）
+	Source        *v11.SourceDecl      `protobuf:"bytes,12,opt,name=source,proto3" json:"source,omitempty"`                                  // 只有 feed 項目：FeedDecl.source 指名的宣告，從 spec 原樣抄。不設 = 內建（E24-D003）
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DemandEntry) Reset() {
 	*x = DemandEntry{}
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[5]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -576,7 +646,7 @@ func (x *DemandEntry) String() string {
 func (*DemandEntry) ProtoMessage() {}
 
 func (x *DemandEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[5]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -589,7 +659,7 @@ func (x *DemandEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DemandEntry.ProtoReflect.Descriptor instead.
 func (*DemandEntry) Descriptor() ([]byte, []int) {
-	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{5}
+	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *DemandEntry) GetTarget() isDemandEntry_Target {
@@ -640,6 +710,13 @@ func (x *DemandEntry) GetAlgoIds() []uint32 {
 	return nil
 }
 
+func (x *DemandEntry) GetSource() *v11.SourceDecl {
+	if x != nil {
+		return x.Source
+	}
+	return nil
+}
+
 type isDemandEntry_Target interface {
 	isDemandEntry_Target()
 }
@@ -678,7 +755,7 @@ type SessionDemand struct {
 
 func (x *SessionDemand) Reset() {
 	*x = SessionDemand{}
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[6]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -690,7 +767,7 @@ func (x *SessionDemand) String() string {
 func (*SessionDemand) ProtoMessage() {}
 
 func (x *SessionDemand) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[6]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -703,7 +780,7 @@ func (x *SessionDemand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionDemand.ProtoReflect.Descriptor instead.
 func (*SessionDemand) Descriptor() ([]byte, []int) {
-	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{6}
+	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *SessionDemand) GetDesired() v11.DesiredState {
@@ -772,7 +849,7 @@ type Binding struct {
 
 func (x *Binding) Reset() {
 	*x = Binding{}
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[7]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -784,7 +861,7 @@ func (x *Binding) String() string {
 func (*Binding) ProtoMessage() {}
 
 func (x *Binding) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[7]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -797,7 +874,7 @@ func (x *Binding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Binding.ProtoReflect.Descriptor instead.
 func (*Binding) Descriptor() ([]byte, []int) {
-	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{7}
+	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Binding) GetTarget() isBinding_Target {
@@ -875,7 +952,7 @@ type EntryStatus struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	State  EntryState             `protobuf:"varint,1,opt,name=state,proto3,enum=mftiko.state.v1.EntryState" json:"state,omitempty"`
 	Reason string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
-	// feed：完整的 subject（md.v1.f.{inst}.{topic}.{ticker}，E04-D055）。NATS topic 用人讀的名字，不用 UID。selector：成員 subject 的前綴（md.v1.f.{inst}）；
+	// feed：完整的 subject（md.v1.f.{inst}.{topic}.{ticker}，E04-D055；宣告的實作在 {inst} 之後多一段 source_id，E24-D004）。NATS topic 用人讀的名字，不用 UID。selector：成員 subject 的前綴（md.v1.f.{inst}）；
 	// 帳號：td.order.{td_instance}.{api_id}。由 provider 決定，訂閱端不自己組（PROTOCOL §7、DECISIONS E01-D006）。
 	Subject       string        `protobuf:"bytes,3,opt,name=subject,proto3" json:"subject,omitempty"`
 	Worker        *v1.WorkerRef `protobuf:"bytes,4,opt,name=worker,proto3" json:"worker,omitempty"`
@@ -887,7 +964,7 @@ type EntryStatus struct {
 
 func (x *EntryStatus) Reset() {
 	*x = EntryStatus{}
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[8]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -899,7 +976,7 @@ func (x *EntryStatus) String() string {
 func (*EntryStatus) ProtoMessage() {}
 
 func (x *EntryStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[8]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -912,7 +989,7 @@ func (x *EntryStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EntryStatus.ProtoReflect.Descriptor instead.
 func (*EntryStatus) Descriptor() ([]byte, []int) {
-	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{8}
+	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *EntryStatus) GetState() EntryState {
@@ -974,7 +1051,7 @@ type AgentRecord struct {
 
 func (x *AgentRecord) Reset() {
 	*x = AgentRecord{}
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[9]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -986,7 +1063,7 @@ func (x *AgentRecord) String() string {
 func (*AgentRecord) ProtoMessage() {}
 
 func (x *AgentRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[9]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -999,7 +1076,7 @@ func (x *AgentRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentRecord.ProtoReflect.Descriptor instead.
 func (*AgentRecord) Descriptor() ([]byte, []int) {
-	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{9}
+	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *AgentRecord) GetPlane() string {
@@ -1079,7 +1156,7 @@ type WorkerStatus struct {
 
 func (x *WorkerStatus) Reset() {
 	*x = WorkerStatus{}
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[10]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1091,7 +1168,7 @@ func (x *WorkerStatus) String() string {
 func (*WorkerStatus) ProtoMessage() {}
 
 func (x *WorkerStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[10]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1104,7 +1181,7 @@ func (x *WorkerStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerStatus.ProtoReflect.Descriptor instead.
 func (*WorkerStatus) Descriptor() ([]byte, []int) {
-	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{10}
+	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *WorkerStatus) GetWorker() *v1.WorkerRef {
@@ -1186,7 +1263,7 @@ type Placement struct {
 
 func (x *Placement) Reset() {
 	*x = Placement{}
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[11]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1198,7 +1275,7 @@ func (x *Placement) String() string {
 func (*Placement) ProtoMessage() {}
 
 func (x *Placement) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_state_v1_state_proto_msgTypes[11]
+	mi := &file_mftiko_state_v1_state_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1211,7 +1288,7 @@ func (x *Placement) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Placement.ProtoReflect.Descriptor instead.
 func (*Placement) Descriptor() ([]byte, []int) {
-	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{11}
+	return file_mftiko_state_v1_state_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Placement) GetConn() string {
@@ -1225,13 +1302,20 @@ var File_mftiko_state_v1_state_proto protoreflect.FileDescriptor
 
 const file_mftiko_state_v1_state_proto_rawDesc = "" +
 	"\n" +
-	"\x1bmftiko/state/v1/state.proto\x12\x0fmftiko.state.v1\x1a\x1dmftiko/common/v1/common.proto\x1a mftiko/session/v1/selector.proto\x1a\x1fmftiko/session/v1/session.proto\x1a\x1emftiko/state/v1/selector.proto\"\xb8\x01\n" +
+	"\x1bmftiko/state/v1/state.proto\x12\x0fmftiko.state.v1\x1a\x1dmftiko/common/v1/common.proto\x1a mftiko/session/v1/selector.proto\x1a\x1fmftiko/session/v1/session.proto\x1a\x1emftiko/state/v1/selector.proto\"\xf0\x01\n" +
 	"\aAccount\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12-\n" +
 	"\x12sealed_credentials\x18\x03 \x01(\fR\x11sealedCredentials\x12<\n" +
 	"\bsettings\x18\x04 \x01(\v2 .mftiko.state.v1.AccountSettingsR\bsettings\x12\x18\n" +
-	"\aenabled\x18\x05 \x01(\bR\aenabled\"\xa4\x01\n" +
+	"\aenabled\x18\x05 \x01(\bR\aenabled\x126\n" +
+	"\x06worker\x18\x06 \x01(\v2\x1e.mftiko.state.v1.AccountWorkerR\x06worker\"[\n" +
+	"\rAccountWorker\x12\x1e\n" +
+	"\n" +
+	"repository\x18\x01 \x01(\tR\n" +
+	"repository\x12\x12\n" +
+	"\x04code\x18\x02 \x01(\tR\x04code\x12\x16\n" +
+	"\x06params\x18\x03 \x01(\fR\x06params\"\xa4\x01\n" +
 	"\x12AccountCredentials\x12\x15\n" +
 	"\x06api_id\x18\x01 \x01(\x03R\x05apiId\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x19\n" +
@@ -1264,14 +1348,15 @@ const file_mftiko_state_v1_state_proto_rawDesc = "" +
 	"\vincarnation\x18\x04 \x01(\rR\vincarnation\x12\x13\n" +
 	"\x05at_ns\x18\x05 \x01(\x03R\x04atNs\x12\x1d\n" +
 	"\n" +
-	"size_bytes\x18\x06 \x01(\x04R\tsizeBytes\"\xc5\x01\n" +
+	"size_bytes\x18\x06 \x01(\x04R\tsizeBytes\"\xfc\x01\n" +
 	"\vDemandEntry\x12\x14\n" +
 	"\x04feed\x18\x01 \x01(\tH\x00R\x04feed\x12=\n" +
 	"\bselector\x18\x02 \x01(\v2\x1f.mftiko.session.v1.SelectorDeclH\x00R\bselector\x12\x17\n" +
 	"\x06api_id\x18\x03 \x01(\x03H\x00R\x05apiId\x12#\n" +
 	"\rspec_revision\x18\n" +
 	" \x01(\x03R\fspecRevision\x12\x19\n" +
-	"\balgo_ids\x18\v \x03(\rR\aalgoIdsB\b\n" +
+	"\balgo_ids\x18\v \x03(\rR\aalgoIds\x125\n" +
+	"\x06source\x18\f \x01(\v2\x1d.mftiko.session.v1.SourceDeclR\x06sourceB\b\n" +
 	"\x06target\"\xa0\x02\n" +
 	"\rSessionDemand\x129\n" +
 	"\adesired\x18\x01 \x01(\x0e2\x1f.mftiko.session.v1.DesiredStateR\adesired\x12\x14\n" +
@@ -1354,50 +1439,54 @@ func file_mftiko_state_v1_state_proto_rawDescGZIP() []byte {
 }
 
 var file_mftiko_state_v1_state_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_mftiko_state_v1_state_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_mftiko_state_v1_state_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_mftiko_state_v1_state_proto_goTypes = []any{
 	(Phase)(0),                 // 0: mftiko.state.v1.Phase
 	(EntryState)(0),            // 1: mftiko.state.v1.EntryState
 	(*Account)(nil),            // 2: mftiko.state.v1.Account
-	(*AccountCredentials)(nil), // 3: mftiko.state.v1.AccountCredentials
-	(*AccountSettings)(nil),    // 4: mftiko.state.v1.AccountSettings
-	(*SessionStatus)(nil),      // 5: mftiko.state.v1.SessionStatus
-	(*StateSnapshot)(nil),      // 6: mftiko.state.v1.StateSnapshot
-	(*DemandEntry)(nil),        // 7: mftiko.state.v1.DemandEntry
-	(*SessionDemand)(nil),      // 8: mftiko.state.v1.SessionDemand
-	(*Binding)(nil),            // 9: mftiko.state.v1.Binding
-	(*EntryStatus)(nil),        // 10: mftiko.state.v1.EntryStatus
-	(*AgentRecord)(nil),        // 11: mftiko.state.v1.AgentRecord
-	(*WorkerStatus)(nil),       // 12: mftiko.state.v1.WorkerStatus
-	(*Placement)(nil),          // 13: mftiko.state.v1.Placement
-	(*v1.Condition)(nil),       // 14: mftiko.common.v1.Condition
-	(*v1.ExitInfo)(nil),        // 15: mftiko.common.v1.ExitInfo
-	(*v11.SelectorDecl)(nil),   // 16: mftiko.session.v1.SelectorDecl
-	(v11.DesiredState)(0),      // 17: mftiko.session.v1.DesiredState
-	(*v1.WorkerRef)(nil),       // 18: mftiko.common.v1.WorkerRef
-	(*Universe)(nil),           // 19: mftiko.state.v1.Universe
+	(*AccountWorker)(nil),      // 3: mftiko.state.v1.AccountWorker
+	(*AccountCredentials)(nil), // 4: mftiko.state.v1.AccountCredentials
+	(*AccountSettings)(nil),    // 5: mftiko.state.v1.AccountSettings
+	(*SessionStatus)(nil),      // 6: mftiko.state.v1.SessionStatus
+	(*StateSnapshot)(nil),      // 7: mftiko.state.v1.StateSnapshot
+	(*DemandEntry)(nil),        // 8: mftiko.state.v1.DemandEntry
+	(*SessionDemand)(nil),      // 9: mftiko.state.v1.SessionDemand
+	(*Binding)(nil),            // 10: mftiko.state.v1.Binding
+	(*EntryStatus)(nil),        // 11: mftiko.state.v1.EntryStatus
+	(*AgentRecord)(nil),        // 12: mftiko.state.v1.AgentRecord
+	(*WorkerStatus)(nil),       // 13: mftiko.state.v1.WorkerStatus
+	(*Placement)(nil),          // 14: mftiko.state.v1.Placement
+	(*v1.Condition)(nil),       // 15: mftiko.common.v1.Condition
+	(*v1.ExitInfo)(nil),        // 16: mftiko.common.v1.ExitInfo
+	(*v11.SelectorDecl)(nil),   // 17: mftiko.session.v1.SelectorDecl
+	(*v11.SourceDecl)(nil),     // 18: mftiko.session.v1.SourceDecl
+	(v11.DesiredState)(0),      // 19: mftiko.session.v1.DesiredState
+	(*v1.WorkerRef)(nil),       // 20: mftiko.common.v1.WorkerRef
+	(*Universe)(nil),           // 21: mftiko.state.v1.Universe
 }
 var file_mftiko_state_v1_state_proto_depIdxs = []int32{
-	4,  // 0: mftiko.state.v1.Account.settings:type_name -> mftiko.state.v1.AccountSettings
-	0,  // 1: mftiko.state.v1.SessionStatus.phase:type_name -> mftiko.state.v1.Phase
-	14, // 2: mftiko.state.v1.SessionStatus.conditions:type_name -> mftiko.common.v1.Condition
-	15, // 3: mftiko.state.v1.SessionStatus.last_exit:type_name -> mftiko.common.v1.ExitInfo
-	6,  // 4: mftiko.state.v1.SessionStatus.state_out:type_name -> mftiko.state.v1.StateSnapshot
-	16, // 5: mftiko.state.v1.DemandEntry.selector:type_name -> mftiko.session.v1.SelectorDecl
-	17, // 6: mftiko.state.v1.SessionDemand.desired:type_name -> mftiko.session.v1.DesiredState
-	9,  // 7: mftiko.state.v1.SessionDemand.bindings:type_name -> mftiko.state.v1.Binding
-	10, // 8: mftiko.state.v1.Binding.status:type_name -> mftiko.state.v1.EntryStatus
-	1,  // 9: mftiko.state.v1.EntryStatus.state:type_name -> mftiko.state.v1.EntryState
-	18, // 10: mftiko.state.v1.EntryStatus.worker:type_name -> mftiko.common.v1.WorkerRef
-	19, // 11: mftiko.state.v1.EntryStatus.universe:type_name -> mftiko.state.v1.Universe
-	18, // 12: mftiko.state.v1.WorkerStatus.worker:type_name -> mftiko.common.v1.WorkerRef
-	15, // 13: mftiko.state.v1.WorkerStatus.last_exit:type_name -> mftiko.common.v1.ExitInfo
-	14, // 14: mftiko.state.v1.WorkerStatus.conditions:type_name -> mftiko.common.v1.Condition
-	15, // [15:15] is the sub-list for method output_type
-	15, // [15:15] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	5,  // 0: mftiko.state.v1.Account.settings:type_name -> mftiko.state.v1.AccountSettings
+	3,  // 1: mftiko.state.v1.Account.worker:type_name -> mftiko.state.v1.AccountWorker
+	0,  // 2: mftiko.state.v1.SessionStatus.phase:type_name -> mftiko.state.v1.Phase
+	15, // 3: mftiko.state.v1.SessionStatus.conditions:type_name -> mftiko.common.v1.Condition
+	16, // 4: mftiko.state.v1.SessionStatus.last_exit:type_name -> mftiko.common.v1.ExitInfo
+	7,  // 5: mftiko.state.v1.SessionStatus.state_out:type_name -> mftiko.state.v1.StateSnapshot
+	17, // 6: mftiko.state.v1.DemandEntry.selector:type_name -> mftiko.session.v1.SelectorDecl
+	18, // 7: mftiko.state.v1.DemandEntry.source:type_name -> mftiko.session.v1.SourceDecl
+	19, // 8: mftiko.state.v1.SessionDemand.desired:type_name -> mftiko.session.v1.DesiredState
+	10, // 9: mftiko.state.v1.SessionDemand.bindings:type_name -> mftiko.state.v1.Binding
+	11, // 10: mftiko.state.v1.Binding.status:type_name -> mftiko.state.v1.EntryStatus
+	1,  // 11: mftiko.state.v1.EntryStatus.state:type_name -> mftiko.state.v1.EntryState
+	20, // 12: mftiko.state.v1.EntryStatus.worker:type_name -> mftiko.common.v1.WorkerRef
+	21, // 13: mftiko.state.v1.EntryStatus.universe:type_name -> mftiko.state.v1.Universe
+	20, // 14: mftiko.state.v1.WorkerStatus.worker:type_name -> mftiko.common.v1.WorkerRef
+	16, // 15: mftiko.state.v1.WorkerStatus.last_exit:type_name -> mftiko.common.v1.ExitInfo
+	15, // 16: mftiko.state.v1.WorkerStatus.conditions:type_name -> mftiko.common.v1.Condition
+	17, // [17:17] is the sub-list for method output_type
+	17, // [17:17] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_mftiko_state_v1_state_proto_init() }
@@ -1406,12 +1495,12 @@ func file_mftiko_state_v1_state_proto_init() {
 		return
 	}
 	file_mftiko_state_v1_selector_proto_init()
-	file_mftiko_state_v1_state_proto_msgTypes[5].OneofWrappers = []any{
+	file_mftiko_state_v1_state_proto_msgTypes[6].OneofWrappers = []any{
 		(*DemandEntry_Feed)(nil),
 		(*DemandEntry_Selector)(nil),
 		(*DemandEntry_ApiId)(nil),
 	}
-	file_mftiko_state_v1_state_proto_msgTypes[7].OneofWrappers = []any{
+	file_mftiko_state_v1_state_proto_msgTypes[8].OneofWrappers = []any{
 		(*Binding_Feed)(nil),
 		(*Binding_Selector)(nil),
 		(*Binding_ApiId)(nil),
@@ -1422,7 +1511,7 @@ func file_mftiko_state_v1_state_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_mftiko_state_v1_state_proto_rawDesc), len(file_mftiko_state_v1_state_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   12,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

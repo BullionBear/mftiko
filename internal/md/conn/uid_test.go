@@ -63,9 +63,7 @@ func TestRedundantWorkersShareUIDAndDigest(t *testing.T) {
 		})
 		c.SetDesired(feedsDesired(1, "trade."+tapeTicker, "orderbook_delta."+tapeTicker))
 		c.mu.Lock()
-		c.epoch = 3
-		c.live = newLink(nil)
-		c.onUpLocked()
+		c.live = liveAt(t, c, 3, nil)
 		c.mu.Unlock()
 		return c
 	}
@@ -128,7 +126,7 @@ func TestRedundantWorkersShareUIDAndDigest(t *testing.T) {
 
 	ask := func(inst, topic string) *mdv1.ViewReply {
 		t.Helper()
-		subject := viewSubject(inst, topic, tapeTicker)
+		subject := viewPrefix + inst + "." + topic + "." + tapeTicker
 		mu.Lock()
 		fn := handlers[subject]
 		mu.Unlock()
@@ -179,8 +177,7 @@ func TestPublishStampsEachFeedUID(t *testing.T) {
 		Venue: "V", Route: "r", Instance: "md", Market: &stubMarket{},
 		Publish: rec.publish, Now: func() time.Time { return time.Unix(0, 1) },
 	})
-	c.epoch = 1
-	c.live = newLink(nil)
+	c.live = liveAt(t, c, 1, nil)
 	c.wanted = map[string][]feed{
 		"ch": {
 			{topic: "trade", ticker: "A", uid: 11},

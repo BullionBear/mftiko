@@ -74,7 +74,7 @@ func applySchema(t *testing.T, dsn string) {
 	for _, name := range []string{
 		"0003_audit.up.sql", "0004_session_records.up.sql", "0005_session_records_final.up.sql", "0006_retired_instances.up.sql",
 		"0008_accounts.up.sql", "0009_account_projection.up.sql", "0010_td_pubkeys.up.sql", "0011_account_replicas.up.sql",
-		"0012_session_record_api_ids.up.sql",
+		"0012_session_record_api_ids.up.sql", "0014_account_worker.up.sql",
 	} {
 		b, err := migrations.FS.ReadFile(name)
 		if err != nil {
@@ -99,6 +99,7 @@ func newSessionEnv(t *testing.T, opt sessionOpt) *sessionEnv {
 	e.cfg.PostgresDSN = dsn
 	e.cfg.Users = []User{{Name: "ada", Token: sha256.Sum256([]byte(tokenAda))}}
 	e.cfg.ReconcileEvery = time.Hour
+	e.cfg.Kinds = testKinds() // of the accounts seeded below
 	if opt.clock != nil {
 		e.cfg.Now = opt.clock.Now
 	}
@@ -720,7 +721,7 @@ func TestSessionValidation(t *testing.T) {
 	if onTW.Spec.Accounts[0].TdInstance != "td-tw-1" || onTW.Id == onJP.Id {
 		t.Fatalf("second %+v", onTW)
 	}
-	if se.e.get(t, "jp", state.AccountKey("td-jp-1", 77)) == nil || se.e.get(t, "tw", state.AccountKey("td-tw-1", 77)) == nil {
+	if se.e.get(t, "jp", state.AccountKey(state.PlaneTD, "td-jp-1", 77)) == nil || se.e.get(t, "tw", state.AccountKey(state.PlaneTD, "td-tw-1", 77)) == nil {
 		t.Fatal("same api_id was not projected onto both instances")
 	}
 
@@ -734,7 +735,7 @@ func TestSessionValidation(t *testing.T) {
 
 func TestSessionReplicaPubkey(t *testing.T) {
 	se := newSessionEnv(t, sessionOpt{})
-	if _, err := se.e.servers["jp"].Client(t).Delete(t.Context(), state.PubkeyKey("td-jp-1")); err != nil {
+	if _, err := se.e.servers["jp"].Client(t).Delete(t.Context(), state.PubkeyKey(state.PlaneTD, "td-jp-1")); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 10*time.Second, "jp pubkey gone", func() error {
@@ -1382,7 +1383,6 @@ func TestSessionAbandonSkipsDownRegion(t *testing.T) {
 		t.Fatalf("%d %s", code, body)
 	}
 	se.s.hook = nil
-	se.exec(t, `UPDATE session_records SET created_at = now() - interval '3 minutes' WHERE sts_instance = 'sts-jp-1' AND state = 'pending'`)
 	se.e.proxy.Cut()
 	until(t, 15*time.Second, "jp unavailable", func() error {
 		ready, _ := se.s.readiness(time.Now())
@@ -1393,6 +1393,8 @@ func TestSessionAbandonSkipsDownRegion(t *testing.T) {
 		}
 		return fmt.Errorf("%v", ready.UnavailableRegions)
 	})
+	// Only now: while the region still counted as available, a background pass would rightly abandon an old row.
+	se.exec(t, `UPDATE session_records SET created_at = now() - interval '3 minutes' WHERE sts_instance = 'sts-jp-1' AND state = 'pending'`)
 	se.s.reconcileOnce(t.Context())
 	var got string
 	if err := se.s.audit.pool.QueryRow(t.Context(), `SELECT state FROM session_records WHERE sts_instance = 'sts-jp-1'`).Scan(&got); err != nil {

@@ -36,6 +36,7 @@ type InitPayload struct {
 	RestUrl       string `protobuf:"bytes,7,opt,name=rest_url,json=restUrl,proto3" json:"rest_url,omitempty"`
 	StreamUrl     string `protobuf:"bytes,8,opt,name=stream_url,json=streamUrl,proto3" json:"stream_url,omitempty"` // 私有 websocket
 	Simulated     bool   `protobuf:"varint,9,opt,name=simulated,proto3" json:"simulated,omitempty"`                 // 交易所的模擬交易模式是旗標而不是另一個 host 時（OKX）
+	Params        []byte `protobuf:"bytes,10,opt,name=params,proto3" json:"params,omitempty"`                       // 帳號的 worker.params，JSON 物件（E24-D023）。內建的 worker 與沒有宣告的都是空的
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -131,6 +132,13 @@ func (x *InitPayload) GetSimulated() bool {
 		return x.Simulated
 	}
 	return false
+}
+
+func (x *InitPayload) GetParams() []byte {
+	if x != nil {
+		return x.Params
+	}
+	return nil
 }
 
 type Credentials struct {
@@ -509,7 +517,7 @@ var File_mftiko_tdctl_v1_tdctl_proto protoreflect.FileDescriptor
 
 const file_mftiko_tdctl_v1_tdctl_proto_rawDesc = "" +
 	"\n" +
-	"\x1bmftiko/tdctl/v1/tdctl.proto\x12\x0fmftiko.tdctl.v1\x1a\x15mftiko/td/v1/td.proto\"\xdc\x02\n" +
+	"\x1bmftiko/tdctl/v1/tdctl.proto\x12\x0fmftiko.tdctl.v1\x1a\x15mftiko/td/v1/td.proto\"\xf4\x02\n" +
 	"\vInitPayload\x12\x15\n" +
 	"\x06api_id\x18\x01 \x01(\x03R\x05apiId\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x1f\n" +
@@ -521,7 +529,9 @@ const file_mftiko_tdctl_v1_tdctl_proto_rawDesc = "" +
 	"\brest_url\x18\a \x01(\tR\arestUrl\x12\x1d\n" +
 	"\n" +
 	"stream_url\x18\b \x01(\tR\tstreamUrl\x12\x1c\n" +
-	"\tsimulated\x18\t \x01(\bR\tsimulated\"r\n" +
+	"\tsimulated\x18\t \x01(\bR\tsimulated\x12\x16\n" +
+	"\x06params\x18\n" +
+	" \x01(\fR\x06params\"r\n" +
 	"\vCredentials\x12\x19\n" +
 	"\bkey_type\x18\x01 \x01(\tR\akeyType\x12\x10\n" +
 	"\x03key\x18\x02 \x01(\tR\x03key\x12\x16\n" +

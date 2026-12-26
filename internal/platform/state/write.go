@@ -253,9 +253,10 @@ func (w writeScope) areas(p Plane, inst string) (prefixes, exact []string) {
 			prefixes = append(prefixes, SessionStatusPrefix(w.inst))
 		case PlaneMD:
 			prefixes = append(prefixes, MDAckPrefix(w.inst), SelectorPrefix(w.inst), PlacementPrefix(w.inst))
+			exact = []string{PubkeyKey(PlaneMD, w.inst)}
 		case PlaneTD:
 			prefixes = append(prefixes, TDAckPrefix(w.inst), ScopePrefix(w.inst))
-			exact = []string{PubkeyKey(w.inst)}
+			exact = []string{PubkeyKey(PlaneTD, w.inst)}
 		}
 	}
 	return prefixes, exact

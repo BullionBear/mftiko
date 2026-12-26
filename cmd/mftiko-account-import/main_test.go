@@ -107,7 +107,7 @@ func putOld(t *testing.T, root *clientv3.Client, inst string, id int64, name, ki
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := root.Put(t.Context(), state.AccountKey(inst, id), string(b)); err != nil {
+	if _, err := root.Put(t.Context(), state.AccountKey(state.PlaneTD, inst, id), string(b)); err != nil {
 		t.Fatal(err)
 	}
 	return sealed
@@ -152,7 +152,7 @@ func TestExport(t *testing.T) {
 	tdKey, transfer, other := mustKey(t), mustKey(t), mustKey(t)
 	sealed := putOld(t, env.root, inst1, 41, "desk", "BinanceUM", tdKey.Public(), 30)
 	putOld(t, env.root, inst1, 42, "elsewhere", "BinanceUM", other.Public(), 0)
-	if _, err := env.root.Put(t.Context(), state.AccountPrefix(inst1)+"junk", "x"); err != nil {
+	if _, err := env.root.Put(t.Context(), state.AccountPrefix(state.PlaneTD, inst1)+"junk", "x"); err != nil {
 		t.Fatal(err)
 	}
 	putOld(t, env.root, inst2, 43, "not mine", "Okx", tdKey.Public(), 0)
@@ -177,7 +177,7 @@ func TestExport(t *testing.T) {
 	for _, s := range f.Skipped {
 		reasons[s.Key] = s.Reason
 	}
-	if reasons[state.AccountKey(inst1, 42)] != "credentials_other_key" || reasons[state.AccountPrefix(inst1)+"junk"] != "not an account key" || len(reasons) != 2 {
+	if reasons[state.AccountKey(state.PlaneTD, inst1, 42)] != "credentials_other_key" || reasons[state.AccountPrefix(state.PlaneTD, inst1)+"junk"] != "not an account key" || len(reasons) != 2 {
 		t.Fatalf("skipped %v", f.Skipped)
 	}
 	if !strings.Contains(stdout, "exported 1 account(s) of td-1") {

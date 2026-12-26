@@ -6,6 +6,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/contract/symbol"
 	"github.com/BullionBear/mftiko/exchange"
@@ -17,19 +18,25 @@ var (
 	errNotFeed      = errors.New("not a feed")
 	errBadFeed      = errors.New("bad feed key")
 	errFeedMismatch = errors.New("feed key mismatch")
+	errBadSource    = errors.New(reasonSourceBad)
 )
 
-// Entry is one feed demand. Feed is topic.UniversalTicker, the etcd entry's name.
+// Entry is one feed demand, or an account a source names. Feed is topic.UniversalTicker, the etcd entry's name.
 type Entry struct {
+	Account *Account // set, and nothing else, for an account key
 	Session string
 	Feed    string
 	Topic   exchange.Topic
-	Ticker  symbol.UniversalTicker
+	Ticker  symbol.UniversalTicker // zero for a declared source, whose worker reads it
+	Source  *sessionv1.SourceDecl  // nil is the built-in worker
 }
 
-// Decode reads one demand entry. A selector or an account entry is not a feed: this agent does
+// Decode reads one demand entry, or one account. A selector entry is not a feed: this agent does
 // not evaluate it. The value is a state.v1.DemandEntry, and its feed must be the key's.
 func Decode(key string, value []byte) (Entry, error) {
+	if id, ok := accountKey(key); ok {
+		return decodeAccount(id, value)
+	}
 	session, entry, ok := splitDemand(key)
 	if !ok {
 		return Entry{}, errBadDemand
@@ -51,6 +58,15 @@ func Decode(key string, value []byte) (Entry, error) {
 	topic, ticker, ok := splitFeed(feedKey)
 	if !ok {
 		return Entry{}, errBadFeed
+	}
+	if src := d.GetSource(); src != nil {
+		if !sourceOK(src) {
+			return Entry{}, errBadSource
+		}
+		if !feedToken(topic) || !feedToken(ticker) {
+			return Entry{}, errBadFeed
+		}
+		return Entry{Session: session, Feed: feedKey, Topic: exchange.Topic(topic), Source: src}, nil
 	}
 	t, err := symbol.Parse(ticker)
 	if err != nil {
@@ -84,13 +100,13 @@ func splitFeed(s string) (topic, ticker string, ok bool) {
 	return topic, ticker, true
 }
 
-// feedSubject is the ack subject md.v1.f.{inst}.{topic}.{ticker} (E04-D055).
-// The feed key is already topic.ticker. A selector's subject_prefix is the
+// feedSubject is the ack subject md.v1.f.{inst}.{topic}.{ticker} (E04-D055), with {source_id} after {inst} for a
+// declared source (E24-D004). The feed key is already topic.ticker. A selector's subject_prefix is the
 // same root without the feed key, md.v1.f.{inst}; this agent does not write
 // selectors.
-func feedSubject(inst, feed string) string {
+func feedSubject(inst string, src *sessionv1.SourceDecl, feed string) string {
 	if feed == "" {
 		return ""
 	}
-	return "md.v1.f." + inst + "." + feed
+	return "md.v1.f." + subjectRoot(inst, src) + "." + feed
 }

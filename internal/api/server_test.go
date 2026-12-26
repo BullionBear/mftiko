@@ -278,8 +278,8 @@ func TestMirrorFollowsCutAndDrain(t *testing.T) {
 	}
 
 	spec := state.SessionSpecKey("sts-tw-1", "abc123")
-	acct := state.AccountKey("td-tw-1", 7)
-	jpKey := state.AccountKey("td-jp-1", 9)
+	acct := state.AccountKey(state.PlaneTD, "td-tw-1", 7)
+	jpKey := state.AccountKey(state.PlaneTD, "td-jp-1", 9)
 	putKey(t, ctx, servers["tw"], spec, "spec-a")
 	putKey(t, ctx, servers["tw"], acct, "acct-a")
 	putKey(t, ctx, servers["jp"], jpKey, "jp-old")
@@ -351,7 +351,7 @@ func TestMirrorFollowsCutAndDrain(t *testing.T) {
 		}
 		return nil
 	})
-	jpNew := state.AccountKey("td-jp-1", 8)
+	jpNew := state.AccountKey(state.PlaneTD, "td-jp-1", 8)
 	putKey(t, ctx, servers["jp"], jpNew, "jp-new")
 
 	proxy.Restore()

@@ -29,11 +29,11 @@ func TestWorkerContractsMatchImplemented(t *testing.T) {
 		t.Fatalf("account.Contract = %q; E09-D089 lists tdctl.v1", account.Contract)
 	}
 	md, ok := artifact.WorkerContracts(artifact.KindMDConn)
-	if !ok || !slices.Equal(md, []string{"worker.v1", "mdctl.v1"}) || md[1] != conn.Contract {
+	if !ok || !slices.Equal(md, []string{"worker.v1", "mdctl.v1", "md.v1"}) || md[1] != conn.Contract {
 		t.Fatalf("md.conn contracts %v", md)
 	}
 	td, ok := artifact.WorkerContracts(artifact.KindTDAccount)
-	if !ok || !slices.Equal(td, []string{"worker.v1", "tdctl.v1"}) || td[1] != account.Contract {
+	if !ok || !slices.Equal(td, []string{"worker.v1", "tdctl.v1", "td.v1"}) || td[1] != account.Contract {
 		t.Fatalf("td.account contracts %v", td)
 	}
 }

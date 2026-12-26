@@ -110,12 +110,20 @@ func (s *Server) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	fields := checkName(body.Name)
 	uid, uidFields := checkUID(body.ExchAccountUid, true)
 	fields = append(fields, uidFields...)
-	kind, accepted := s.acceptedKind(body.Kind)
-	if !accepted {
-		fields = append(fields, apiv1.FieldError{Path: "/kind", Reason: "is not accepted"})
-	}
-	fields = append(fields, checkCredentials(body.Credentials, kind, true, accepted)...)
+	kind, known, kindFields := s.accountKind(body.Kind, body.Exchange, body.Worker != nil)
+	fields = append(fields, kindFields...)
+	fields = append(fields, checkCredentials(body.Credentials, kind, true, known)...)
 	fields = append(fields, checkSettings(body.Settings)...)
+	fields = append(fields, s.checkWorker(body.Worker)...)
+	if len(fields) > 0 {
+		writeFields(w, fields)
+		return
+	}
+	worker, fields, err := s.resolveWorker(r.Context(), body.Worker)
+	if err != nil {
+		s.writeAccountErr(w, err)
+		return
+	}
 	if len(fields) > 0 {
 		writeFields(w, fields)
 		return
@@ -130,6 +138,10 @@ func (s *Server) CreateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings := mergeSettings(body.Settings)
+	ownExchange := ""
+	if !known {
+		ownExchange = kind.Exchange
+	}
 	now := s.now().UTC()
 	// One reader for the whole allocation, same as createSession. A fresh reader on
 	// every draw would repeat the first id (E21-D030).
@@ -145,7 +157,7 @@ func (s *Server) CreateAccount(w http.ResponseWriter, r *http.Request) {
 			}
 			row, err := s.insertAccount(r.Context(), accountInsert{
 				ID: id, Kind: kind.Name, Name: body.Name, Credentials: ct, KeyVersion: ver,
-				Cancel: settings.GetCancelOnDisconnectS(), UID: uid, At: now,
+				Cancel: settings.GetCancelOnDisconnectS(), UID: uid, At: now, Exchange: ownExchange, Worker: worker,
 			})
 			if err != nil {
 				clear(ct)
@@ -159,7 +171,7 @@ func (s *Server) CreateAccount(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountErr(w, err)
 		return
 	}
-	created.Exchange = kind.Exchange
+	s.decorate(&created)
 	w.Header().Set("Location", "/api/v1/accounts/"+strconv.FormatInt(created.ID, 10))
 	writeJSON(w, http.StatusCreated, accountJSON(created, nil))
 }
@@ -206,9 +218,9 @@ func (s *Server) UpdateAccount(w http.ResponseWriter, r *http.Request, apiID api
 		s.writeAccountErr(w, errNotFound)
 		return
 	}
-	kind, kindOK := s.kindByName(cur.Kind)
-	accepted := kindOK && kind.Supported() && kind.Exchange != ""
-	if body.Credentials != nil && !accepted {
+	setWorker, worker := workerChange(raw, body.Worker) // null is the built-in one, and nothing is no change
+	kind, known := s.kindByName(cur.Kind)
+	if known && body.Credentials != nil && (kind.Exchange == "" || !kind.Supported() && cur.Worker == nil) {
 		writeFields(w, []apiv1.FieldError{{Path: "/kind", Reason: "is not accepted"}})
 		return
 	}
@@ -225,11 +237,24 @@ func (s *Server) UpdateAccount(w http.ResponseWriter, r *http.Request, apiID api
 			fields = append(fields, apiv1.FieldError{Path: "/exch_account_uid", Reason: "cannot be changed"})
 		}
 	}
-	fields = append(fields, checkCredentials(body.Credentials, kind, false, accepted)...)
+	fields = append(fields, checkCredentials(body.Credentials, kind, false, known)...)
 	fields = append(fields, checkSettings(body.Settings)...)
+	fields = append(fields, s.checkWorker(worker)...)
 	if len(fields) > 0 {
 		writeFields(w, fields)
 		return
+	}
+	nextWorker := cur.Worker
+	if setWorker {
+		nextWorker, fields, err = s.resolveWorker(r.Context(), worker)
+		if err != nil {
+			s.writeAccountErr(w, err)
+			return
+		}
+		if len(fields) > 0 {
+			writeFields(w, fields)
+			return
+		}
 	}
 	reps, err := s.listReplicas(r.Context(), cur.ID)
 	if err != nil {
@@ -263,7 +288,7 @@ func (s *Server) UpdateAccount(w http.ResponseWriter, r *http.Request, apiID api
 	if body.Settings != nil && body.Settings.CancelOnDisconnectS != nil {
 		cancel = uint32(*body.Settings.CancelOnDisconnectS)
 	}
-	next := accountChange{Name: name, Cancel: cancel, At: s.now().UTC()}
+	next := accountChange{Name: name, Cancel: cancel, Worker: nextWorker, At: s.now().UTC()}
 	if body.Credentials != nil {
 		ct, ver, err := s.sealAEAD(cur.ID, cur.Kind, body.Credentials)
 		if err != nil {
@@ -346,6 +371,10 @@ func (s *Server) writeAccountErr(w http.ResponseWriter, err error) {
 		writeProblem(w, http.StatusConflict, apiv1.ErrorCodeReferenced, http.StatusText(http.StatusConflict), "account is referenced by a session", nil)
 	case errors.Is(err, errStorage):
 		writeProblem(w, http.StatusServiceUnavailable, apiv1.ErrorCodeStorageUnavailable, "Storage Unavailable", "storage is unavailable", nil)
+	case errors.Is(err, errRegistryUnconfigured):
+		writeProblem(w, http.StatusServiceUnavailable, apiv1.ErrorCodeRegistryUnavailable, "Registry Unavailable", "registry is not configured", nil)
+	case errors.Is(err, errRegistry):
+		writeProblem(w, http.StatusServiceUnavailable, apiv1.ErrorCodeRegistryUnavailable, "Registry Unavailable", "registry is unavailable", nil)
 	default:
 		status, name := problemOf(err)
 		switch name {
@@ -469,15 +498,6 @@ func (s *Server) kindByName(name string) (Kind, bool) {
 	return Kind{}, false
 }
 
-// acceptedKind is a supported kind whose registry exchange is set (E21-D008, E21-D031).
-func (s *Server) acceptedKind(name string) (Kind, bool) {
-	k, ok := s.kindByName(name)
-	if !ok || !k.Supported() || k.Exchange == "" {
-		return Kind{}, false
-	}
-	return k, true
-}
-
 // classifyInstance is the topology half of E10-D065: a name, in the deployment, on the TD plane.
 // path is the field the caller is checking, for example /accounts/0/td_instance.
 // The public-key half is pubkeyFor.
@@ -550,16 +570,7 @@ func referencesOf(views map[string]state.View) map[int64][]string {
 			if terminalStatus(view, inst, id) {
 				continue
 			}
-			seen := map[int64]struct{}{}
-			for _, a := range spec.GetAccounts() {
-				apiID := a.GetApiId()
-				if apiID <= 0 {
-					continue
-				}
-				if _, dup := seen[apiID]; dup {
-					continue
-				}
-				seen[apiID] = struct{}{}
+			for _, apiID := range specAPIIDs(&spec) {
 				out[apiID] = append(out[apiID], id)
 			}
 		}
@@ -585,10 +596,10 @@ func terminalStatus(view state.View, inst, id string) bool {
 
 func accountOf(key string) (inst string, id int64, ok bool) {
 	p, inst, err := state.Owner(key)
-	if err != nil || p != state.PlaneTD {
+	if err != nil || (p != state.PlaneTD && p != state.PlaneMD) {
 		return "", 0, false
 	}
-	rest, ok := strings.CutPrefix(key, state.AccountPrefix(inst))
+	rest, ok := strings.CutPrefix(key, state.AccountPrefix(p, inst))
 	if !ok || rest == "" || strings.Contains(rest, "/") {
 		return "", 0, false
 	}
@@ -629,6 +640,13 @@ func accountJSON(row accountPublic, refs []string) apiv1.Account {
 		ReferencedBy:   ids,
 		Exchange:       &ex,
 		ExchAccountUid: &uid,
+	}
+	if w := row.Worker; w != nil {
+		out.Worker = &apiv1.AccountWorker{Repository: w.Repository, Digest: w.Code}
+		if w.Params != "" {
+			raw := json.RawMessage(w.Params)
+			out.Worker.Params = &raw
+		}
 	}
 	if row.Deleted != nil {
 		t := row.Deleted.UTC()

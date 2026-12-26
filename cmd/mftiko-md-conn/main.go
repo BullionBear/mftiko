@@ -5,8 +5,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"github.com/BullionBear/mftiko/sdk/md"
 	"os"
 	"os/signal"
 	"strconv"
@@ -69,8 +71,8 @@ func run() int {
 	// Connect returned, so the bus starts up. Handlers only flip it. Reconnect
 	// reports up immediately and does not change ReconnectBufSize (E12-D065).
 	// The book can lag that by a few seconds.
-	bus := conn.NewBus(true)
-	conn.BindBus(bus, nc.OnDisconnect, nc.OnReconnect)
+	bus := md.NewBus(true)
+	md.BindBus(bus, nc.OnDisconnect, nc.OnReconnect)
 
 	restOverrides, err := conn.RESTOverridesFromEnv()
 	if err != nil {
@@ -115,7 +117,7 @@ func run() int {
 			}
 			return func() { _ = sub.Unsubscribe() }, nil
 		},
-		Symbols: func(ctx context.Context, venue string) (conn.Instruments, error) {
+		Symbols: func(initCtx context.Context, venue string) (conn.Instruments, error) {
 			v, ok := reg.Venue(venue)
 			if !ok {
 				return nil, fmt.Errorf("unknown venue %s", venue)
@@ -129,7 +131,16 @@ func run() int {
 			if err != nil {
 				return nil, err
 			}
-			return symnats.OpenRemote(ctx, nc, tables, symnats.RemoteOptions{Log: log, NotifySubject: notify})
+			// The table follows SYM for the life of the process. Init's own context ends with Init when Init has a
+			// deadline (PROTOCOL §5.2): it bounds the first load only.
+			life, cancel := context.WithCancel(ctx)
+			stop := context.AfterFunc(initCtx, cancel)
+			table, err := symnats.OpenRemote(life, nc, tables, symnats.RemoteOptions{Log: log, NotifySubject: notify})
+			if err != nil || !stop() {
+				cancel()
+				return nil, errors.Join(err, initCtx.Err())
+			}
+			return table, nil
 		},
 		Log:     &log,
 		Release: buildinfo.Version,

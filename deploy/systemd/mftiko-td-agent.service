@@ -26,7 +26,8 @@ ExecStart=/opt/mftiko/current/bin/mftiko-td-agent \
   -rest-endpoints ${MFTIKO_TD_REST_ENDPOINTS} \
   -nats-account ${MFTIKO_NATS_ACCOUNT} \
   -nats-signing-key /etc/mftiko/td-agent/nats-signing.nk \
-  -seal-key /etc/mftiko/td-agent/seal.key
+  -seal-key /etc/mftiko/td-agent/seal.key \
+  -plain-http-hosts=${MFTIKO_PLAIN_HTTP_HOSTS}
 Restart=always
 RestartSec=1s
 KillMode=process

@@ -14,10 +14,14 @@ import (
 	mdctlv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/mdctl/v1"
 	"github.com/BullionBear/mftiko/contract/wire/c4"
 	"github.com/BullionBear/mftiko/exchange"
+	"github.com/BullionBear/mftiko/sdk/md"
 )
 
 // Contract is the C5 contract this worker speaks (PROTOCOL §5.2, §6.2).
-const Contract = "mdctl.v1"
+const Contract = md.Contract
+
+// Contracts is Hello.contracts, the same list as the artifact's manifest (PROTOCOL §13.3, E24-D017).
+func Contracts() []string { return md.Contracts() }
 
 const exitInit = c4.ExitInit // PROTOCOL §5.3, INIT_FAILED
 
@@ -46,7 +50,7 @@ type ServeConfig struct {
 	// The handler runs off the websocket read. The returned function removes the interest.
 	Subscribe func(subject string, handler func(reply string, req []byte)) (func(), error)
 	// Bus is NATS connectivity reported as mdctl.Report.bus_up (E12-D062). Nil omits the field.
-	Bus *Bus
+	Bus *md.Bus
 	// Log is optional. Nil discards.
 	Log *zerolog.Logger
 	// Release is Hello.release. Empty leaves it empty.
@@ -73,7 +77,7 @@ func Serve(ctx context.Context, rw io.ReadWriteCloser, cfg ServeConfig) int {
 			p.closeSymbols()
 		}
 	}()
-	return c4.Serve(ctx, rw, c4.Config{Kind: "conn", Contract: Contract, Release: cfg.Release, Log: p.logC4}, p)
+	return c4.Serve(ctx, rw, c4.Config{Kind: "conn", Contract: Contract, Contracts: Contracts(), Release: cfg.Release, Log: p.logC4}, p)
 }
 
 // logC4 is where the C4 lifecycle logs.

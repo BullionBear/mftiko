@@ -37,7 +37,7 @@ func TestReconcileDerivesTheAtomDiff(t *testing.T) {
 
 	sess := &memSession{}
 	c.mu.Lock()
-	c.live = newLink(sess)
+	c.live = liveAt(t, c, 1, sess)
 	c.mu.Unlock()
 	if frames := c.plan(); len(frames) != 1 || len(sess.sub) != 1 || len(sess.sub[0]) != 1 || sess.sub[0][0] != ch {
 		t.Fatalf("subscribe %+v frames %d", sess.sub, len(frames))
@@ -153,8 +153,7 @@ func TestFeedReport(t *testing.T) {
 
 	sess := &memSession{}
 	c.mu.Lock()
-	c.live = newLink(sess)
-	c.epoch = 3
+	c.live = liveAt(t, c, 3, sess)
 	c.mu.Unlock()
 	if frames := c.plan(); len(frames) != 1 {
 		t.Fatalf("frames %d", len(frames))
@@ -163,13 +162,15 @@ func TestFeedReport(t *testing.T) {
 	for id := range c.live.subInflight {
 		c.Ack(id, nil)
 	}
-	dirty := c.statusDirty
 	c.mu.Unlock()
-	if !dirty {
+	mu.Lock()
+	before := len(got)
+	mu.Unlock()
+	c.out.Flush()
+	mu.Lock()
+	if len(got) != before+1 {
 		t.Fatal("ack did not ask for a report")
 	}
-	c.publishStatus()
-	mu.Lock()
 	last := got[len(got)-1]
 	mu.Unlock()
 	if last.GetConnEpoch() != 3 || last.GetState() != mdctlv1.ConnState_CONN_STATE_LIVE {

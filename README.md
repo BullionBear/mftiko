@@ -20,6 +20,7 @@ internal/                 ① the planes, private
   sym/                    symbol service: one logic layer, served over NATS (symnats/, the internal planes) and gRPC (symgrpc/, contract S for outside clients)
   controller/             controller: pure decisions, daemon/ campaigns and writes
 sdk/                      ② Go strategy SDK, the reference implementation of PROTOCOL §9; depends on contract only
+sdk/md/                   ② Go library for MD workers (PROTOCOL §13); optional, and not linked by the strategy SDK
 contract/                 ③ what both ends compile against; source of truth is docs/PROTOCOL.md
   proto/mftiko/<pkg>/v1/  protobuf contracts
   gen/                    generated Go (make proto, make openapi; committed, do not edit)
@@ -49,15 +50,18 @@ cmd/                      one directory per binary (bin/<name> after `make build
   mftiko-alert-smoke      checks the dev strategy log alerts end to end (make dev-alert-smoke)
   mftiko-seal             makes a TD instance's key pair and seals account credentials to it
   mftiko-account-import   moves pre-E21 etcd accounts into Postgres, keeping api_id (runbook §2.10)
-  mftiko-conformance      SDK conformance suite
+  mftiko-conformance      conformance suites for a strategy SDK, an MD worker and a TD worker (PROTOCOL §9.8, §13.9, §14.10)
   mftiko-eventlog         dumps a Go strategy's event log as JSON lines, offline (PROTOCOL §12)
   mftiko-latency-exporter  Prometheus latency metrics from session event logs (E17-D001–E17-D006)
   mftiko-md-accept        drives the MD feed-path acceptance (deploy/accept)
   mftiko-td-accept        drives the TD trading-path acceptance (deploy/accept)
   mftiko-api-accept       drives the end-to-end acceptance through mftiko-api (deploy/accept)
 examples/strategies/      hello, tape-keeper; import only sdk and contract, as an outside author would
+examples/md/              MD workers written to PROTOCOL §13: go, python (no mftiko library), and binance-sbe, a Go module of its own
+examples/td/paper/        a TD worker written to PROTOCOL §14 with only contract; its exchange is simulated in the process
 migrations/               PostgreSQL schema: NNNN_name.up.sql / .down.sql, embedded into mftiko-migrate
 deploy/dev/               local development services (PostgreSQL, etcd, NATS, registry), SYM with gRPC on 127.0.0.1:7450, mftiko-api serving the console, the controller and sts1; Alloy, Loki, Prometheus and Alertmanager for alerts; Prometheus also scrapes mftiko-latency-exporter (E17-D006)
+deploy/open/              end-to-end test: sessions on declared MD and TD workers, with every server a process of its own
 deploy/accept/            MD, TD and end-to-end acceptance against a venue's testnet: compose stack, accept.sh, runbook
 web/                      SvelteKit console (single-page app served by mftiko-api); e2e/ is the Playwright smoke
 docs/                     DECISIONS.md, PROTOCOL.md, runbook.md (alerts and operations), operations.md (reference), release.md, cli.md

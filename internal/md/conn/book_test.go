@@ -607,8 +607,7 @@ func newBookEnv(t *testing.T, bs exchange.BookSync, tune *bookTune, steps []doer
 		BufferMax: tune.max, BufferAge: tune.age,
 	})
 	c.mu.Lock()
-	c.epoch = 4
-	c.live = newLink(&memSession{})
+	c.live = liveAt(t, c, 4, &memSession{})
 	c.mu.Unlock()
 	tick := 1.0
 	if tune.zeroTick {

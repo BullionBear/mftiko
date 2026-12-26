@@ -10,6 +10,7 @@ import (
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
 	mdctlv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/mdctl/v1"
 	"github.com/BullionBear/mftiko/exchange"
+	"github.com/BullionBear/mftiko/sdk/md"
 )
 
 // reconcile re-reads the venue table and derives the atom diff again. A feed-list change is
@@ -95,10 +96,8 @@ func (c *Conn) project() {
 		return
 	}
 	c.observeStatus(status)
-	statusChanged := !sameStatus(c.status, status)
-	if statusChanged {
+	if !sameStatus(c.status, status) {
 		c.status = status
-		c.statusDirty = true
 		for name, st := range status {
 			if st.state != mdctlv1.FeedState_FEED_STATE_REJECTED && st.reason == "" {
 				continue
@@ -118,13 +117,13 @@ func (c *Conn) project() {
 		c.tick = tick
 	}
 	// Same critical section as the wanted swap: tape follows the feed list (E04-D048).
-	c.syncViewsLocked()
+	c.setStatusLocked()
+	c.noteNewBooks()
 	fatal := c.fatal
 	cancel := c.stop
 	live := c.live != nil
-	dirty := c.statusDirty
 	c.mu.Unlock()
-	c.rebindViews()
+	c.out.Flush()
 	if len(sub) > 0 || len(unsub) > 0 {
 		c.log.Info().Strs("subscribe", sub).Strs("unsubscribe", unsub).Msg("reconcile")
 	}
@@ -138,9 +137,29 @@ func (c *Conn) project() {
 		c.poke()
 		c.wakeBook()
 	}
-	if dirty {
-		c.publishStatus()
+}
+
+// setStatusLocked hands the classification to out, which reports it at the next Flush. A feed is open once it has a
+// channel. The caller holds c.mu.
+func (c *Conn) setStatusLocked() {
+	uids := map[string]uint32{}
+	for _, feeds := range c.wanted {
+		for _, f := range feeds {
+			uids[f.out().Key()] = f.uid
+		}
 	}
+	list := make([]md.Status, 0, len(c.status))
+	for name, st := range c.status {
+		topic, ticker, _ := splitFeed(name)
+		if topic == "" { // a bad key is reported as it came
+			topic, ticker = name, ""
+		}
+		uid, open := uids[name]
+		list = append(list, md.Status{
+			Feed: md.Feed{Topic: topic, Ticker: ticker, UID: uid}, State: st.state, Reason: st.reason, Open: open,
+		})
+	}
+	c.out.SetFeeds(list)
 }
 
 const (
@@ -281,73 +300,6 @@ func sameStatus(a, b map[string]feedState) bool {
 		}
 	}
 	return true
-}
-
-// snapshot is the Report to send. The caller holds c.mu.
-func (c *Conn) snapshot(epoch uint64, state mdctlv1.ConnState) *mdctlv1.Report {
-	names := make([]string, 0, len(c.status))
-	for name := range c.status {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	feeds := make([]*mdctlv1.FeedStatus, 0, len(names))
-	for _, name := range names {
-		st := c.status[name]
-		feeds = append(feeds, &mdctlv1.FeedStatus{Feed: name, State: st.state, Reason: st.reason})
-	}
-	rep := &mdctlv1.Report{ConnEpoch: epoch, State: state, Feeds: feeds}
-	if c.busSet {
-		up := c.busUp
-		rep.BusUp = &up
-	}
-	return rep
-}
-
-// currentReport is the snapshot for the connection as it is now. The caller holds c.mu.
-func (c *Conn) currentReport() *mdctlv1.Report {
-	epoch := c.epoch
-	if c.announced > epoch {
-		epoch = c.announced
-	}
-	state := mdctlv1.ConnState_CONN_STATE_DOWN
-	switch {
-	case c.live != nil:
-		state = mdctlv1.ConnState_CONN_STATE_LIVE
-	case c.announced > c.epoch || c.epoch == 0:
-		state = mdctlv1.ConnState_CONN_STATE_CONNECTING
-	}
-	return c.snapshot(epoch, state)
-}
-
-// publishStatus sends the feed snapshot when one is waiting. A classification that lands while
-// the send is in flight is sent before this returns, so the shim's latest report is the newest
-// snapshot. It does not run with c.mu held.
-func (c *Conn) publishStatus() {
-	c.reportMu.Lock()
-	defer c.reportMu.Unlock()
-	for {
-		c.mu.Lock()
-		if !c.statusDirty {
-			c.mu.Unlock()
-			return
-		}
-		if c.report == nil {
-			c.statusDirty = false
-			c.mu.Unlock()
-			return
-		}
-		rep := c.currentReport()
-		report := c.report
-		c.statusDirty = false
-		c.mu.Unlock()
-		if err := report(rep); err != nil {
-			c.log.Warn().Err(err).Msg("report")
-			c.mu.Lock()
-			c.statusDirty = true
-			c.mu.Unlock()
-			return
-		}
-	}
 }
 
 func sameWanted(a, b map[string][]feed) bool {

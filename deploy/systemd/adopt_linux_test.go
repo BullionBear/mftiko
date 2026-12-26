@@ -585,7 +585,7 @@ func writeDemand(t *testing.T, cli *clientv3.Client, strategyDigest string) stri
 		t.Fatal(err)
 	}
 
-	put(state.AccountKey("td1", 1), &statev1.Account{
+	put(state.AccountKey(state.PlaneTD, "td1", 1), &statev1.Account{
 		Name: "a", Kind: "BinanceUM", SealedCredentials: sealed, Enabled: true,
 	})
 	put(state.TDDemandKey("td1", sessionID, 1), &statev1.DemandEntry{
