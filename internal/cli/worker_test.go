@@ -104,7 +104,7 @@ func TestAccountWorkerFlags(t *testing.T) {
 			"-worker-params is not a file with a JSON object": {"update", "7", "-worker", "reg.example/td:v1", "-worker-params", list},
 			"no such file":                {"update", "7", "-worker", "reg.example/td:v1", "-worker-params", params + ".missing"},
 			"-exchange cannot be changed": {"update", "7", "-exchange", "ibkr"},
-			"flag not accepted: -worker":         {"show", "7", "-worker", "none"},
+			"flag not accepted: -worker":  {"show", "7", "-worker", "none"},
 		} {
 			if got := run(home, args...); got.code == ExitOK || !strings.Contains(got.err, want) {
 				t.Errorf("%v: %+v, want %q", args, got, want)
