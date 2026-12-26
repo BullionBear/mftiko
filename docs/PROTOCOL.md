@@ -3161,6 +3161,14 @@ feeds:
 - 同一個 instance 上，`source_id` 相同的需求共用一個 worker，worker key 是 `md/src/<source_id>`。
 - controller 照 §3.3 N1 推導，把 `SourceDecl` 原樣抄進 `DemandEntry.source`。
 - MD agent 不檢查宣告了 source 的 feed 的 venue 與 topic。它只負責放置、拉起、共用與 linger、收養、重拉，並把 worker 的 `Report` 翻成 ack。
+- 一個 session 的 feed key 不能重複，所以同一個 feed 一次只能用一個 source；要比較兩個實作就開兩個 session。
+- worker 還沒起來時，ack 的 `reason` 說明在等什麼（DECISIONS E24-D015）：
+
+  | 狀態 | `reason` | 意思 |
+  |---|---|---|
+  | `PENDING` | `artifact_pulling`、`artifact_unavailable`、`artifact_unauthorized`、`artifact_not_found` | artifact 還沒拉好，繼續重試 |
+  | `REJECTED` | `artifact_bad_manifest`、`artifact_wrong_kind`、`artifact_contracts_mismatch`、`artifact_platform_mismatch`… | 這個 digest 不能用，換 digest 才會好 |
+  | `REJECTED` | `sources_not_enabled` | 這個 MD instance 沒有開啟自訂實作（§13.10） |
 
 ### 13.2 打包與環境
 

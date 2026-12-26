@@ -5779,6 +5779,14 @@ type API interface {
 - 自訂實作的 selector（#7、#208）。
 - worker 換 uid（E24-D012）。
 
+### E24-D015 md-agent 放置宣告的 worker 的細節（E24-03，#575）
+
+- **feed 只檢查能不能當 subject。** 宣告了 source 的 feed，agent 只看 topic 與 ticker 各是一個 NATS token；category、venue 都不解析。`IBKR_Equity_AAPL` 這種內建文法不認得的 ticker 也放得出去，認不認得由 worker 回答。
+- **內建的 spawn hash 不變。** 升級 md-agent 不會讓正在跑的內建 worker 換 incarnation。宣告的 worker 的 hash 只由 `source_id` 算：id 已經涵蓋 digest、`params`、`api_id`。
+- **artifact 還沒就緒就不進計畫。** ack 停在 `PENDING`，reason 是原因（例如 `artifact_pulling`）；重試也沒有用的錯誤（例如 `kind` 不對）是 `REJECTED`。已經在跑的 worker 不看 artifact 現在的狀態，照樣留在計畫裡（P9）。
+- **沒有開啟 sources 的 instance 回 `REJECTED`、`sources_not_enabled`。** 不留在 `PENDING`：等再久也不會好。
+- **同一個 session 不能同時訂兩個實作的同一個 feed。** 需求項目與 binding 都以 feed key 為名（§3.3 N1）。要比較兩個實作，開兩個 session。
+
 ### E00-D006 專案分三塊，加上獨立的 exchange
 
 | 塊 | 內容 | 位置 | 可見性 |
