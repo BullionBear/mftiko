@@ -159,7 +159,7 @@ func asJSON(t *testing.T, v any) string {
 // An exchange the platform does not know: the account says which one it is, and only a declared worker can trade it.
 func TestAccountUnknownKind(t *testing.T) {
 	f := newWorkerFix(t)
-	body := withField(accountBody("ib", "IBKR", "", "hmac", "user", "password", "", nil), "exchange", "ibkr")
+	body := withField(accountBody("ib", "IBKR", "", "hmac", "test-key-a", "test-secret-a", "", nil), "exchange", "ibkr")
 	a := f.send(t, http.MethodPost, "/api/v1/accounts", body, http.StatusCreated)
 	if a.Kind != "IBKR" || a.Exchange == nil || *a.Exchange != "ibkr" || a.Worker != nil {
 		t.Fatalf("created %+v", a)

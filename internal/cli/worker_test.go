@@ -40,7 +40,7 @@ func TestAccountWorkerFlags(t *testing.T) {
 	run := func(home string, args ...string) result {
 		return runAt(context.Background(), home, nil, strings.NewReader(""), append([]string{"--context", "dev", "account"}, args...)...)
 	}
-	creds := []string{"-key-file", writeCred(t, "user"), "-secret-file", writeCred(t, "password"), "-key-type", "hmac"}
+	creds := []string{"-key-file", writeCred(t, "test-key-a"), "-secret-file", writeCred(t, "test-secret-a"), "-key-type", "hmac"}
 
 	t.Run("create", func(t *testing.T) {
 		srv, home := startAcct(t, apitest.Option{})
