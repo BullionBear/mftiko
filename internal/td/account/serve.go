@@ -23,6 +23,9 @@ import (
 // Contract is the C5 contract this worker speaks (PROTOCOL §6.3).
 const Contract = "tdctl.v1"
 
+// Contracts is Hello.contracts, the same list as a TD artifact's manifest (PROTOCOL §14.2, §14.3).
+func Contracts() []string { return []string{"worker.v1", Contract, "td.v1"} }
+
 // Reasons the worker gives: in Report.reason, and as the reason of an INIT_FAILED or CRASHED
 // ending. The TD agent's Policy does not restart a worker that ended with ReasonAuth or
 // ReasonHedgeMode (E06-D008).
@@ -91,6 +94,9 @@ const viewWait = 2 * time.Second
 // Init.payload is a tdctl.InitPayload: the api_id, its kind and its unsealed credentials. Start
 // connects, recons, and checks the position mode; Done(START, ok) goes out once the account is
 // READY, after a Report saying so. Live config carries nothing for TD yet: a Live is applied as is.
+//
+// Init and Start must come without deadline_ms, as the TD agent sends them: c4 ends their context when a deadline was
+// set and they return, and the subscriptions and connections made in them live as long as it does.
 func Serve(ctx context.Context, rw io.ReadWriteCloser, cfg ServeConfig) int {
 	log := zerolog.Nop()
 	if cfg.Log != nil {
@@ -99,7 +105,7 @@ func Serve(ctx context.Context, rw io.ReadWriteCloser, cfg ServeConfig) int {
 	p := &plane{cfg: cfg, log: log}
 	defer p.close()
 	return c4.Serve(ctx, rw, c4.Config{
-		Kind: "account", Contract: Contract, Release: cfg.Release,
+		Kind: "account", Contract: Contract, Contracts: Contracts(), Release: cfg.Release,
 		Log: func(msg string, err error) { log.Info().Err(err).Msg(msg) },
 	}, p)
 }

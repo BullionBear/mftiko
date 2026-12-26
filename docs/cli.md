@@ -194,7 +194,7 @@ feeds:
 
 ### 用自己的 TD
 
-交易端也可以換成照 PROTOCOL §14 寫的實作。它宣告在帳號上，不在 session 檔：一個帳號只有一個 worker，用到它的 session 都一起換。
+交易端也可以換成照 PROTOCOL §14 寫的實作。完整的例子是[模擬交易所](../examples/td/paper/README.md)；上線之前先讓它通過 `mftiko-conformance -plane td`（PROTOCOL §14.10）。它宣告在帳號上，不在 session 檔：一個帳號只有一個 worker，用到它的 session 都一起換。
 
 ```sh
 mftiko-pack -kind td.account -bin ./ibkr-td -name ibkr-td -repo registry:5000/desk/ibkr-td -tag v3

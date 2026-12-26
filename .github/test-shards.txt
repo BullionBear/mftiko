@@ -17,4 +17,5 @@ daemon ./internal/controller/daemon
 state ./internal/platform/state
 md-agent ./internal/md/agent
 md-conformance ./internal/md/conformance
+td-conformance ./internal/td/conformance
 rest

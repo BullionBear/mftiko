@@ -5908,6 +5908,16 @@ type API interface {
 - E24-15：TD conformance 與 `examples/td/paper`。
 - E24-12 最後定案。
 
+### E24-D031 TD conformance 與範例的細節（E24-15，#596）
+
+- **沒有預設，刻度也要給。** `-tick` 必填：SYM 是替身，worker 向它問規格，猜一個刻度會讓交易所拒單。`-price` 不在刻度上、`-cross` 不高於 `-price` 都直接不跑。
+- **`-lose` 指名哪一筆**：在下單之前執行，`$CLIENT_ORDER_ID` 是那筆單的 id。「下一筆」在有別的請求時說不準。
+- **`Init`、`Start` 不帶 `deadline_ms`**，與 td-agent 送的相同。內建 worker 把兩者的 context 當成整個行程的壽命，帶了期限就在 `Done` 之後失去訂閱。現在沒有人帶，所以不改它，在 `internal/td/account.Serve` 註明。
+- **內建 worker 的 `Hello.contracts` 改成三個**（`worker.v1`、`tdctl.v1`、`td.v1`），與 manifest 相同，比照 MD（E24-D017）。原本只報 `tdctl.v1`。td-agent 不看這個欄位，行為不變。
+- **套件的 `client_order_id` 是自己產生的 19 位數字**，不用 `cloid`：TD 不 import 它（archtest），worker 也不該解碼。
+- **`examples/td/paper` 的帳號在 `params.state` 指的檔案裡。** 交易所跟 worker 在同一個行程，不存下來的話重啟就沒有單可以 recon。價格自己走：TD worker 的 NATS 憑證讀不到行情，這是 E06-D011 的範圍，不為範例放寬。
+- 每一項檢查至少有一個故意做錯的 worker（內建的那支，在匯流排、回覆或 fd 3 上改一處），測試確認那一項會失敗。
+
 ### E00-D006 專案分三塊，加上獨立的 exchange
 
 | 塊 | 內容 | 位置 | 可見性 |

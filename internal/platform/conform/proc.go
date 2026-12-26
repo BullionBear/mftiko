@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -241,6 +242,44 @@ func (p *Proc) Ending(outcome commonv1.Outcome, completed bool, code int) string
 		return fmt.Sprintf("ended by signal %s", sig)
 	case got != code:
 		return fmt.Sprintf("exit code %d, want %d", got, code)
+	}
+	return ""
+}
+
+// Silence says when the worker went without a Beat for longer than most, from Hello until now or its end. "" is right.
+func (p *Proc) Silence(most time.Duration) string {
+	var last time.Time
+	n, worst := 0, time.Duration(0)
+	_, _, gone := p.Exited()
+	for _, f := range p.Frames() {
+		switch {
+		case f.GetHello() != nil:
+			last = f.At
+		case f.GetBeat() != nil, f.GetExiting() != nil:
+			worst = max(worst, f.At.Sub(last))
+			last = f.At
+			n++
+		}
+	}
+	if !gone {
+		worst = max(worst, time.Since(last))
+	}
+	switch {
+	case n == 0:
+		return "no Beat"
+	case worst > most:
+		return fmt.Sprintf("%s without a Beat", worst.Round(time.Millisecond))
+	}
+	return ""
+}
+
+// Leaks says whether one of secrets is in the worker's output, which ends up in the platform's log files.
+func (p *Proc) Leaks(secrets []string) string {
+	log := p.Output()
+	for _, x := range secrets {
+		if len(x) > 3 && strings.Contains(log, x) {
+			return "the worker's output has a credential from Init"
+		}
 	}
 	return ""
 }
