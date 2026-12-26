@@ -197,7 +197,7 @@ func TestPackWorker(t *testing.T) {
 	if err := json.Unmarshal(bareImg.Config, &bareManifest); err != nil {
 		t.Fatal(err)
 	}
-	if bareManifest.OS != "linux" || bareManifest.Arch != "amd64" || !slices.Equal(bareManifest.Contracts, []string{"worker.v1", "mdctl.v1"}) || bareManifest.SDK != (SDK{}) {
+	if bareManifest.OS != "linux" || bareManifest.Arch != "amd64" || !slices.Equal(bareManifest.Contracts, []string{"worker.v1", "mdctl.v1", "md.v1"}) || bareManifest.SDK != (SDK{}) {
 		t.Fatalf("header-only ELF %+v", bareManifest)
 	}
 	if _, err := PackWorker(bare, "", "n", nil); err == nil {
@@ -252,8 +252,8 @@ func TestPackWorker(t *testing.T) {
 		name string
 		want []string
 	}{
-		{img, KindMDConn, "mftiko-md-conn", []string{"worker.v1", "mdctl.v1"}},
-		{account, KindTDAccount, "mftiko-td-account", []string{"worker.v1", "tdctl.v1"}},
+		{img, KindMDConn, "mftiko-md-conn", []string{"worker.v1", "mdctl.v1", "md.v1"}},
+		{account, KindTDAccount, "mftiko-td-account", []string{"worker.v1", "tdctl.v1", "td.v1"}},
 	} {
 		var m Manifest
 		if err := json.Unmarshal(tc.img.Config, &m); err != nil {
@@ -271,7 +271,7 @@ func TestPackWorker(t *testing.T) {
 		if !bytes.Contains(tc.img.Config, []byte(`"sdk":{"lang":"","version":""}`)) {
 			t.Fatalf("%s sdk JSON: %s", tc.kind, tc.img.Config)
 		}
-		if bytes.Contains(tc.img.Config, []byte("stsctl.v1")) || bytes.Contains(tc.img.Config, []byte(`"md.v1"`)) {
+		if bytes.Contains(tc.img.Config, []byte("stsctl.v1")) {
 			t.Fatalf("%s used the strategy contract list: %s", tc.kind, tc.img.Config)
 		}
 		if slices.Equal(m.Contracts, sdk.Contracts()) {
