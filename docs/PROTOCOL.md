@@ -279,6 +279,8 @@ enum TimeInForce {
 | `/sts/{inst}/status/{session_id}` | `SessionStatus` | STS agent；etcd 角色另給 `api` 寫入權（E10-D040） | controller、API server | — |
 | `/td/{inst}/account/{api_id}` | `Account`：帳號的權威在 Postgres。E21-06a 在建立 session 時，把副本投影寫進該 session 的 `td_instance`；帳號更新改寫所有現存副本（DECISIONS E21-D002、E21-D005、E21-D048） | API server | TD agent | — |
 | `/td/{inst}/pubkey` | 這個 instance 的公鑰，格式同 `mftiko-seal pubkey`。當選後寫入；解析成同一把就不覆寫；不綁 lease（E21-D004、E21-D035） | TD agent | API server | — |
+| `/md/{inst}/account/{api_id}` | `Account`：宣告的 source 以 `api_id` 指名的帳號，同一種投影，以這個 MD instance 的公鑰封裝（E24-D006、E24-D020） | API server | MD agent | — |
+| `/md/{inst}/pubkey` | 這個 MD instance 的公鑰，規則同 `/td/{inst}/pubkey`。沒有給 `-seal-key` 就沒有這把 key（E24-D020） | MD agent | API server | — |
 | `/td/{inst}/scope/{api_id}/{uid}` | 不補零的十進位 `since_ns`，只往小改；不刪（E21-D009、E21-D067） | TD agent | API server | — |
 | `/md/{inst}/demand/{session_id}/{entry}` | `DemandEntry` | controller | MD agent | — |
 | `/td/{inst}/demand/{session_id}/{api_id}` | `DemandEntry` | controller | TD agent | — |
@@ -300,7 +302,7 @@ enum TimeInForce {
 
 `{plane}` 是 `sts`、`md`、`td`。controller 的 instance 名稱固定是 `controller`：每個 controller 進程都用它，即使兩個進程對 home region 的設定不一致，也會在每個 cluster 搶同一把 writer key，互相 fence（W2）。MD 的 `{entry}` 是 `feed/{feed key}` 或 `select/{selector 名稱}`。需求與 ack 的 key 不再帶 `{sts_inst}`：寫入者是 controller，`session_id` 對所有歷史唯一，足以當 owner 的身分。
 
-**`api` 角色（E10-D040、E10-D041）。** 角色由部署的 instance 清單產生（`AuthTables`；`mftiko-etcd-roles` 印出同一份）。每個 cluster 的使用者 `api` 讀 `/mftiko/v1/` 全部，寫該 region 每個 STS instance 的 `spec/` 與 `status/`、每個 TD instance 的 `account/`，以及該 region 每個 agent instance 的 `/retired/{inst}` 這一把 key（不刪，§3.7）。`/td/{inst}/pubkey` 由該 TD agent 寫，`api` 與其他 instance 寫不了（E21-D004）。該 agent 只讀自己的這把 key。`/td/{inst}/scope/` 由同一個 TD agent 寫，只往較小的 `since_ns` 改，不刪；`api` 讀得到、寫不了（E21-D009、E21-D067）。既有 cluster 要再套一次角色表，這段寫入權才補得上。`demand/`、`ack/`、`agent`、`worker/`、`writer`，以及其他 instance 的前綴，etcd 拒絕。上表其餘列的寫入者與這個角色一致。
+**`api` 角色（E10-D040、E10-D041）。** 角色由部署的 instance 清單產生（`AuthTables`；`mftiko-etcd-roles` 印出同一份）。每個 cluster 的使用者 `api` 讀 `/mftiko/v1/` 全部，寫該 region 每個 STS instance 的 `spec/` 與 `status/`、每個 TD 與 MD instance 的 `account/`，以及該 region 每個 agent instance 的 `/retired/{inst}` 這一把 key（不刪，§3.7）。`/td/{inst}/pubkey` 與 `/md/{inst}/pubkey` 由該 instance 的 agent 寫，`api` 與其他 instance 寫不了（E21-D004、E24-D020）。該 agent 只讀自己的這把 key。`/td/{inst}/scope/` 由同一個 TD agent 寫，只往較小的 `since_ns` 改，不刪；`api` 讀得到、寫不了（E21-D009、E21-D067）。既有 cluster 要再套一次角色表，這段寫入權才補得上。`demand/`、`ack/`、`agent`、`worker/`、`writer`，以及其他 instance 的前綴，etcd 拒絕。上表其餘列的寫入者與這個角色一致。
 
 `status` 的寫入者仍是 STS agent。etcd RBAC 不分寫入與刪除：W5 要刪 `status/`，`api` 只能拿這個前綴的整個寫入權，所以 etcd 擋不住 `api` 寫 status。W1「status 只有 STS 寫」在 status 上只靠 API 程式守，不靠 etcd。這是刻意的缺口。正向測試記錄「`api` 寫得進 status」。不改成由 STS 清 status，那會推翻 E10-D017。測試補在 `internal/platform/state` 的 `TestRBACEnforced`，用 etcdtest 開 auth 的真 etcd 跑：正向是讀全部、寫 spec、寫 account、刪 status、寫 status；負向是上面那些被拒絕的寫入。
 
@@ -789,7 +791,7 @@ message SelectorState {
 }
 ```
 
-**sealed_credentials（E06-D013）。** 每個 TD instance 一對 X25519 金鑰。私鑰是該 instance 主機上的檔案，權限 0600，路徑是部署設定。公鑰只來自 etcd `/td/{inst}/pubkey`，API 設定沒有 fallback（E21-D035、E21-D064）。API 把採用的那把公鑰的 SHA-256 記在 `td_pubkeys`（migration `0010`）；指紋改變就重封該 instance 未軟刪除的副本，不改 `revision` 與 `updated_at`（E21-D036、E21-D038、E21-D041）。API 在建立 session 與更新已有副本時以 `internal/platform/sealbox` 封裝（E10-D011、E10-D062、E21-D005）。`cmd/mftiko-seal` 仍用來重封。讀取不回傳明文、密文或指紋（E10-D063）。Postgres 的 `credentials` 是同一份 `AccountCredentials` proto、以帳號金鑰做的 AEAD；`account_replicas.sealed_credentials` 是這份 sealbox，一個 `(td_instance, api_id)` 一列，reconcile 原樣投影（E21-D028、E21-D048）。TD agent 只讀 etcd，不碰 Postgres。格式：
+**sealed_credentials（E06-D013）。** 每個 TD instance 一對 X25519 金鑰；要供應交易所憑證給自訂 MD 的 MD instance 也有一對，規則相同（E24-D020），以下的 `td_instance` 欄位也放 MD instance 的名稱。私鑰是該 instance 主機上的檔案，權限 0600，路徑是部署設定。公鑰只來自 etcd `/td/{inst}/pubkey`，API 設定沒有 fallback（E21-D035、E21-D064）。API 把採用的那把公鑰的 SHA-256 記在 `td_pubkeys`（migration `0010`）；指紋改變就重封該 instance 未軟刪除的副本，不改 `revision` 與 `updated_at`（E21-D036、E21-D038、E21-D041）。API 在建立 session 與更新已有副本時以 `internal/platform/sealbox` 封裝（E10-D011、E10-D062、E21-D005）。`cmd/mftiko-seal` 仍用來重封。讀取不回傳明文、密文或指紋（E10-D063）。Postgres 的 `credentials` 是同一份 `AccountCredentials` proto、以帳號金鑰做的 AEAD；`account_replicas.sealed_credentials` 是這份 sealbox，一個 `(td_instance, api_id)` 一列，reconcile 原樣投影（E21-D028、E21-D048）。TD agent 只讀 etcd，不碰 Postgres。格式：
 
 ```
 version (1 byte，目前是 1) | 收件公鑰的指紋 (8 bytes = SHA-256(公鑰) 的前 8 bytes) | NaCl sealed box（X25519、XSalsa20-Poly1305）
@@ -3174,7 +3176,11 @@ feeds:
   | `PENDING` | `artifact_pulling`、`artifact_unavailable` | artifact 還沒拉好，繼續重試 |
   | `REJECTED` | `artifact_bad_manifest`、`artifact_wrong_kind`、`artifact_contracts_mismatch`、`artifact_platform_mismatch`… | 這個 digest 不能用，換 digest 才會好 |
   | `REJECTED` | `artifact_not_found`、`artifact_unauthorized` | registry 沒有這個 digest，或帳密不對。修好之後開新的 session |
-  | `REJECTED` | `sources_not_enabled` | 這個 MD instance 沒有開啟自訂實作（§13.10） |
+  | `REJECTED` | `sources_not_enabled` | 這個 MD instance 沒有開啟自訂實作 |
+  | `PENDING` | `account_not_found`、`credentials_other_key`、`credentials_other_account`、`credentials_unreadable` | `api_id` 的憑證還沒投影過來，或解不開。API 會補投影或重封；等不到就由 `deps_timeout_s` 結束 |
+  | `PENDING` | `credentials_not_enabled` | 這個 MD instance 沒有 seal key。經 API 建立的 session 不會走到這裡：建立時就回 422 |
+
+- **交易所憑證（E24-D006、E24-D020）。** 有 `api_id` 的 source，worker 從 `Init.credentials` 拿到 `key_type`、`key`、`secret`、`passphrase`；沒有的就不設這個欄位。憑證換了，worker 會被停掉再以新的 `Init` 拉起。憑證拿不到時不會有 worker 在跑，包括原本在跑的。明文只在 agent 與 worker 的記憶體裡，worker **不得**寫進 log 或檔案。
 
 ### 13.2 打包與環境
 

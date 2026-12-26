@@ -74,7 +74,7 @@ type Server struct {
 	hashMismatch atomic.Int64
 	// orphanAccount counts etcd account keys that have no Postgres row (E21-D021).
 	orphanAccount atomic.Int64
-	// pubs caches /td/{inst}/pubkey. pubRecMu serializes the fingerprint write.
+	// pubs caches /{td,md}/{inst}/pubkey. pubRecMu serializes the fingerprint write.
 	// Lock pubMu before reading the cache. Never take pubRecMu while holding pubMu.
 	pubMu         sync.Mutex
 	pubRecMu      sync.Mutex
@@ -182,9 +182,12 @@ func start(cfg Config) (*Server, error) {
 	s.pubs = map[string]*pubkeySlot{}
 	s.pubChanged = map[string]uint64{}
 	for _, c := range s.clusters {
-		s.wg.Add(2)
+		s.wg.Add(1)
 		go s.runMirror(c)
-		go s.runPubkeyMirror(c)
+		for _, prefix := range s.pubkeyPrefixes(c.name) {
+			s.wg.Add(1)
+			go s.runPubkeyMirror(c, prefix)
+		}
 	}
 	s.wg.Add(1)
 	go s.runReconcile()

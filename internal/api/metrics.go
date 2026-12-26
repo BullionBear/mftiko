@@ -31,6 +31,7 @@ const (
 	helpRegistry        = "0. The API does not configure one registry address, so this gauge stays 0."
 	helpAccountKeyOld   = "Accounts whose key_version is not the current account key, including soft-deleted rows. No sample when the count cannot be read; a missing sample is not zero."
 	helpTDPubkeyChanged = "Times this process adopted a new fingerprint for a TD instance public key. No sample until that happens."
+	helpMDPubkeyChanged = "Times this process adopted a new fingerprint for an MD instance public key. No sample until that happens."
 
 	// artifactPullType matches the STS SessionStatus condition (E12-D068). The API does not import the STS agent.
 	artifactPullType    = "artifact_pull"
@@ -74,7 +75,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		och <- accountKeyOldSample(r.Context(), s)
 	}()
 	g := <-gch
-	body := renderMetricsAt(s.cfg, now, obs, g.pg, g.reg, <-och, s.pubkeyChangedLines())
+	body := renderMetricsAt(s.cfg, now, obs, g.pg, g.reg, <-och, s.pubkeyChangedLines(state.PlaneTD), s.pubkeyChangedLines(state.PlaneMD))
 	w.Header().Set("Content-Type", metricsContentType)
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
@@ -125,13 +126,13 @@ func isAgentPlane(p state.Plane) bool {
 // /readyz (E12-D040). The account-key family is written with no sample; HTTP scrapes pass the
 // live count through renderMetricsAt.
 func renderMetrics(cfg Config, now time.Time, obs []regionObs, postgresUp, registryUp int) []byte {
-	return renderMetricsAt(cfg, now, obs, postgresUp, registryUp, -1, nil)
+	return renderMetricsAt(cfg, now, obs, postgresUp, registryUp, -1, nil, nil)
 }
 
-// renderMetricsAt is renderMetrics plus mftiko_account_key_old and mftiko_td_pubkey_changed_total.
-// oldKey < 0 omits that sample. pubkeyChanged is empty until a fingerprint change (E21-D038).
+// renderMetricsAt is renderMetrics plus mftiko_account_key_old and mftiko_{td,md}_pubkey_changed_total.
+// oldKey < 0 omits that sample. The pubkey lines are empty until a fingerprint change (E21-D038).
 // HELP and TYPE are still written. A missing sample is not zero (E21-D034).
-func renderMetricsAt(cfg Config, now time.Time, obs []regionObs, postgresUp, registryUp, oldKey int, pubkeyChanged []string) []byte {
+func renderMetricsAt(cfg Config, now time.Time, obs []regionObs, postgresUp, registryUp, oldKey int, tdPubkeys, mdPubkeys []string) []byte {
 	byRegion := make(map[string]regionObs, len(obs))
 	for _, o := range obs {
 		byRegion[o.name] = o
@@ -152,7 +153,8 @@ func renderMetricsAt(cfg Config, now time.Time, obs []regionObs, postgresUp, reg
 		old = []string{gaugeLine("mftiko_account_key_old", nil, oldKey)}
 	}
 	writeFamily(&b, "mftiko_account_key_old", helpAccountKeyOld, old)
-	writeCounter(&b, "mftiko_td_pubkey_changed_total", helpTDPubkeyChanged, pubkeyChanged)
+	writeCounter(&b, "mftiko_td_pubkey_changed_total", helpTDPubkeyChanged, tdPubkeys)
+	writeCounter(&b, "mftiko_md_pubkey_changed_total", helpMDPubkeyChanged, mdPubkeys)
 	return []byte(b.String())
 }
 

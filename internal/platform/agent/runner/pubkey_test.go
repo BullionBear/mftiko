@@ -1,4 +1,4 @@
-package agent
+package runner
 
 import (
 	"context"
@@ -45,8 +45,8 @@ func TestPublishPubkey(t *testing.T) {
 		t.Fatal(err)
 	}
 	pub := key.Public()
-	keyName := state.PubkeyKey(inst)
-	if err := publishPubkey(ctx, reader, term, inst, pub); err != nil {
+	keyName := state.PubkeyKey(state.PlaneTD, inst)
+	if err := PublishPubkey(ctx, reader, term, state.PlaneTD, inst, pub); err != nil {
 		t.Fatal(err)
 	}
 	kv := pubkeyKV(t, ctx, srv, keyName)
@@ -54,7 +54,7 @@ func TestPublishPubkey(t *testing.T) {
 		t.Fatalf("value %q lease %d", kv.Value, kv.Lease)
 	}
 	rev := kv.ModRevision
-	if err := publishPubkey(ctx, reader, term, inst, pub); err != nil {
+	if err := PublishPubkey(ctx, reader, term, state.PlaneTD, inst, pub); err != nil {
 		t.Fatal(err)
 	}
 	kv = pubkeyKV(t, ctx, srv, keyName)
@@ -66,7 +66,7 @@ func TestPublishPubkey(t *testing.T) {
 	}
 	kv = pubkeyKV(t, ctx, srv, keyName)
 	nlRev := kv.ModRevision
-	if err := publishPubkey(ctx, reader, term, inst, pub); err != nil {
+	if err := PublishPubkey(ctx, reader, term, state.PlaneTD, inst, pub); err != nil {
 		t.Fatal(err)
 	}
 	kv = pubkeyKV(t, ctx, srv, keyName)
@@ -77,7 +77,7 @@ func TestPublishPubkey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := publishPubkey(ctx, reader, term, inst, other.Public()); err != nil {
+	if err := PublishPubkey(ctx, reader, term, state.PlaneTD, inst, other.Public()); err != nil {
 		t.Fatal(err)
 	}
 	kv = pubkeyKV(t, ctx, srv, keyName)

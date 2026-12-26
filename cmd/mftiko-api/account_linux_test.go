@@ -353,7 +353,7 @@ func TestAPISealedAccountReachesReady(t *testing.T) {
 	})
 
 	getCtx, cancelGet := context.WithTimeout(ctx, 5*time.Second)
-	stored, err := root.Get(getCtx, state.AccountKey(readyInst, created.APIID))
+	stored, err := root.Get(getCtx, state.AccountKey(state.PlaneTD, readyInst, created.APIID))
 	cancelGet()
 	if err != nil || len(stored.Kvs) != 1 {
 		t.Fatalf("stored account: %v", err)
@@ -443,7 +443,7 @@ func projectReadyAccount(t *testing.T, dsn string, root *clientv3.Client, key *s
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := root.Put(ctx, state.AccountKey(readyInst, id), string(rec)); err != nil {
+	if _, err := root.Put(ctx, state.AccountKey(state.PlaneTD, readyInst, id), string(rec)); err != nil {
 		t.Fatal(err)
 	}
 }

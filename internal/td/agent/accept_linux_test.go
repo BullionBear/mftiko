@@ -244,7 +244,7 @@ func (e *env) account(id int64, enabled bool) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	e.put(state.AccountKey(testInst, id), &statev1.Account{Name: "a", Kind: "Fake", SealedCredentials: sealed, Enabled: enabled})
+	e.put(state.AccountKey(state.PlaneTD, testInst, id), &statev1.Account{Name: "a", Kind: "Fake", SealedCredentials: sealed, Enabled: enabled})
 }
 
 func (e *env) demand(session string, id int64) {
@@ -498,8 +498,8 @@ func TestRejectedAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.put(state.AccountKey(testInst, 3), &statev1.Account{Kind: "Fake", SealedCredentials: sealed, Enabled: true})
-	e.put(state.AccountKey(testInst, 4), &statev1.Account{Kind: "Nope", Enabled: true})
+	e.put(state.AccountKey(state.PlaneTD, testInst, 3), &statev1.Account{Kind: "Fake", SealedCredentials: sealed, Enabled: true})
+	e.put(state.AccountKey(state.PlaneTD, testInst, 4), &statev1.Account{Kind: "Nope", Enabled: true})
 	for id := int64(1); id <= 4; id++ {
 		e.demand("s", id)
 	}

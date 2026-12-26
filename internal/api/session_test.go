@@ -720,7 +720,7 @@ func TestSessionValidation(t *testing.T) {
 	if onTW.Spec.Accounts[0].TdInstance != "td-tw-1" || onTW.Id == onJP.Id {
 		t.Fatalf("second %+v", onTW)
 	}
-	if se.e.get(t, "jp", state.AccountKey("td-jp-1", 77)) == nil || se.e.get(t, "tw", state.AccountKey("td-tw-1", 77)) == nil {
+	if se.e.get(t, "jp", state.AccountKey(state.PlaneTD, "td-jp-1", 77)) == nil || se.e.get(t, "tw", state.AccountKey(state.PlaneTD, "td-tw-1", 77)) == nil {
 		t.Fatal("same api_id was not projected onto both instances")
 	}
 
@@ -734,7 +734,7 @@ func TestSessionValidation(t *testing.T) {
 
 func TestSessionReplicaPubkey(t *testing.T) {
 	se := newSessionEnv(t, sessionOpt{})
-	if _, err := se.e.servers["jp"].Client(t).Delete(t.Context(), state.PubkeyKey("td-jp-1")); err != nil {
+	if _, err := se.e.servers["jp"].Client(t).Delete(t.Context(), state.PubkeyKey(state.PlaneTD, "td-jp-1")); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 10*time.Second, "jp pubkey gone", func() error {

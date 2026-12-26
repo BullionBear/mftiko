@@ -90,7 +90,7 @@ func exportMain(args []string, stdout, stderr io.Writer) error {
 // export reads every account key of inst, opens its credentials with key and reseals them to
 // transfer. Nothing is written to etcd. Plaintext stays in this function.
 func export(ctx context.Context, cli *clientv3.Client, inst string, key *sealbox.PrivateKey, transfer sealbox.PublicKey, now time.Time) (exportFile, error) {
-	prefix := state.AccountPrefix(inst)
+	prefix := state.AccountPrefix(state.PlaneTD, inst)
 	resp, err := cli.Get(ctx, prefix, clientv3.WithPrefix())
 	if err != nil {
 		return exportFile{}, fmt.Errorf("read %s: %w", prefix, err)

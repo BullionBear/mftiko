@@ -35,20 +35,22 @@ const reportWait = 200 * time.Millisecond
 
 // Spec is one conn worker's identity. The binary path is not part of it: a new agent binary does
 // not respawn a worker that is already running (P9). The URL is: a different host is a new
-// incarnation (E04-D003). conn_epoch is not part of it; it rides in Init. A declared source has only Source.
+// incarnation (E04-D003). conn_epoch is not part of it; it rides in Init. A declared source has only Source and
+// Account.
 type Spec struct {
-	Source *sessionv1.SourceDecl // nil is the built-in worker
-	Venue  string
-	Route  string
-	N      uint32
-	URL    string
+	Source  *sessionv1.SourceDecl // nil is the built-in worker
+	Account *Account              // the credentials of Source.api_id, sealed
+	Venue   string
+	Route   string
+	N       uint32
+	URL     string
 }
 
 // Hash is a stable identity of the spec. The built-in one is what it was before sources: an agent upgrade does
 // not respawn running workers.
 func (s Spec) Hash() string {
 	if s.Source != nil {
-		return sourceHash(s.Source)
+		return sourceHash(s.Source, s.Account)
 	}
 	sum := sha256.Sum256([]byte(s.Venue + "\n" + s.Route + "\n" + strconv.FormatUint(uint64(s.N), 10) + "\n" + s.URL))
 	return hex.EncodeToString(sum[:8])
@@ -87,6 +89,7 @@ type Program struct {
 	Sources    Sources     // nil: this instance runs no declared source
 	SourceEnv  []string    // the environment of a declared worker, in place of Env: no credentials file (E24-D005)
 	Creds      SourceCreds // nil leaves Init.nats unset, for tests
+	Unseal     Unsealer    // opens the account a source names; nil when the instance has no seal key
 	JournalDir string
 	ExtraEnv   func(agent.WorkerKey) []string
 	Epoch      func() int64
@@ -133,7 +136,8 @@ func journalFile(dir string, key agent.WorkerKey) string {
 }
 
 // Init carries the last conn_epoch reported for key, copied as-is. The worker dials with the next
-// number and reports that before the dial (E04-D009).
+// number and reports that before the dial (E04-D009). A declared source's credentials are in the returned message only,
+// which the fleet sends and drops.
 func (p *Program) Init(key agent.WorkerKey, spec Spec, _ Live) (*workerv1.Init, error) {
 	msg := &mdctlv1.InitPayload{
 		Venue: spec.Venue, Route: spec.Route, N: spec.N, MdInstance: p.Instance, Url: spec.URL,
@@ -149,6 +153,11 @@ func (p *Program) Init(key agent.WorkerKey, spec Spec, _ Live) (*workerv1.Init, 
 			}
 			msg.Nats = c
 		}
+		c, err := p.credentials(spec)
+		if err != nil {
+			return nil, err
+		}
+		msg.Credentials = c
 	}
 	b, err := proto.Marshal(msg)
 	if err != nil {

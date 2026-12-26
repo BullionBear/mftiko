@@ -5823,6 +5823,17 @@ type API interface {
 - **`internal/platform/conform`** 放假 shim、NATS 與報告，之後 TD 的 conformance 共用。
 - Python 範例的套件版本釘在 `examples/md/python/requirements*.txt`。CI 沒有直譯器是失敗，不是略過；本機沒設 `MFTIKO_PYTHON` 就略過。
 
+### E24-D020 自訂 MD 的交易所憑證（E24-08，#580）
+
+- **帳號副本的生命週期不分平面，沿用 E21。** 一個 spec 需要副本的地方，是每個帳號的 `td_instance`，加上每個用到「有 `api_id` 的 source」的 `md_instance`。建立 session 時寫、帳號更新時改寫、公鑰換了就重封、沒有 session 引用且過了 `td_replica_grace` 就刪，全部走同一段程式。`referenced_by`、刪除帳號的檢查與 `GET /session-records?api_id=` 也算進 source 的引用。
+- **key 是 `/md/{inst}/account/{api_id}` 與 `/md/{inst}/pubkey`**，值與 TD 的相同。`api` 在每個 MD instance 上只多了 `account/` 的寫入權；MD agent 多了自己那一把 `pubkey`。
+- **Postgres 不改 schema。** `account_replicas`、`td_pubkeys` 的 `td_instance` 欄位也放 MD instance：instance 名稱在一個部署裡跨平面唯一。改欄位名會讓滾動升級期間的舊 API 讀不到，換來的只有名字好看。
+- **`-seal-key` 可省略，省略就沒有公鑰。** 帶 `api_id` 的 session 在建立時回 422，指到 `/sources/<i>/api_id`，說是哪個 instance 不收憑證。不用 `td_pubkey_unavailable`：那個錯誤碼講的是 TD，而且指不出是哪個 source。
+- **憑證拿不到，就沒有那個 worker，原本在跑的也停。** ack 是 `PENDING` 加上原因，不是 `REJECTED`：API 會補投影或重封，等不到由 `deps_timeout_s` 結束。與 artifact 不同，artifact 的規則是「已經在跑就留著」；副本只在沒有 session 引用、過了 grace 之後才會被刪，所以拿不到就是刻意收回。
+- **憑證換了就換 worker**：sealbox 的摘要算進 spawn 的身分。重封（換 seal key）也會，因為密文不同。內建與沒有 `api_id` 的 worker 的身分不變。
+- **明文只在 agent 開封到寫進 fd 3 之間、以及 worker 的記憶體。** 測試掃過 etcd 的每一把 key、agent 的工作目錄與 log。
+- 抽出共用：`runner.Join`（需求與帳號兩個 mirror 併成一個來源）、`runner.PublishPubkey`，TD 改用它們，行為不變。
+
 ### E00-D006 專案分三塊，加上獨立的 exchange
 
 | 塊 | 內容 | 位置 | 可見性 |

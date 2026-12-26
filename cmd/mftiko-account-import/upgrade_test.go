@@ -69,7 +69,7 @@ func TestUpgradeRehearsal(t *testing.T) {
 	putOld(t, env.root, inst2, id, "scylla", "BinanceUM", k2old.Public(), 0)
 	ctx := t.Context()
 	for inst, k := range map[string]*sealbox.PrivateKey{inst1: k1, inst2: k2new} {
-		if _, err := env.root.Put(ctx, state.PubkeyKey(inst), k.Public().String()); err != nil {
+		if _, err := env.root.Put(ctx, state.PubkeyKey(state.PlaneTD, inst), k.Public().String()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -126,7 +126,7 @@ VALUES ($1::uuid, 'ae9113', 'sts-jp-1', $2, $3, 'closed', 'ended', $4, $4, $4, s
 	}
 
 	pollUntil(t, 30*time.Second, "td-2 resealed to its new key", func() error {
-		resp, err := env.root.Get(ctx, state.AccountKey(inst2, id))
+		resp, err := env.root.Get(ctx, state.AccountKey(state.PlaneTD, inst2, id))
 		if err != nil || len(resp.Kvs) != 1 {
 			return fmt.Errorf("get: %v", err)
 		}
@@ -182,7 +182,7 @@ VALUES ($1::uuid, 'ae9113', 'sts-jp-1', $2, $3, 'closed', 'ended', $4, $4, $4, s
 
 func etcdHas(t *testing.T, env etcdEnv, inst string, id int64) bool {
 	t.Helper()
-	resp, err := env.root.Get(t.Context(), state.AccountKey(inst, id))
+	resp, err := env.root.Get(t.Context(), state.AccountKey(state.PlaneTD, inst, id))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -550,16 +550,7 @@ func referencesOf(views map[string]state.View) map[int64][]string {
 			if terminalStatus(view, inst, id) {
 				continue
 			}
-			seen := map[int64]struct{}{}
-			for _, a := range spec.GetAccounts() {
-				apiID := a.GetApiId()
-				if apiID <= 0 {
-					continue
-				}
-				if _, dup := seen[apiID]; dup {
-					continue
-				}
-				seen[apiID] = struct{}{}
+			for _, apiID := range specAPIIDs(&spec) {
 				out[apiID] = append(out[apiID], id)
 			}
 		}
@@ -585,10 +576,10 @@ func terminalStatus(view state.View, inst, id string) bool {
 
 func accountOf(key string) (inst string, id int64, ok bool) {
 	p, inst, err := state.Owner(key)
-	if err != nil || p != state.PlaneTD {
+	if err != nil || (p != state.PlaneTD && p != state.PlaneMD) {
 		return "", 0, false
 	}
-	rest, ok := strings.CutPrefix(key, state.AccountPrefix(inst))
+	rest, ok := strings.CutPrefix(key, state.AccountPrefix(p, inst))
 	if !ok || rest == "" || strings.Contains(rest, "/") {
 		return "", 0, false
 	}

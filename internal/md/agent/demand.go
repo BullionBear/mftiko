@@ -21,8 +21,9 @@ var (
 	errBadSource    = errors.New(reasonSourceBad)
 )
 
-// Entry is one feed demand. Feed is topic.UniversalTicker, the etcd entry's name.
+// Entry is one feed demand, or an account a source names. Feed is topic.UniversalTicker, the etcd entry's name.
 type Entry struct {
+	Account *Account // set, and nothing else, for an account key
 	Session string
 	Feed    string
 	Topic   exchange.Topic
@@ -30,9 +31,12 @@ type Entry struct {
 	Source  *sessionv1.SourceDecl  // nil is the built-in worker
 }
 
-// Decode reads one demand entry. A selector or an account entry is not a feed: this agent does
+// Decode reads one demand entry, or one account. A selector entry is not a feed: this agent does
 // not evaluate it. The value is a state.v1.DemandEntry, and its feed must be the key's.
 func Decode(key string, value []byte) (Entry, error) {
+	if id, ok := accountKey(key); ok {
+		return decodeAccount(id, value)
+	}
 	session, entry, ok := splitDemand(key)
 	if !ok {
 		return Entry{}, errBadDemand

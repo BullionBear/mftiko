@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -53,8 +54,8 @@ func (s *Server) structuralSources(req apiv1.SessionCreate, fields *fieldList) {
 					fields.add(p+"/params", "must be a JSON object")
 				}
 			}
-			if src.ApiId != nil {
-				fields.add(p+"/api_id", "is not accepted yet") // E24-08 (#580)
+			if src.ApiId != nil && (*src.ApiId < 1 || *src.ApiId > maxAPIID) {
+				fields.add(p+"/api_id", "must be between 1 and 9007199254740991")
 			}
 		}
 	}
@@ -123,8 +124,41 @@ func (s *Server) fillSources(ctx context.Context, req apiv1.SessionCreate, spec 
 			}
 			decl.Params = b
 		}
+		if src.ApiId != nil {
+			decl.ApiId = *src.ApiId
+			if err := s.sourceAccount(ctx, req, decl, p+"/api_id", fields); err != nil {
+				return err
+			}
+		}
 		decl.Id = sourceID(decl)
 		spec.Sources = append(spec.Sources, decl)
+	}
+	return nil
+}
+
+// sourceAccount checks the account a source names, and that every MD instance that will run the source can be sent its
+// credentials: one that has published no public key has no seal key, and its agent would never start the worker.
+func (s *Server) sourceAccount(ctx context.Context, req apiv1.SessionCreate, decl *sessionv1.SourceDecl, path string, fields *fieldList) error {
+	row, err := s.getAccount(ctx, decl.GetApiId())
+	if errors.Is(err, errNotFound) || (err == nil && row.Deleted != nil) {
+		fields.add(path, "was not found")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, f := range *req.Feeds { // structuralSources: a feed uses every source
+		if f.Source == nil || *f.Source != decl.GetName() || seen[f.MdInstance] {
+			continue
+		}
+		seen[f.MdInstance] = true
+		var none *pubkeyUnavailable
+		if _, err := s.pubkeyFor(ctx, f.MdInstance); errors.As(err, &none) {
+			fields.add(path, "md instance "+f.MdInstance+" does not take credentials: it has no public key")
+		} else if err != nil {
+			return err
+		}
 	}
 	return nil
 }
