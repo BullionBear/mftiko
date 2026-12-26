@@ -192,6 +192,28 @@ feeds:
 - 同一個 session 裡，一個 feed 只能用一個 source。要比較兩個實作，開兩個 session。
 - `session show` 的 SOURCES 一節列出每個 source 的 `source_id`、digest、`api_id` 與它供應的 feed；DEPENDENCIES 的 REASON 說明還沒 `ready` 的原因，例如 `sources_not_enabled` 是那個 MD instance 還沒開啟（[operations.md「開啟自訂 MD」](operations.md#開啟自訂-md)）。
 
+### 用自己的 TD
+
+交易端也可以換成照 PROTOCOL §14 寫的實作。它宣告在帳號上，不在 session 檔：一個帳號只有一個 worker，用到它的 session 都一起換。
+
+```sh
+mftiko-pack -kind td.account -bin ./ibkr-td -name ibkr-td -repo registry:5000/desk/ibkr-td -tag v3
+
+mftiko account create -name ib-main -kind IBKR -exchange ibkr -exch-account-uid U1234567 \
+    -key-type hmac -key-file user.txt -secret-file password.txt \
+    -worker registry:5000/desk/ibkr-td:v3 -worker-params ibkr.json      # {"host": "10.0.0.5", "port": 7497}
+
+mftiko account update 4711 -worker registry:5000/desk/ibkr-td:v4 -worker-params ibkr.json   # 換版
+mftiko account update 4711 -worker none                                                     # 改回內建
+```
+
+- repository 必須在 `allow` 內，`kind` 必須是 `td.account`；不合格 exit 10，指到 `/worker/…`。
+- tag 在當下解析成 digest。之後 tag 移動不會影響帳號，要跟上就再 `update` 一次。
+- `-worker` 一次換掉 repository、版本與 `params`；沒帶 `-worker` 的 `update` 不動它。
+- 平台認得的種類（`mftiko account-kind list`）不寫 `-exchange`。不認得的要寫，憑證只檢查 key 與 secret 不是空的，怎麼用由你的實作決定。
+- 換版會停掉舊的 worker 再起新的，交易所上的單不動；新的拉好之前舊的繼續跑。TD instance 要開啟這個功能（[operations.md](operations.md)）。
+- console 的帳號頁顯示宣告了什麼，但不能改。
+
 ## exit code
 
 錯誤訊息同一行印名稱與號碼，例如 `mftiko: not_found (12): ...`，接著是 `detail`、每條 `errors[].path`，以及回應的 `X-Request-Id`（E11-D007、E11-D008）。exit code 依 problem body 的 `code` 決定，不看 HTTP status。

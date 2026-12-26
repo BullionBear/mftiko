@@ -119,9 +119,7 @@ func (s *Server) loadReplicaViews(ctx context.Context) ([]replicaView, error) {
 		return nil, err
 	}
 	rows, err := pool.Query(ctx, `
-SELECT a.api_id, a.kind, a.name, a.settings, a.enabled, a.exch_account_uid,
-       a.created_at, a.updated_at, a.deleted_at, a.revision,
-       r.td_instance, r.sealed_credentials, r.created_at
+SELECT `+accountCols+`, r.td_instance, r.sealed_credentials, r.created_at
 FROM account_replicas r
 JOIN accounts a ON a.api_id = r.api_id
 ORDER BY r.td_instance, r.api_id`)
@@ -131,22 +129,15 @@ ORDER BY r.td_instance, r.api_id`)
 	defer rows.Close()
 	var out []replicaView
 	for rows.Next() {
-		var (
-			view     replicaView
-			settings []byte
-		)
-		if err := rows.Scan(
-			&view.ID, &view.Kind, &view.Name, &settings, &view.Enabled, &view.UID,
-			&view.Created, &view.Updated, &view.Deleted, &view.Revision,
-			&view.Inst, &view.sealed, &view.replicaCreated,
-		); err != nil {
-			return nil, storageErr(err)
-		}
-		cancel, err := cancelOf(settings)
-		if err != nil {
+		var view replicaView
+		row, err := scanAccount(rows, &view.Inst, &view.sealed, &view.replicaCreated)
+		if errors.Is(err, errUnreadable) {
 			return nil, err
 		}
-		view.Cancel = cancel
+		if err != nil {
+			return nil, storageErr(err)
+		}
+		view.accountPublic = row
 		view.sealed = append([]byte(nil), view.sealed...)
 		s.decorate(&view.accountPublic)
 		out = append(out, view)
@@ -278,33 +269,22 @@ WHERE td_instance = $3 AND api_id = $4 AND sealed_credentials = $5`,
 }
 
 func (s *Server) lockAccountCipher(ctx context.Context, tx pgx.Tx, id int64) (accountPublic, []byte, error) {
-	var (
-		row      accountPublic
-		settings []byte
-		cred     []byte
-	)
-	err := tx.QueryRow(ctx, `
-SELECT api_id, kind, name, settings, enabled, exch_account_uid, created_at, updated_at, deleted_at, revision, credentials
-FROM accounts WHERE api_id = $1 FOR UPDATE`, id).Scan(
-		&row.ID, &row.Kind, &row.Name, &settings, &row.Enabled, &row.UID,
-		&row.Created, &row.Updated, &row.Deleted, &row.Revision, &cred,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
+	var cred []byte
+	row, err := scanAccount(tx.QueryRow(ctx, `
+SELECT `+accountCols+`, a.credentials
+FROM accounts a WHERE a.api_id = $1 FOR UPDATE`, id), &cred)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		return accountPublic{}, nil, errNotFound
-	}
-	if err != nil {
-		return accountPublic{}, nil, storageErr(err)
-	}
-	if row.Deleted != nil {
-		clear(cred)
-		return accountPublic{}, nil, errNotFound
-	}
-	cancel, err := cancelOf(settings)
-	if err != nil {
+	case errors.Is(err, errUnreadable):
 		clear(cred)
 		return accountPublic{}, nil, err
+	case err != nil:
+		return accountPublic{}, nil, storageErr(err)
+	case row.Deleted != nil:
+		clear(cred)
+		return accountPublic{}, nil, errNotFound
 	}
-	row.Cancel = cancel
 	s.decorate(&row)
 	return row, cred, nil
 }
@@ -367,31 +347,20 @@ func (s *Server) loadReplicaSealed(ctx context.Context, id int64, inst string) (
 	if err != nil {
 		return accountPublic{}, nil, err
 	}
-	var (
-		row      accountPublic
-		settings []byte
-		sealed   []byte
-	)
-	err = pool.QueryRow(ctx, `
-SELECT a.api_id, a.kind, a.name, a.settings, a.enabled, a.exch_account_uid,
-       a.created_at, a.updated_at, a.deleted_at, a.revision, r.sealed_credentials
+	var sealed []byte
+	row, err := scanAccount(pool.QueryRow(ctx, `
+SELECT `+accountCols+`, r.sealed_credentials
 FROM accounts a
 JOIN account_replicas r ON r.api_id = a.api_id
-WHERE a.api_id = $1 AND r.td_instance = $2`, id, inst).Scan(
-		&row.ID, &row.Kind, &row.Name, &settings, &row.Enabled, &row.UID,
-		&row.Created, &row.Updated, &row.Deleted, &row.Revision, &sealed,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
+WHERE a.api_id = $1 AND r.td_instance = $2`, id, inst), &sealed)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		return accountPublic{}, nil, errNotFound
-	}
-	if err != nil {
+	case errors.Is(err, errUnreadable):
+		return accountPublic{}, nil, err
+	case err != nil:
 		return accountPublic{}, nil, storageErr(err)
 	}
-	cancel, err := cancelOf(settings)
-	if err != nil {
-		return accountPublic{}, nil, err
-	}
-	row.Cancel = cancel
 	s.decorate(&row)
 	return row, append([]byte(nil), sealed...), nil
 }

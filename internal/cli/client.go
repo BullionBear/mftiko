@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -222,10 +223,21 @@ func (a *API) GetAccount(ctx context.Context, id apiv1.APIID, params *apiv1.GetA
 	})
 }
 
-// UpdateAccount calls PUT /accounts/{api_id}.
-func (a *API) UpdateAccount(ctx context.Context, id apiv1.APIID, body apiv1.AccountUpdate) (Result, error) {
+// UpdateAccount calls PUT /accounts/{api_id}. builtIn sends "worker": null, which the generated type cannot say: it
+// takes the declared worker off, where leaving the member out keeps it (E24-D023).
+func (a *API) UpdateAccount(ctx context.Context, id apiv1.APIID, body apiv1.AccountUpdate, builtIn bool) (Result, error) {
 	return a.roundTrip(ctx, func(ctx context.Context) (*http.Response, error) {
-		return a.gen.UpdateAccount(ctx, id, body)
+		if !builtIn {
+			return a.gen.UpdateAccount(ctx, id, body)
+		}
+		raw, err := json.Marshal(struct {
+			apiv1.AccountUpdate
+			Worker *struct{} `json:"worker"`
+		}{AccountUpdate: body})
+		if err != nil {
+			return nil, err
+		}
+		return a.gen.UpdateAccountWithBody(ctx, id, "application/json", bytes.NewReader(raw))
 	})
 }
 

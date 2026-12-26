@@ -574,6 +574,11 @@ func (s *Server) fillAccounts(ctx context.Context, req apiv1.SessionCreate, spec
 		if err != nil {
 			return err
 		}
+		if k, known := s.kindByName(row.Kind); row.Worker == nil && (!known || !k.Supported()) {
+			// The TD agent would refuse it: there is no program to trade with (E24-D024).
+			fields.add(p+"/api_id", "the account has no worker: its kind is not built in")
+			continue
+		}
 		decl := &sessionv1.AccountDecl{Name: a.Name, ApiId: a.ApiId, TdInstance: inst}
 		for _, id := range a.AlgoIds {
 			decl.AlgoIds = append(decl.AlgoIds, uint32(id))

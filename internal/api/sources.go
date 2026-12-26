@@ -90,28 +90,14 @@ func (s *Server) fillSources(ctx context.Context, req apiv1.SessionCreate, spec 
 	if s.catalog == nil {
 		return errRegistryUnconfigured
 	}
-	need, _ := artifact.WorkerContracts(artifact.KindMDConn)
 	for i, src := range *req.Sources {
 		p := fmt.Sprintf("/sources/%d", i)
 		repo := strings.TrimRight(src.Repository, "/")
-		dig, err := s.versionDigest(ctx, repo, src.Ref)
-		if err == nil {
-			var info artifact.ManifestInfo
-			if info, err = s.catalog.ReadManifest(ctx, repo, dig); err == nil {
-				switch {
-				case info.Manifest.Kind != artifact.KindMDConn:
-					fields.add(p+"/ref", "is not an md.conn artifact")
-					continue
-				case !containsAll(info.Manifest.Contracts, need):
-					fields.add(p+"/ref", "does not list the contracts "+strings.Join(need, ", "))
-					continue
-				}
-				dig = info.Digest
-			}
+		dig, ferrs, err := s.workerDigest(ctx, repo, src.Ref, artifact.KindMDConn, p+"/ref")
+		if err != nil {
+			return err
 		}
-		if ferrs, ferr := registryFields(err, p+"/ref", "was not found"); ferr != nil {
-			return ferr
-		} else if len(ferrs) > 0 {
+		if len(ferrs) > 0 {
 			*fields = append(*fields, ferrs...)
 			continue
 		}
