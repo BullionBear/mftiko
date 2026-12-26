@@ -147,9 +147,15 @@ type InitPayload struct {
 	// 每個 feed 的 tape 筆數上限。0 表示 100000。
 	TapeMaxEvents uint32 `protobuf:"varint,13,opt,name=tape_max_events,json=tapeMaxEvents,proto3" json:"tape_max_events,omitempty"`
 	// 這個 worker 全部 tape 的位元組上限。0 表示 256 MiB。訊息、slot、索引與 chunk 都算。超過時回收最舊的 64 KiB chunk（E04-D058）。
-	TapeBudgetBytes uint64 `protobuf:"varint,14,opt,name=tape_budget_bytes,json=tapeBudgetBytes,proto3" json:"tape_budget_bytes,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	TapeBudgetBytes uint64 `protobuf:"varint,14,opt,name=tape_budget_bytes,json=tapeBudgetBytes,proto3" json:"tape_budget_bytes,omitempty"` // 15 留給 selector 成員的退訂延遲（#208）。
+	// 以下只給 session spec 宣告的實作（PROTOCOL §13）。對它們，venue、route、n、url、book_buffer_*、tape_* 都是空的。
+	Params        []byte           `protobuf:"bytes,16,opt,name=params,proto3" json:"params,omitempty"`                           // SourceDecl.params，原樣
+	FeedPrefix    string           `protobuf:"bytes,17,opt,name=feed_prefix,json=feedPrefix,proto3" json:"feed_prefix,omitempty"` // md.v1.f.{inst}.{source_id}。行情發到 {feed_prefix}.{topic}.{ticker}
+	ViewPrefix    string           `protobuf:"bytes,18,opt,name=view_prefix,json=viewPrefix,proto3" json:"view_prefix,omitempty"` // md.v1.view.{inst}.{source_id}
+	Nats          *NatsCredentials `protobuf:"bytes,19,opt,name=nats,proto3" json:"nats,omitempty"`                               // 這個 worker 自己的 NATS 憑證（E24-D005）
+	Credentials   *Credentials     `protobuf:"bytes,20,opt,name=credentials,proto3" json:"credentials,omitempty"`                 // SourceDecl.api_id 指到的交易所憑證（E24-D006）；沒有宣告就不設
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *InitPayload) Reset() {
@@ -259,6 +265,171 @@ func (x *InitPayload) GetTapeBudgetBytes() uint64 {
 	return 0
 }
 
+func (x *InitPayload) GetParams() []byte {
+	if x != nil {
+		return x.Params
+	}
+	return nil
+}
+
+func (x *InitPayload) GetFeedPrefix() string {
+	if x != nil {
+		return x.FeedPrefix
+	}
+	return ""
+}
+
+func (x *InitPayload) GetViewPrefix() string {
+	if x != nil {
+		return x.ViewPrefix
+	}
+	return ""
+}
+
+func (x *InitPayload) GetNats() *NatsCredentials {
+	if x != nil {
+		return x.Nats
+	}
+	return nil
+}
+
+func (x *InitPayload) GetCredentials() *Credentials {
+	if x != nil {
+		return x.Credentials
+	}
+	return nil
+}
+
+// 一份 NATS user。只在進程記憶體裡，不落檔、不寫 log。
+type NatsCredentials struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserJwt       string                 `protobuf:"bytes,1,opt,name=user_jwt,json=userJwt,proto3" json:"user_jwt,omitempty"`
+	Seed          string                 `protobuf:"bytes,2,opt,name=seed,proto3" json:"seed,omitempty"`                                  // NKey seed
+	InboxPrefix   string                 `protobuf:"bytes,3,opt,name=inbox_prefix,json=inboxPrefix,proto3" json:"inbox_prefix,omitempty"` // reply inbox 的前綴；這份憑證只訂得到它底下的 subject
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *NatsCredentials) Reset() {
+	*x = NatsCredentials{}
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NatsCredentials) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NatsCredentials) ProtoMessage() {}
+
+func (x *NatsCredentials) ProtoReflect() protoreflect.Message {
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NatsCredentials.ProtoReflect.Descriptor instead.
+func (*NatsCredentials) Descriptor() ([]byte, []int) {
+	return file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *NatsCredentials) GetUserJwt() string {
+	if x != nil {
+		return x.UserJwt
+	}
+	return ""
+}
+
+func (x *NatsCredentials) GetSeed() string {
+	if x != nil {
+		return x.Seed
+	}
+	return ""
+}
+
+func (x *NatsCredentials) GetInboxPrefix() string {
+	if x != nil {
+		return x.InboxPrefix
+	}
+	return ""
+}
+
+// 一份交易所憑證，同帳號資源的四個欄位（E21-D002）。
+type Credentials struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	KeyType       string                 `protobuf:"bytes,1,opt,name=key_type,json=keyType,proto3" json:"key_type,omitempty"` // hmac | ed25519
+	Key           string                 `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
+	Secret        string                 `protobuf:"bytes,3,opt,name=secret,proto3" json:"secret,omitempty"`
+	Passphrase    string                 `protobuf:"bytes,4,opt,name=passphrase,proto3" json:"passphrase,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Credentials) Reset() {
+	*x = Credentials{}
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Credentials) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Credentials) ProtoMessage() {}
+
+func (x *Credentials) ProtoReflect() protoreflect.Message {
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Credentials.ProtoReflect.Descriptor instead.
+func (*Credentials) Descriptor() ([]byte, []int) {
+	return file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *Credentials) GetKeyType() string {
+	if x != nil {
+		return x.KeyType
+	}
+	return ""
+}
+
+func (x *Credentials) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *Credentials) GetSecret() string {
+	if x != nil {
+		return x.Secret
+	}
+	return ""
+}
+
+func (x *Credentials) GetPassphrase() string {
+	if x != nil {
+		return x.Passphrase
+	}
+	return ""
+}
+
 // Start 沒有 payload：連上 websocket，等第一份 Desired。
 type StartPayload struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -268,7 +439,7 @@ type StartPayload struct {
 
 func (x *StartPayload) Reset() {
 	*x = StartPayload{}
-	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[1]
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -280,7 +451,7 @@ func (x *StartPayload) String() string {
 func (*StartPayload) ProtoMessage() {}
 
 func (x *StartPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[1]
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -293,7 +464,7 @@ func (x *StartPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartPayload.ProtoReflect.Descriptor instead.
 func (*StartPayload) Descriptor() ([]byte, []int) {
-	return file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP(), []int{1}
+	return file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP(), []int{3}
 }
 
 type Command struct {
@@ -308,7 +479,7 @@ type Command struct {
 
 func (x *Command) Reset() {
 	*x = Command{}
-	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[2]
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -320,7 +491,7 @@ func (x *Command) String() string {
 func (*Command) ProtoMessage() {}
 
 func (x *Command) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[2]
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -333,7 +504,7 @@ func (x *Command) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Command.ProtoReflect.Descriptor instead.
 func (*Command) Descriptor() ([]byte, []int) {
-	return file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP(), []int{2}
+	return file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Command) GetCmd() isCommand_Cmd {
@@ -373,7 +544,7 @@ type Desired struct {
 
 func (x *Desired) Reset() {
 	*x = Desired{}
-	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[3]
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -385,7 +556,7 @@ func (x *Desired) String() string {
 func (*Desired) ProtoMessage() {}
 
 func (x *Desired) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[3]
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -398,7 +569,7 @@ func (x *Desired) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Desired.ProtoReflect.Descriptor instead.
 func (*Desired) Descriptor() ([]byte, []int) {
-	return file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP(), []int{3}
+	return file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Desired) GetVersion() *v1.Version {
@@ -431,7 +602,7 @@ type AtomAssignment struct {
 
 func (x *AtomAssignment) Reset() {
 	*x = AtomAssignment{}
-	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[4]
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -443,7 +614,7 @@ func (x *AtomAssignment) String() string {
 func (*AtomAssignment) ProtoMessage() {}
 
 func (x *AtomAssignment) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[4]
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -456,7 +627,7 @@ func (x *AtomAssignment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AtomAssignment.ProtoReflect.Descriptor instead.
 func (*AtomAssignment) Descriptor() ([]byte, []int) {
-	return file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP(), []int{4}
+	return file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *AtomAssignment) GetAtomId() string {
@@ -515,7 +686,7 @@ type Report struct {
 
 func (x *Report) Reset() {
 	*x = Report{}
-	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[5]
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -527,7 +698,7 @@ func (x *Report) String() string {
 func (*Report) ProtoMessage() {}
 
 func (x *Report) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[5]
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -540,7 +711,7 @@ func (x *Report) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Report.ProtoReflect.Descriptor instead.
 func (*Report) Descriptor() ([]byte, []int) {
-	return file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP(), []int{5}
+	return file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Report) GetApplied() *v1.Version {
@@ -603,7 +774,7 @@ type FeedStatus struct {
 
 func (x *FeedStatus) Reset() {
 	*x = FeedStatus{}
-	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[6]
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -615,7 +786,7 @@ func (x *FeedStatus) String() string {
 func (*FeedStatus) ProtoMessage() {}
 
 func (x *FeedStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[6]
+	mi := &file_mftiko_mdctl_v1_mdctl_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -628,7 +799,7 @@ func (x *FeedStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FeedStatus.ProtoReflect.Descriptor instead.
 func (*FeedStatus) Descriptor() ([]byte, []int) {
-	return file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP(), []int{6}
+	return file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *FeedStatus) GetFeed() string {
@@ -656,7 +827,7 @@ var File_mftiko_mdctl_v1_mdctl_proto protoreflect.FileDescriptor
 
 const file_mftiko_mdctl_v1_mdctl_proto_rawDesc = "" +
 	"\n" +
-	"\x1bmftiko/mdctl/v1/mdctl.proto\x12\x0fmftiko.mdctl.v1\x1a\x1dmftiko/common/v1/common.proto\"\xe1\x02\n" +
+	"\x1bmftiko/mdctl/v1/mdctl.proto\x12\x0fmftiko.mdctl.v1\x1a\x1dmftiko/common/v1/common.proto\"\xb1\x04\n" +
 	"\vInitPayload\x12\x14\n" +
 	"\x05venue\x18\x01 \x01(\tR\x05venue\x12\x14\n" +
 	"\x05route\x18\x02 \x01(\tR\x05route\x12\f\n" +
@@ -671,7 +842,25 @@ const file_mftiko_mdctl_v1_mdctl_proto_rawDesc = "" +
 	"\x0ebook_buffer_ms\x18\v \x01(\rR\fbookBufferMs\x12$\n" +
 	"\x0etape_window_ms\x18\f \x01(\rR\ftapeWindowMs\x12&\n" +
 	"\x0ftape_max_events\x18\r \x01(\rR\rtapeMaxEvents\x12*\n" +
-	"\x11tape_budget_bytes\x18\x0e \x01(\x04R\x0ftapeBudgetBytes\"\x0e\n" +
+	"\x11tape_budget_bytes\x18\x0e \x01(\x04R\x0ftapeBudgetBytes\x12\x16\n" +
+	"\x06params\x18\x10 \x01(\fR\x06params\x12\x1f\n" +
+	"\vfeed_prefix\x18\x11 \x01(\tR\n" +
+	"feedPrefix\x12\x1f\n" +
+	"\vview_prefix\x18\x12 \x01(\tR\n" +
+	"viewPrefix\x124\n" +
+	"\x04nats\x18\x13 \x01(\v2 .mftiko.mdctl.v1.NatsCredentialsR\x04nats\x12>\n" +
+	"\vcredentials\x18\x14 \x01(\v2\x1c.mftiko.mdctl.v1.CredentialsR\vcredentials\"c\n" +
+	"\x0fNatsCredentials\x12\x19\n" +
+	"\buser_jwt\x18\x01 \x01(\tR\auserJwt\x12\x12\n" +
+	"\x04seed\x18\x02 \x01(\tR\x04seed\x12!\n" +
+	"\finbox_prefix\x18\x03 \x01(\tR\vinboxPrefix\"r\n" +
+	"\vCredentials\x12\x19\n" +
+	"\bkey_type\x18\x01 \x01(\tR\akeyType\x12\x10\n" +
+	"\x03key\x18\x02 \x01(\tR\x03key\x12\x16\n" +
+	"\x06secret\x18\x03 \x01(\tR\x06secret\x12\x1e\n" +
+	"\n" +
+	"passphrase\x18\x04 \x01(\tR\n" +
+	"passphrase\"\x0e\n" +
 	"\fStartPayload\"F\n" +
 	"\aCommand\x124\n" +
 	"\adesired\x18\x01 \x01(\v2\x18.mftiko.mdctl.v1.DesiredH\x00R\adesiredB\x05\n" +
@@ -726,32 +915,36 @@ func file_mftiko_mdctl_v1_mdctl_proto_rawDescGZIP() []byte {
 }
 
 var file_mftiko_mdctl_v1_mdctl_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_mftiko_mdctl_v1_mdctl_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_mftiko_mdctl_v1_mdctl_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_mftiko_mdctl_v1_mdctl_proto_goTypes = []any{
-	(ConnState)(0),         // 0: mftiko.mdctl.v1.ConnState
-	(FeedState)(0),         // 1: mftiko.mdctl.v1.FeedState
-	(*InitPayload)(nil),    // 2: mftiko.mdctl.v1.InitPayload
-	(*StartPayload)(nil),   // 3: mftiko.mdctl.v1.StartPayload
-	(*Command)(nil),        // 4: mftiko.mdctl.v1.Command
-	(*Desired)(nil),        // 5: mftiko.mdctl.v1.Desired
-	(*AtomAssignment)(nil), // 6: mftiko.mdctl.v1.AtomAssignment
-	(*Report)(nil),         // 7: mftiko.mdctl.v1.Report
-	(*FeedStatus)(nil),     // 8: mftiko.mdctl.v1.FeedStatus
-	(*v1.Version)(nil),     // 9: mftiko.common.v1.Version
+	(ConnState)(0),          // 0: mftiko.mdctl.v1.ConnState
+	(FeedState)(0),          // 1: mftiko.mdctl.v1.FeedState
+	(*InitPayload)(nil),     // 2: mftiko.mdctl.v1.InitPayload
+	(*NatsCredentials)(nil), // 3: mftiko.mdctl.v1.NatsCredentials
+	(*Credentials)(nil),     // 4: mftiko.mdctl.v1.Credentials
+	(*StartPayload)(nil),    // 5: mftiko.mdctl.v1.StartPayload
+	(*Command)(nil),         // 6: mftiko.mdctl.v1.Command
+	(*Desired)(nil),         // 7: mftiko.mdctl.v1.Desired
+	(*AtomAssignment)(nil),  // 8: mftiko.mdctl.v1.AtomAssignment
+	(*Report)(nil),          // 9: mftiko.mdctl.v1.Report
+	(*FeedStatus)(nil),      // 10: mftiko.mdctl.v1.FeedStatus
+	(*v1.Version)(nil),      // 11: mftiko.common.v1.Version
 }
 var file_mftiko_mdctl_v1_mdctl_proto_depIdxs = []int32{
-	5, // 0: mftiko.mdctl.v1.Command.desired:type_name -> mftiko.mdctl.v1.Desired
-	9, // 1: mftiko.mdctl.v1.Desired.version:type_name -> mftiko.common.v1.Version
-	6, // 2: mftiko.mdctl.v1.Desired.atoms:type_name -> mftiko.mdctl.v1.AtomAssignment
-	9, // 3: mftiko.mdctl.v1.Report.applied:type_name -> mftiko.common.v1.Version
-	0, // 4: mftiko.mdctl.v1.Report.state:type_name -> mftiko.mdctl.v1.ConnState
-	8, // 5: mftiko.mdctl.v1.Report.feeds:type_name -> mftiko.mdctl.v1.FeedStatus
-	1, // 6: mftiko.mdctl.v1.FeedStatus.state:type_name -> mftiko.mdctl.v1.FeedState
-	7, // [7:7] is the sub-list for method output_type
-	7, // [7:7] is the sub-list for method input_type
-	7, // [7:7] is the sub-list for extension type_name
-	7, // [7:7] is the sub-list for extension extendee
-	0, // [0:7] is the sub-list for field type_name
+	3,  // 0: mftiko.mdctl.v1.InitPayload.nats:type_name -> mftiko.mdctl.v1.NatsCredentials
+	4,  // 1: mftiko.mdctl.v1.InitPayload.credentials:type_name -> mftiko.mdctl.v1.Credentials
+	7,  // 2: mftiko.mdctl.v1.Command.desired:type_name -> mftiko.mdctl.v1.Desired
+	11, // 3: mftiko.mdctl.v1.Desired.version:type_name -> mftiko.common.v1.Version
+	8,  // 4: mftiko.mdctl.v1.Desired.atoms:type_name -> mftiko.mdctl.v1.AtomAssignment
+	11, // 5: mftiko.mdctl.v1.Report.applied:type_name -> mftiko.common.v1.Version
+	0,  // 6: mftiko.mdctl.v1.Report.state:type_name -> mftiko.mdctl.v1.ConnState
+	10, // 7: mftiko.mdctl.v1.Report.feeds:type_name -> mftiko.mdctl.v1.FeedStatus
+	1,  // 8: mftiko.mdctl.v1.FeedStatus.state:type_name -> mftiko.mdctl.v1.FeedState
+	9,  // [9:9] is the sub-list for method output_type
+	9,  // [9:9] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_mftiko_mdctl_v1_mdctl_proto_init() }
@@ -759,17 +952,17 @@ func file_mftiko_mdctl_v1_mdctl_proto_init() {
 	if File_mftiko_mdctl_v1_mdctl_proto != nil {
 		return
 	}
-	file_mftiko_mdctl_v1_mdctl_proto_msgTypes[2].OneofWrappers = []any{
+	file_mftiko_mdctl_v1_mdctl_proto_msgTypes[4].OneofWrappers = []any{
 		(*Command_Desired)(nil),
 	}
-	file_mftiko_mdctl_v1_mdctl_proto_msgTypes[5].OneofWrappers = []any{}
+	file_mftiko_mdctl_v1_mdctl_proto_msgTypes[7].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_mftiko_mdctl_v1_mdctl_proto_rawDesc), len(file_mftiko_mdctl_v1_mdctl_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   7,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

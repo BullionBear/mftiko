@@ -123,7 +123,7 @@ shim 與 worker 會比 agent 活得久（E01-D003），所以**版本偏差是�
 | A | `contract/openapi/api/v1.yaml` | console、CLI ⇄ API server | 定案（CI 跑 lint 與 `oasdiff breaking`，不相容的改動擋下，E10-D116） | E10（E10-D018） |
 | L | `log.proto` | API server ⇄ STS agent | 草案（`breaking.ignore`，E00-D007） | E14 |
 | S | `sym/v1/service.proto` | 外部服務 ⇄ SYM | 定案（E22-D016） | E22 |
-| C4、C5、C6 | MD worker 的實作契約（§13） | 自訂的 MD worker ⇄ shim、MD agent、策略 | 草案；`session.v1`、`state.v1`、`mdctl.v1` 的擴充欄位寫在 §13.8 | E24 |
+| C4、C5、C6 | MD worker 的實作契約（§13） | 自訂的 MD worker ⇄ shim、MD agent、策略 | 草案；`session.v1`、`state.v1`、`mdctl.v1` 的欄位見 §13.8 | E24 |
 | — | 策略事件紀錄的檔案（§12，`sdk/eventlog`） | Go SDK ⇄ `mftiko-eventlog dump`、`sdk.Replay` | `format_version` 1，kind 只增不改（E20-D008） | E20 |
 | — | exchange 的 adaptor 介面（DECISIONS E00-D006、E03-D002、E03-D003、E04-D020：sans-I/O 的 codec，REST 是 `Call`，`Used.ResetAt` 是計數器歸零時間，傳輸由 worker 執行） | exchange ⇄ MD、TD、SYM | 定案 | E3 |
 
@@ -3139,17 +3139,17 @@ body 是 SDK 收到或送出的 bytes，原樣寫進去，熱路徑不解碼、�
 
 ## 13. MD worker 的實作契約（草案，E24）
 
-這一節是草案（E24-D001–E24-D014，#571、#572），給自己實作 MD 的作者。照這一節寫的程式就是合格的 MD worker，不限語言，也不必用 mftiko 的 library（E24-D001）。體例比照 §9：**必須**是平台依賴的行為，**建議**是做法；別節已有的規則只指過去。§13.8 的欄位在實作票才進 `contract/proto`。
+這一節是草案（E24-D001–E24-D014，#571、#572），給自己實作 MD 的作者。照這一節寫的程式就是合格的 MD worker，不限語言，也不必用 mftiko 的 library（E24-D001）。體例比照 §9：**必須**是平台依賴的行為，**建議**是做法；別節已有的規則只指過去。§13.8 的欄位在 `contract/proto`。
 
 ### 13.1 宣告
 
-session spec 的 `sources` 列出要用的實作，feed 以 `source` 指名；沒寫的用內建（E24-D002）。
+session spec 的 `sources` 列出要用的實作，feed 以 `source` 指名；沒寫的用內建（E24-D002）。交易員寫的 session 檔：
 
 ```yaml
 sources:
   - name: sbe
     repository: ghcr.io/desk/binance-sbe-md
-    code: sha256:0123…
+    ref: sha256:0123…       # tag 也可以，API 解析成 digest 才寫進 spec
     params: {streams: [trade, bestBidAsk]}
     api_id: 4711            # 選填：這個實作要用的交易所憑證（E24-D006）
 feeds:

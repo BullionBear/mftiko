@@ -140,8 +140,9 @@ type SessionSpec struct {
 	// 跨 region 的 session 要比 WAN 延遲大。
 	RecvWindowMs uint32 `protobuf:"varint,14,opt,name=recv_window_ms,json=recvWindowMs,proto3" json:"recv_window_ms,omitempty"`
 	// Stop 的 grace（E09-D018、E09-D062）。0 = STS 部署設定的預設，10 秒。
-	GraceMs       uint32    `protobuf:"varint,16,opt,name=grace_ms,json=graceMs,proto3" json:"grace_ms,omitempty"`
-	EventLog      *EventLog `protobuf:"bytes,17,opt,name=event_log,json=eventLog,proto3" json:"event_log,omitempty"` // 策略事件紀錄（E20-D007）；省略就是關閉
+	GraceMs       uint32        `protobuf:"varint,16,opt,name=grace_ms,json=graceMs,proto3" json:"grace_ms,omitempty"`
+	EventLog      *EventLog     `protobuf:"bytes,17,opt,name=event_log,json=eventLog,proto3" json:"event_log,omitempty"` // 策略事件紀錄（E20-D007）；省略就是關閉
+	Sources       []*SourceDecl `protobuf:"bytes,18,rep,name=sources,proto3" json:"sources,omitempty"`                   // 這個 session 用到的 MD 實作（E24-D002）；沒有就全部用內建
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -284,6 +285,13 @@ func (x *SessionSpec) GetGraceMs() uint32 {
 func (x *SessionSpec) GetEventLog() *EventLog {
 	if x != nil {
 		return x.EventLog
+	}
+	return nil
+}
+
+func (x *SessionSpec) GetSources() []*SourceDecl {
+	if x != nil {
+		return x.Sources
 	}
 	return nil
 }
@@ -469,6 +477,7 @@ type FeedDecl struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Feed          string                 `protobuf:"bytes,1,opt,name=feed,proto3" json:"feed,omitempty"`                               // 正規 feed key（<topic>.<UniversalTicker>）。載入邊界才解成 UID
 	MdInstance    string                 `protobuf:"bytes,2,opt,name=md_instance,json=mdInstance,proto3" json:"md_instance,omitempty"` // API 驗證後填入
+	Source        string                 `protobuf:"bytes,3,opt,name=source,proto3" json:"source,omitempty"`                           // SourceDecl.name；空的是內建的 mftiko-md-conn（E24-D002）
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -517,6 +526,99 @@ func (x *FeedDecl) GetMdInstance() string {
 	return ""
 }
 
+func (x *FeedDecl) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+// 一個 MD 的實作：照 PROTOCOL §13 寫的程式。形狀同 StrategyRef 加 params；MD agent 不解讀 params，也不看 feed 的 venue 與
+// topic（E24-D003）。同一個 MD instance 上 id 相同的宣告共用一個 worker。
+type SourceDecl struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`                 // spec 內唯一，^[a-z0-9][a-z0-9_-]{0,63}$；FeedDecl.source 引用它
+	Id            string                 `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`                     // source_id，16 個小寫 hex。API 建立 session 時算，其他元件只抄（E24-D003）
+	Code          string                 `protobuf:"bytes,3,opt,name=code,proto3" json:"code,omitempty"`                 // OCI image digest（"sha256:…"）
+	Repository    string                 `protobuf:"bytes,4,opt,name=repository,proto3" json:"repository,omitempty"`     // 拉取用的 OCI repository，含 host
+	Params        []byte                 `protobuf:"bytes,5,opt,name=params,proto3" json:"params,omitempty"`             // 作者自己的設定，平台不解讀
+	ApiId         int64                  `protobuf:"varint,6,opt,name=api_id,json=apiId,proto3" json:"api_id,omitempty"` // 這個實作要用的交易所憑證（E24-D006）；0 = 不需要
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SourceDecl) Reset() {
+	*x = SourceDecl{}
+	mi := &file_mftiko_session_v1_session_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SourceDecl) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SourceDecl) ProtoMessage() {}
+
+func (x *SourceDecl) ProtoReflect() protoreflect.Message {
+	mi := &file_mftiko_session_v1_session_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SourceDecl.ProtoReflect.Descriptor instead.
+func (*SourceDecl) Descriptor() ([]byte, []int) {
+	return file_mftiko_session_v1_session_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *SourceDecl) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SourceDecl) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *SourceDecl) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *SourceDecl) GetRepository() string {
+	if x != nil {
+		return x.Repository
+	}
+	return ""
+}
+
+func (x *SourceDecl) GetParams() []byte {
+	if x != nil {
+		return x.Params
+	}
+	return nil
+}
+
+func (x *SourceDecl) GetApiId() int64 {
+	if x != nil {
+		return x.ApiId
+	}
+	return 0
+}
+
 type AccountDecl struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	Name       string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -531,7 +633,7 @@ type AccountDecl struct {
 
 func (x *AccountDecl) Reset() {
 	*x = AccountDecl{}
-	mi := &file_mftiko_session_v1_session_proto_msgTypes[5]
+	mi := &file_mftiko_session_v1_session_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -543,7 +645,7 @@ func (x *AccountDecl) String() string {
 func (*AccountDecl) ProtoMessage() {}
 
 func (x *AccountDecl) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_session_v1_session_proto_msgTypes[5]
+	mi := &file_mftiko_session_v1_session_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -556,7 +658,7 @@ func (x *AccountDecl) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountDecl.ProtoReflect.Descriptor instead.
 func (*AccountDecl) Descriptor() ([]byte, []int) {
-	return file_mftiko_session_v1_session_proto_rawDescGZIP(), []int{5}
+	return file_mftiko_session_v1_session_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *AccountDecl) GetName() string {
@@ -598,7 +700,7 @@ type RestartPolicy struct {
 
 func (x *RestartPolicy) Reset() {
 	*x = RestartPolicy{}
-	mi := &file_mftiko_session_v1_session_proto_msgTypes[6]
+	mi := &file_mftiko_session_v1_session_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -610,7 +712,7 @@ func (x *RestartPolicy) String() string {
 func (*RestartPolicy) ProtoMessage() {}
 
 func (x *RestartPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_session_v1_session_proto_msgTypes[6]
+	mi := &file_mftiko_session_v1_session_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -623,7 +725,7 @@ func (x *RestartPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestartPolicy.ProtoReflect.Descriptor instead.
 func (*RestartPolicy) Descriptor() ([]byte, []int) {
-	return file_mftiko_session_v1_session_proto_rawDescGZIP(), []int{6}
+	return file_mftiko_session_v1_session_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *RestartPolicy) GetMode() RestartMode {
@@ -659,7 +761,7 @@ type Limits struct {
 
 func (x *Limits) Reset() {
 	*x = Limits{}
-	mi := &file_mftiko_session_v1_session_proto_msgTypes[7]
+	mi := &file_mftiko_session_v1_session_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -671,7 +773,7 @@ func (x *Limits) String() string {
 func (*Limits) ProtoMessage() {}
 
 func (x *Limits) ProtoReflect() protoreflect.Message {
-	mi := &file_mftiko_session_v1_session_proto_msgTypes[7]
+	mi := &file_mftiko_session_v1_session_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -684,7 +786,7 @@ func (x *Limits) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Limits.ProtoReflect.Descriptor instead.
 func (*Limits) Descriptor() ([]byte, []int) {
-	return file_mftiko_session_v1_session_proto_rawDescGZIP(), []int{7}
+	return file_mftiko_session_v1_session_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Limits) GetMemoryMb() uint32 {
@@ -719,7 +821,7 @@ var File_mftiko_session_v1_session_proto protoreflect.FileDescriptor
 
 const file_mftiko_session_v1_session_proto_rawDesc = "" +
 	"\n" +
-	"\x1fmftiko/session/v1/session.proto\x12\x11mftiko.session.v1\x1a mftiko/session/v1/selector.proto\"\xd6\x06\n" +
+	"\x1fmftiko/session/v1/session.proto\x12\x11mftiko.session.v1\x1a mftiko/session/v1/selector.proto\"\x8f\a\n" +
 	"\vSessionSpec\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12B\n" +
 	"\x06labels\x18\x02 \x03(\v2*.mftiko.session.v1.SessionSpec.LabelsEntryR\x06labels\x12D\n" +
@@ -737,7 +839,8 @@ const file_mftiko_session_v1_session_proto_rawDesc = "" +
 	"\x06inputs\x18\r \x03(\v2\x1c.mftiko.session.v1.InputDeclR\x06inputs\x12$\n" +
 	"\x0erecv_window_ms\x18\x0e \x01(\rR\frecvWindowMs\x12\x19\n" +
 	"\bgrace_ms\x18\x10 \x01(\rR\agraceMs\x128\n" +
-	"\tevent_log\x18\x11 \x01(\v2\x1b.mftiko.session.v1.EventLogR\beventLog\x1a9\n" +
+	"\tevent_log\x18\x11 \x01(\v2\x1b.mftiko.session.v1.EventLogR\beventLog\x127\n" +
+	"\asources\x18\x12 \x03(\v2\x1d.mftiko.session.v1.SourceDeclR\asources\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"=\n" +
@@ -755,11 +858,22 @@ const file_mftiko_session_v1_session_proto_rawDesc = "" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12\x1e\n" +
 	"\n" +
 	"repository\x18\x03 \x01(\tR\n" +
-	"repository\"?\n" +
+	"repository\"W\n" +
 	"\bFeedDecl\x12\x12\n" +
 	"\x04feed\x18\x01 \x01(\tR\x04feed\x12\x1f\n" +
 	"\vmd_instance\x18\x02 \x01(\tR\n" +
-	"mdInstance\"t\n" +
+	"mdInstance\x12\x16\n" +
+	"\x06source\x18\x03 \x01(\tR\x06source\"\x93\x01\n" +
+	"\n" +
+	"SourceDecl\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x0e\n" +
+	"\x02id\x18\x02 \x01(\tR\x02id\x12\x12\n" +
+	"\x04code\x18\x03 \x01(\tR\x04code\x12\x1e\n" +
+	"\n" +
+	"repository\x18\x04 \x01(\tR\n" +
+	"repository\x12\x16\n" +
+	"\x06params\x18\x05 \x01(\fR\x06params\x12\x15\n" +
+	"\x06api_id\x18\x06 \x01(\x03R\x05apiId\"t\n" +
 	"\vAccountDecl\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x15\n" +
 	"\x06api_id\x18\x02 \x01(\x03R\x05apiId\x12\x1f\n" +
@@ -799,7 +913,7 @@ func file_mftiko_session_v1_session_proto_rawDescGZIP() []byte {
 }
 
 var file_mftiko_session_v1_session_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_mftiko_session_v1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_mftiko_session_v1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_mftiko_session_v1_session_proto_goTypes = []any{
 	(DesiredState)(0),     // 0: mftiko.session.v1.DesiredState
 	(RestartMode)(0),      // 1: mftiko.session.v1.RestartMode
@@ -808,29 +922,31 @@ var file_mftiko_session_v1_session_proto_goTypes = []any{
 	(*InputDecl)(nil),     // 4: mftiko.session.v1.InputDecl
 	(*StrategyRef)(nil),   // 5: mftiko.session.v1.StrategyRef
 	(*FeedDecl)(nil),      // 6: mftiko.session.v1.FeedDecl
-	(*AccountDecl)(nil),   // 7: mftiko.session.v1.AccountDecl
-	(*RestartPolicy)(nil), // 8: mftiko.session.v1.RestartPolicy
-	(*Limits)(nil),        // 9: mftiko.session.v1.Limits
-	nil,                   // 10: mftiko.session.v1.SessionSpec.LabelsEntry
-	(*SelectorDecl)(nil),  // 11: mftiko.session.v1.SelectorDecl
+	(*SourceDecl)(nil),    // 7: mftiko.session.v1.SourceDecl
+	(*AccountDecl)(nil),   // 8: mftiko.session.v1.AccountDecl
+	(*RestartPolicy)(nil), // 9: mftiko.session.v1.RestartPolicy
+	(*Limits)(nil),        // 10: mftiko.session.v1.Limits
+	nil,                   // 11: mftiko.session.v1.SessionSpec.LabelsEntry
+	(*SelectorDecl)(nil),  // 12: mftiko.session.v1.SelectorDecl
 }
 var file_mftiko_session_v1_session_proto_depIdxs = []int32{
-	10, // 0: mftiko.session.v1.SessionSpec.labels:type_name -> mftiko.session.v1.SessionSpec.LabelsEntry
+	11, // 0: mftiko.session.v1.SessionSpec.labels:type_name -> mftiko.session.v1.SessionSpec.LabelsEntry
 	0,  // 1: mftiko.session.v1.SessionSpec.desired_state:type_name -> mftiko.session.v1.DesiredState
 	5,  // 2: mftiko.session.v1.SessionSpec.strategy:type_name -> mftiko.session.v1.StrategyRef
 	6,  // 3: mftiko.session.v1.SessionSpec.feeds:type_name -> mftiko.session.v1.FeedDecl
-	11, // 4: mftiko.session.v1.SessionSpec.selectors:type_name -> mftiko.session.v1.SelectorDecl
-	7,  // 5: mftiko.session.v1.SessionSpec.accounts:type_name -> mftiko.session.v1.AccountDecl
-	8,  // 6: mftiko.session.v1.SessionSpec.restart:type_name -> mftiko.session.v1.RestartPolicy
-	9,  // 7: mftiko.session.v1.SessionSpec.limits:type_name -> mftiko.session.v1.Limits
+	12, // 4: mftiko.session.v1.SessionSpec.selectors:type_name -> mftiko.session.v1.SelectorDecl
+	8,  // 5: mftiko.session.v1.SessionSpec.accounts:type_name -> mftiko.session.v1.AccountDecl
+	9,  // 6: mftiko.session.v1.SessionSpec.restart:type_name -> mftiko.session.v1.RestartPolicy
+	10, // 7: mftiko.session.v1.SessionSpec.limits:type_name -> mftiko.session.v1.Limits
 	4,  // 8: mftiko.session.v1.SessionSpec.inputs:type_name -> mftiko.session.v1.InputDecl
 	3,  // 9: mftiko.session.v1.SessionSpec.event_log:type_name -> mftiko.session.v1.EventLog
-	1,  // 10: mftiko.session.v1.RestartPolicy.mode:type_name -> mftiko.session.v1.RestartMode
-	11, // [11:11] is the sub-list for method output_type
-	11, // [11:11] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	7,  // 10: mftiko.session.v1.SessionSpec.sources:type_name -> mftiko.session.v1.SourceDecl
+	1,  // 11: mftiko.session.v1.RestartPolicy.mode:type_name -> mftiko.session.v1.RestartMode
+	12, // [12:12] is the sub-list for method output_type
+	12, // [12:12] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_mftiko_session_v1_session_proto_init() }
@@ -845,7 +961,7 @@ func file_mftiko_session_v1_session_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_mftiko_session_v1_session_proto_rawDesc), len(file_mftiko_session_v1_session_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   9,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

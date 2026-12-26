@@ -643,6 +643,9 @@ type FeedDeclInput struct {
 
 	// MdInstance 必填，使用者指定（E10-D032）。必須在 topology 裡、平面是 md。
 	MdInstance InstanceName `json:"md_instance"`
+
+	// Source `sources` 裡一項的 `name`（E24-D002）。省略就是內建的實作。
+	Source *string `json:"source,omitempty"`
 }
 
 // FieldError defines model for FieldError.
@@ -911,10 +914,13 @@ type SessionCreate struct {
 	Params *json.RawMessage `json:"params,omitempty"`
 
 	// RecvWindowMs 0 = STS 的預設值（E08-D003）。
-	RecvWindowMs  *int             `json:"recv_window_ms,omitempty"`
-	Restart       *RestartPolicy   `json:"restart,omitempty"`
-	StartTimeoutS *int             `json:"start_timeout_s,omitempty"`
-	Strategy      StrategySelector `json:"strategy"`
+	RecvWindowMs *int           `json:"recv_window_ms,omitempty"`
+	Restart      *RestartPolicy `json:"restart,omitempty"`
+
+	// Sources 這個 session 用到的 MD 實作（E24-D002）。每一項至少要有一個 feed 以 `source` 引用。
+	Sources       *[]SourceSelector `json:"sources,omitempty"`
+	StartTimeoutS *int              `json:"start_timeout_s,omitempty"`
+	Strategy      StrategySelector  `json:"strategy"`
 
 	// StsInstance 必填，使用者指定（E10-D032）。必須在 topology 裡、平面是 sts。
 	StsInstance InstanceName `json:"sts_instance"`
@@ -1029,6 +1035,7 @@ type SessionSpecView struct {
 	Params        json.RawMessage `json:"params"`
 	RecvWindowMs  int             `json:"recv_window_ms"`
 	Restart       RestartPolicy   `json:"restart"`
+	Sources       []SourceDecl    `json:"sources"`
 	StartTimeoutS int             `json:"start_timeout_s"`
 	Strategy      StrategyRef     `json:"strategy"`
 }
@@ -1045,6 +1052,43 @@ type SessionStatus struct {
 	RestartCount int            `json:"restart_count"`
 	StateOut     *StateSnapshot `json:"state_out,omitempty"`
 	UpdatedAt    time.Time      `json:"updated_at"`
+}
+
+// SourceDecl spec 裡的一個 MD 實作。tag 已解析成 digest。
+type SourceDecl struct {
+	// ApiId API 隨機配發，1 到 2⁵³−1（E10-D008）。
+	ApiId  *APIIDValue `json:"api_id,omitempty"`
+	Digest Digest      `json:"digest"`
+
+	// Id `source_id`，16 個小寫 hex：`repository`、`digest`、`params`、`api_id` 的 SHA-256 前段（E24-D003）。
+	// 行情的 subject 與 MD worker 的 key 都帶它。
+	Id         string           `json:"id"`
+	Name       string           `json:"name"`
+	Params     *json.RawMessage `json:"params,omitempty"`
+	Repository string           `json:"repository"`
+}
+
+// SourceSelector 一個 MD 的實作：照 PROTOCOL §13 寫的程式。feed 以 `source` 指名；沒有指名的 feed 用內建的實作。
+// 同一個 MD instance 上，`repository`、解析出的 digest、`params`、`api_id` 都相同的宣告共用一個 worker（E24-D003）。
+type SourceSelector struct {
+	// ApiId 這個實作要用的交易所憑證，是帳號資源的 `api_id`（E24-D006）。不需要就省略。
+	ApiId *APIIDValue `json:"api_id,omitempty"`
+
+	// Name spec 內唯一。
+	//
+	// Example: sbe
+	Name string `json:"name"`
+
+	// Params 作者自己的設定，平台不解讀。API 存成緊湊的 JSON bytes，不重排 key。
+	Params *json.RawMessage `json:"params,omitempty"`
+
+	// Ref tag 或 digest。tag 由 API 解析成 digest 再寫進 spec（E09-D034）。API 讀 manifest，`kind` 必須是 md.conn。
+	Ref string `json:"ref"`
+
+	// Repository 完整路徑（registry host 加路徑）。必須在 allow 清單裡，與策略相同（E10-D122）。
+	//
+	// Example: registry.example/desk/binance-sbe-md
+	Repository string `json:"repository"`
 }
 
 // StateSnapshot defines model for StateSnapshot.

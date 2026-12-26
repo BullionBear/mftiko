@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -83,7 +84,11 @@ func (s *Server) specView(spec *sessionv1.SessionSpec) apiv1.SessionSpecView {
 	}
 	feeds := make([]apiv1.FeedDeclInput, 0, len(spec.GetFeeds()))
 	for _, f := range spec.GetFeeds() {
-		feeds = append(feeds, apiv1.FeedDeclInput{Feed: f.GetFeed(), MdInstance: f.GetMdInstance()})
+		decl := apiv1.FeedDeclInput{Feed: f.GetFeed(), MdInstance: f.GetMdInstance()}
+		if name := f.GetSource(); name != "" {
+			decl.Source = &name
+		}
+		feeds = append(feeds, decl)
 	}
 	accounts := make([]apiv1.AccountDecl, 0, len(spec.GetAccounts()))
 	for _, a := range spec.GetAccounts() {
@@ -126,7 +131,25 @@ func (s *Server) specView(spec *sessionv1.SessionSpec) apiv1.SessionSpecView {
 		StartTimeoutS: int(spec.GetStartTimeoutS()),
 		RecvWindowMs:  int(spec.GetRecvWindowMs()),
 		GraceMs:       int(spec.GetGraceMs()),
+		Sources:       sourcesView(spec.GetSources()),
 	}
+}
+
+// sourcesView is never null: a session that declares none has an empty list, like inputs.
+func sourcesView(decls []*sessionv1.SourceDecl) []apiv1.SourceDecl {
+	out := make([]apiv1.SourceDecl, 0, len(decls))
+	for _, d := range decls {
+		v := apiv1.SourceDecl{Name: d.GetName(), Id: d.GetId(), Digest: d.GetCode(), Repository: d.GetRepository()}
+		if len(d.GetParams()) > 0 {
+			p := json.RawMessage(d.GetParams())
+			v.Params = &p
+		}
+		if id := d.GetApiId(); id != 0 {
+			v.ApiId = &id
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 func (s *Server) strategyIDForPath(path string) *string {

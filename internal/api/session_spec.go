@@ -226,6 +226,9 @@ func (s *Server) structural(req apiv1.SessionCreate) fieldList {
 			s.checkInstance(f.MdInstance, p+"/md_instance", state.PlaneMD, &fields)
 		}
 	}
+	if req.Sources != nil && len(*req.Sources) > 0 {
+		fields.add("/sources", "is not accepted yet") // E24-06 (#578)
+	}
 	seenAcct := map[int64]struct{}{}
 	if req.Accounts != nil {
 		for i, a := range *req.Accounts {
