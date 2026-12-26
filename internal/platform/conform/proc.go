@@ -20,6 +20,9 @@ import (
 	"github.com/BullionBear/mftiko/contract/wire/frame"
 )
 
+// drainWait is how long the frames of an ended worker are waited for.
+const drainWait = 2 * time.Second
+
 // outputMax is how much of a worker's output is kept: enough to look for a leaked secret.
 const outputMax = 4 << 20
 
@@ -73,11 +76,17 @@ func Start(argv, env []string) (*Proc, error) {
 		return nil, fmt.Errorf("conformance: start worker: %w", err)
 	}
 	p := &Proc{cmd: cmd, ctl: ours, wr: frame.NewWriter(ours), done: make(chan struct{}), wake: make(chan struct{})}
-	go p.read()
+	read := make(chan struct{})
+	go func() { p.read(); close(read) }()
 	go func() {
 		p.drain(output)
 		output.Close()
 		cmd.Wait() //nolint:errcheck // the state says how it ended
+		// What the worker sent last may still be in the socket. A child it left behind can hold the socket open.
+		select {
+		case <-read:
+		case <-time.After(drainWait):
+		}
 		p.mu.Lock()
 		st := cmd.ProcessState.Sys().(syscall.WaitStatus)
 		p.code = st.ExitStatus()

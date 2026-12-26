@@ -2,6 +2,7 @@ package conn
 
 import (
 	"bufio"
+	"github.com/BullionBear/mftiko/sdk/md"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -35,7 +36,7 @@ func TestReportBusUp(t *testing.T) {
 	defer srv.Close()
 	url := "ws" + strings.TrimPrefix(srv.URL, "http")
 
-	bus := NewBus(true)
+	bus := md.NewBus(true)
 	peer, workerEnd := net.Pipe()
 	deadline := time.Now().Add(15 * time.Second)
 	_ = peer.SetDeadline(deadline)

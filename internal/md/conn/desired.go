@@ -446,7 +446,7 @@ func (c *Conn) Ack(id uint64, err error) {
 			}
 		}
 		if c.noteObserved(acked, true) {
-			c.statusDirty = true
+			c.setStatusLocked()
 		}
 		c.poke()
 		return
@@ -463,7 +463,7 @@ func (c *Conn) Ack(id uint64, err error) {
 			gone = append(gone, ch)
 		}
 		if c.noteObserved(gone, false) {
-			c.statusDirty = true
+			c.setStatusLocked()
 		}
 		c.poke()
 	}

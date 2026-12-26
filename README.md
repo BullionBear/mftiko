@@ -20,6 +20,7 @@ internal/                 ① the planes, private
   sym/                    symbol service: one logic layer, served over NATS (symnats/, the internal planes) and gRPC (symgrpc/, contract S for outside clients)
   controller/             controller: pure decisions, daemon/ campaigns and writes
 sdk/                      ② Go strategy SDK, the reference implementation of PROTOCOL §9; depends on contract only
+sdk/md/                   ② Go library for MD workers (PROTOCOL §13); optional, and not linked by the strategy SDK
 contract/                 ③ what both ends compile against; source of truth is docs/PROTOCOL.md
   proto/mftiko/<pkg>/v1/  protobuf contracts
   gen/                    generated Go (make proto, make openapi; committed, do not edit)

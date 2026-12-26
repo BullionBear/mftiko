@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/BullionBear/mftiko/sdk/md"
 	"os"
 	"os/signal"
 	"strconv"
@@ -70,8 +71,8 @@ func run() int {
 	// Connect returned, so the bus starts up. Handlers only flip it. Reconnect
 	// reports up immediately and does not change ReconnectBufSize (E12-D065).
 	// The book can lag that by a few seconds.
-	bus := conn.NewBus(true)
-	conn.BindBus(bus, nc.OnDisconnect, nc.OnReconnect)
+	bus := md.NewBus(true)
+	md.BindBus(bus, nc.OnDisconnect, nc.OnReconnect)
 
 	restOverrides, err := conn.RESTOverridesFromEnv()
 	if err != nil {
