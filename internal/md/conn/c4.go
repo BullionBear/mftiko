@@ -19,6 +19,9 @@ import (
 // Contract is the C5 contract this worker speaks (PROTOCOL §5.2, §6.2).
 const Contract = "mdctl.v1"
 
+// Contracts is Hello.contracts, the same list as the artifact's manifest (PROTOCOL §13.3, E24-D017).
+func Contracts() []string { return []string{"worker.v1", Contract, "md.v1"} }
+
 const exitInit = c4.ExitInit // PROTOCOL §5.3, INIT_FAILED
 
 // ServeConfig is the process around one C4 connection. Lookup and Publish come from the
@@ -73,7 +76,7 @@ func Serve(ctx context.Context, rw io.ReadWriteCloser, cfg ServeConfig) int {
 			p.closeSymbols()
 		}
 	}()
-	return c4.Serve(ctx, rw, c4.Config{Kind: "conn", Contract: Contract, Release: cfg.Release, Log: p.logC4}, p)
+	return c4.Serve(ctx, rw, c4.Config{Kind: "conn", Contract: Contract, Contracts: Contracts(), Release: cfg.Release, Log: p.logC4}, p)
 }
 
 // logC4 is where the C4 lifecycle logs.
