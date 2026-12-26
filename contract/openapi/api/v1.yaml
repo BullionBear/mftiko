@@ -9,13 +9,15 @@
 # still /api/v1. The oasdiff ERR lines are in api-v1-err-ignore.txt.
 # 2.4.0 adds td_pubkey_unavailable (E21-D039, E21-D041). Compatible: one ErrorCode.
 # 3.2.0 adds optional query api_id on GET /session-records (E21-D069–E21-D072). Compatible.
+# 3.4.0 adds sources and FeedDecl.source to sessions, and worker and exchange to accounts (E24-D002, E24-D023,
+# E24-D024). Compatible: optional request fields and response fields.
 # The oasdiff response-property-enum-value-added lines are in api-v1-err-ignore.txt.
 # oasdiff ignores only the lines in contract/openapi/api-v1-err-ignore.txt.
 # console 與 CLI 只認這份契約，不認平台的 proto（E10-D002）。
 openapi: 3.0.3
 info:
   title: mftiko API
-  version: 3.3.0
+  version: 3.4.0
   description: |
     mftiko API server 的對外契約（DECISIONS E10-D001、E10-D002）。
 

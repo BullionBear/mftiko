@@ -61,6 +61,7 @@ examples/md/              MD workers written to PROTOCOL §13: go, python (no mf
 examples/td/paper/        a TD worker written to PROTOCOL §14 with only contract; its exchange is simulated in the process
 migrations/               PostgreSQL schema: NNNN_name.up.sql / .down.sql, embedded into mftiko-migrate
 deploy/dev/               local development services (PostgreSQL, etcd, NATS, registry), SYM with gRPC on 127.0.0.1:7450, mftiko-api serving the console, the controller and sts1; Alloy, Loki, Prometheus and Alertmanager for alerts; Prometheus also scrapes mftiko-latency-exporter (E17-D006)
+deploy/open/              end-to-end test: sessions on declared MD and TD workers, with every server a process of its own
 deploy/accept/            MD, TD and end-to-end acceptance against a venue's testnet: compose stack, accept.sh, runbook
 web/                      SvelteKit console (single-page app served by mftiko-api); e2e/ is the Playwright smoke
 docs/                     DECISIONS.md, PROTOCOL.md, runbook.md (alerts and operations), operations.md (reference), release.md, cli.md

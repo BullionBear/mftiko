@@ -1,6 +1,6 @@
 # Binance 現貨的 SBE 行情
 
-自訂 MD worker 的完整例子（E24-10、[PROTOCOL §13](../../../docs/PROTOCOL.md#13-md-worker-的實作契約草案e24)）：以 Binance 的 [SBE Market Data Streams](https://github.com/binance/binance-spot-api-docs/blob/master/sbe-market-data-streams.md) 取代一般的 WS。商品與事件跟內建的一樣，策略只要在 feed 寫上 `source`，程式不用改。
+自訂 MD worker 的完整例子（E24-10、[PROTOCOL §13](../../../docs/PROTOCOL.md#13-md-worker-的實作契約e24)）：以 Binance 的 [SBE Market Data Streams](https://github.com/binance/binance-spot-api-docs/blob/master/sbe-market-data-streams.md) 取代一般的 WS。商品與事件跟內建的一樣，策略只要在 feed 寫上 `source`，程式不用改。
 
 | topic | stream | 說明 |
 |---|---|---|
