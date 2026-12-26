@@ -19,12 +19,14 @@ import (
 
 	"github.com/rs/zerolog"
 
+	mdctlv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/mdctl/v1"
 	"github.com/BullionBear/mftiko/exchange/all"
 	"github.com/BullionBear/mftiko/internal/md/agent"
 	mdconn "github.com/BullionBear/mftiko/internal/md/conn"
 	"github.com/BullionBear/mftiko/internal/platform/agent/latest"
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
+	"github.com/BullionBear/mftiko/internal/platform/natsdev"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 	"github.com/BullionBear/mftiko/pkg/logger"
 )
@@ -43,6 +45,8 @@ func main() {
 	creds := flag.String("nats-creds", os.Getenv("MFTIKO_NATS_CREDS"), "NATS user credentials file (default $MFTIKO_NATS_CREDS)")
 	endpoints := flag.String("endpoints", "", "JSON object of venue to websocket URL override")
 	restEndpoints := flag.String("rest-endpoints", "", "JSON object of venue to REST URL override for the conn worker's depth snapshot")
+	natsAccount := flag.String("nats-account", "", "the MFTIKO account's public key; required with -source-signing-key")
+	sourceKey := flag.String("source-signing-key", "", "seed file of this instance's source signing key, which signs the NATS user of each declared source (E24-D005); empty runs only the built-in worker")
 	linger := flag.Duration("linger", agent.DefaultLinger, "how long an atom with no owners stays subscribed")
 	logRetainDays := flag.Int("log-retain-days", 7, "days to keep logs of worker keys that no longer appear")
 	flag.Parse()
@@ -58,7 +62,7 @@ func main() {
 		log.Error().Err(err).Msg("exit")
 		os.Exit(1)
 	}
-	if err := run(ctx, *instance, *topology, *password, *workDir, *shim, worker, *natsURL, *creds, *endpoints, *restEndpoints, *linger, *logRetainDays, log); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, *instance, *topology, *password, *workDir, *shim, worker, *natsURL, *creds, *endpoints, *restEndpoints, *linger, *logRetainDays, sourceFlags{account: *natsAccount, key: *sourceKey}, log); err != nil && !errors.Is(err, context.Canceled) {
 		log.Error().Err(err).Msg("exit")
 		os.Exit(1)
 	}
@@ -71,7 +75,7 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-func run(ctx context.Context, instance, topology, password, workDir, shimPath string, worker latest.Launcher, natsURL, creds, endpoints, restEndpoints string, linger time.Duration, logRetainDays int, log zerolog.Logger) error {
+func run(ctx context.Context, instance, topology, password, workDir, shimPath string, worker latest.Launcher, natsURL, creds, endpoints, restEndpoints string, linger time.Duration, logRetainDays int, src sourceFlags, log zerolog.Logger) error {
 	retain, err := retainFor(logRetainDays)
 	if err != nil {
 		return err
@@ -110,6 +114,10 @@ func run(ctx context.Context, instance, topology, password, workDir, shimPath st
 		}
 		workerEnv = append(workerEnv, mdconn.EnvRESTOverrides+"="+v)
 	}
+	sourceCreds, err := src.creds()
+	if err != nil {
+		return err
+	}
 	reg := all.Registry()
 	host, err := os.Hostname()
 	if err != nil || host == "" {
@@ -121,8 +129,32 @@ func run(ctx context.Context, instance, topology, password, workDir, shimPath st
 		WorkDir: workDir, Shim: shimPath, Worker: worker,
 		WorkerEnv: workerEnv,
 		Markets:   agent.MarketsFrom(reg), Overrides: overrides,
+		SourceEnv: []string{"MFTIKO_NATS_URL=" + natsURL}, SourceCreds: sourceCreds,
 		Linger: linger, LogRetain: retain, Release: buildinfo.Version, Log: log,
 	})
+}
+
+// sourceFlags are what declared sources need besides the built-in worker's settings (E24-D002).
+type sourceFlags struct {
+	account, key string
+}
+
+// creds signs one NATS user per spawn of a declared source, or is nil when the instance has no key for it.
+func (f sourceFlags) creds() (agent.SourceCreds, error) {
+	if f.key == "" {
+		return nil, nil
+	}
+	signer, err := natsdev.LoadSourceSigner(f.account, f.key)
+	if err != nil {
+		return nil, err
+	}
+	return func(id string) (*mdctlv1.NatsCredentials, error) {
+		token, seed, inbox, err := signer.Source(id)
+		if err != nil {
+			return nil, err
+		}
+		return &mdctlv1.NatsCredentials{UserJwt: token, Seed: seed, InboxPrefix: inbox}, nil
+	}, nil
 }
 
 // retainFor converts -log-retain-days. Fewer than 1 day, and a duration that does not fit, are rejected (E12-D041).

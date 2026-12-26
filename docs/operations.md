@@ -43,7 +43,7 @@
 
 - host binary 在 `/opt/mftiko/releases/<tag>/`，`/opt/mftiko/current` 指到現用的一版。安裝、換版與清理用 tarball 裡的 `bin/mftiko-release`（E12-D022–E12-D026，[release.md](release.md)）。
 - shim 與 worker 沿用 agent 的使用者。TD 的 seal key 只有 `mftiko-td` 讀得到。
-- `/etc/mftiko/<服務>/` 是 `root:<使用者>` 0750；設定檔 0640；祕密檔（NATS creds、signing key、seal key、registry 的 config.json、API 的 `log-token`、SYM 的 `grpc-tokens`）0600，屬服務的使用者。STS 主機上只有 log token 的 SHA-256，放在 env（[session log 端點](#session-log-端點)）。
+- `/etc/mftiko/<服務>/` 是 `root:<使用者>` 0750；設定檔 0640；祕密檔（NATS creds、signing key（含 md-agent 的 source signing key）、seal key、registry 的 config.json、API 的 `log-token`、SYM 的 `grpc-tokens`）0600，屬服務的使用者。STS 主機上只有 log token 的 SHA-256，放在 env（[session log 端點](#session-log-端點)）。
 - etcd 密碼放在 `/etc/mftiko/<服務>/env`（0600，root），以 `EnvironmentFile=` 帶進 `MFTIKO_ETCD_PASSWORD`。不用 `LoadCredential=`：unit 停下時那個目錄會被刪，agent 停下後還在跑的 worker 就讀不到 creds 了。instance、registry、NATS 也在這份 env，見下方 systemd。
 - 改祕密就改檔案，路徑不變，再重啟 unit。
 - 同一個使用者底下，策略讀得到 sts-agent 的祕密檔與 shim 的環境，一期接受（E12-D004）。
@@ -89,6 +89,7 @@ agent 的 unit 另外：
 | 三種 agent | `MFTIKO_REGISTRY_CREDS`（可省略） | 空的就是匿名；有帳密時是一份 Docker `config.json`，多個 host 各一筆 `auths`，0600，屬該使用者 |
 | md-agent | `NATS_URL`、`MFTIKO_NATS_CREDS` | creds 檔 `/etc/mftiko/md-agent/nats.creds` |
 | md-agent | `MFTIKO_MD_ENDPOINTS`、`MFTIKO_MD_REST_ENDPOINTS`（可省略） | 空的就是交易所預設 URL；有覆寫時是 JSON 檔的路徑 |
+| md-agent | `MFTIKO_NATS_ACCOUNT`、`MFTIKO_MD_SOURCE_KEY`（可省略） | 開啟自訂 MD（session spec 的 `sources`）才要。account 的公鑰，與種子檔 `/etc/mftiko/md-agent/source-signing.nk`（`mftiko-nats-dev` 的 `keys/md-source-{inst}.nk`）的路徑。這把金鑰只簽得出這個 instance 的自訂 worker（E24-D005）；省略就只跑內建，宣告的 feed 回 `sources_not_enabled` |
 | td-agent、sts-agent | `NATS_URL`、`MFTIKO_NATS_ACCOUNT` | account 的公鑰。簽章種子是固定路徑 `/etc/mftiko/<服務>/nats-signing.nk` |
 | td-agent | `MFTIKO_TD_ENDPOINTS`、`MFTIKO_TD_REST_ENDPOINTS`（可省略） | 同 MD，空的就是預設 |
 | sts-agent | `MFTIKO_STS_DATA_REPOSITORY`（可省略） | 資料 artifact 的完整路徑 `host/path`，`state_out` 推到這裡。空的表示 session 結束後非空的 volume 留在主機上、不推；設好之後重啟 sts-agent 才會推（E09-D100）。推送要有這個 repository 的寫入權限 |
@@ -1066,6 +1067,18 @@ mftiko-migrate up
 5. `mftiko-retire-clean -in <部署 JSON> -instance <inst>`，密碼是該 instance 的 etcd 密碼（`-etcd-password` 或 `$MFTIKO_ETCD_PASSWORD`）。它以該使用者刪 W1 屬於它的 key。spec、demand、account、scope 與 `/retired/{inst}` 留著。條件不滿足就停，不刪。
 6. `mftiko-etcd-roles -drop <inst>` 只印命令。以 root 在該 region 執行印出的 `user revoke-role`、`user delete`、`role delete`。
 7. 這個名字不能再用。同名 agent 看到 marker 就退出，不參選。
+
+## 開啟自訂 MD
+
+讓一個 MD instance 能跑 session spec 的 `sources`（E24-D002）。沒做的 instance 只跑內建，宣告的 feed 回 `sources_not_enabled`；內建不受影響。
+
+1. **產生金鑰。** 對既有的 NATS 目錄再跑一次 `mftiko-nats-dev -out <目錄> -md-inst <inst>`。既有的金鑰沿用，多出 `keys/md-source-<inst>.nk`，account JWT（`resolver/<account>.jwt`）多一把 scoped signing key。
+2. **換 account JWT。** 把 `resolver/<account>.jwt` 裝到 NATS 主機的 resolver 目錄，重啟 nats-server。NATS 是 core pub/sub，重啟期間的行情與訂單事件會漏，各 client 自己重連；挑沒有 session 在跑的時候做。
+3. **裝金鑰。** `keys/md-source-<inst>.nk` 放到 MD 主機的 `/etc/mftiko/md-agent/source-signing.nk`，0600、屬 `mftiko-md`。
+4. **設定並重啟 md-agent。** env 加上 `MFTIKO_NATS_ACCOUNT` 與 `MFTIKO_MD_SOURCE_KEY=/etc/mftiko/md-agent/source-signing.nk`，`systemctl restart mftiko-md-agent`。正在跑的內建 worker 被收養，不會重啟。
+5. **檢查。** `mftiko-nats-dev -check -out <目錄> -url <NATS>` 會簽兩個假的 source，確認它們發不出內建、彼此、別的 instance 的行情，也不能下單。
+
+這把金鑰外洩時，拿到的人能冒充這個 instance 的自訂 MD，碰不到內建行情與帳號。換金鑰：刪掉 `keys/md-source-<inst>.nk` 再從第 1 步做起；用舊金鑰連著的 worker 在 NATS 重啟後連不回來，重啟那些 worker 才會拿到新憑證。
 
 ## 驗收
 
