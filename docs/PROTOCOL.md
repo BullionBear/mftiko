@@ -3212,7 +3212,7 @@ feeds:
 2. 發到 `{feed_prefix}.{topic}.{ticker}`。`feed_prefix` 由 `Init` 給，**不得**自己組（E24-D004）。
 3. 每則訊息是 40 bytes 的 envelope 加 `md.v1.FeedEvent`（§7.1）：
    - `md_ts_ns` 是發佈的時間。SDK 用它丟掉太舊的行情。
-   - `seq` 以 `(feed, conn_epoch)` 計，從 1 起，**必須**連續。換了 `conn_epoch` 就從 1 重來。
+   - `seq` 以 `(feed, conn_epoch)` 計，從 1 起，**必須**連續。換了 `conn_epoch` 就從 1 重來。feed 離開清單又回來而連線沒換，就接著數，不從 1 重來。
    - `digest` 是 payload 的 xxHash64，seed 0。
 4. **每一則都必須帶 `uid`。** 以 `sym` 的 `GetRequest` 查（§7.3），並訂 `sym.v1.changed.{venue}.{category}`：商品下架再上市會換 UID。查不到是 `REJECTED`；`sym` 暫時沒有回應是 `PENDING`。
 5. 數字的單位照 E02-D003，數量是張數乘 `contract_size`。來源沒有的 optional 欄位不設，**不得**填 0 或 NaN。`exch_ts_ns` 是交易所的時間，來源沒給就是 0。
@@ -3235,6 +3235,7 @@ feeds:
 1. 每個 `conn_epoch` 的第一則，以及每次重新同步之後，**必須**是 `reset` 為 true 的完整 book。
 2. 之後是增量：價位對到新的數量，`qty` 是 0 表示刪除。不得漏掉中間的變動；補不回來就重新同步，再送一則 `reset`。
 3. SDK 發現 `seq` 跳號時會來要 `BookSnapshot`。答不出快照的實作**不得**接受這個 topic。
+4. 價位以 `price_tick` 為單位取整數比對，不比浮點數：99.99 與 99.99000000000001 是同一個價位。
 
 ### 13.8 proto 的擴充（草案）
 
@@ -3280,12 +3281,36 @@ message Credentials {
 
 ### 13.9 conformance 測試
 
-`mftiko-conformance -plane md [-json 路徑] -- <worker argv>`（E24-D007），做法與回報格式同 §9.8：黑箱、假 shim、內嵌的 nats-server、假的 SYM。它給一份固定的 feed 清單，由 `params` 告訴 worker 怎麼產生行情；檢查的項目在實作票定，至少涵蓋：
+```
+mftiko-conformance -plane md [-feeds F,F] [-refused F] [-params JSON] [-credentials 檔案]
+                   [-disrupt 指令] [-wait 30s] [-env K=V]... [-json 路徑] -- <worker argv>
+```
 
-- C4 的流程、`Beat`、`Stop`、EOF；
-- 清單的增減、`Applied`、三種狀態；
-- `conn_epoch` 先報再用，`seq` 連續，`digest`、`uid` 正確；
-- `md.view` 的分頁、`not_synced`、`unsupported`；
-- book 的 `reset` 與增量，套出來的 book 與 `BookSnapshot` 相同。
+黑箱測試（E24-D007、E24-D019），回報格式與 exit code 同 §9.8。它是假的 shim，加上內嵌的 nats-server（照 `Init` 給的憑證管權限）與 SYM 的替身（表在記憶體裡）。行情由 worker 自己帶來：真的來源，或作者用 `-params` 指過去的模擬器。所以它不判斷價格對不對，只判斷策略、SDK 與 MD agent 能不能依靠這個 worker。
 
-內建的 `mftiko-md-conn` 與 repo 裡的 Python 範例都要通過同一套。
+- `-feeds` 預設是 `trade.Binance_Spot_BTCUSDT,orderbook_delta.Binance_Spot_BTCUSDT`。每一個都要在 `-wait` 之內發出行情。商品的規格由測試給，都是 `TRADABLE`。
+- `-refused` 是 worker 必須拒絕的 feed，預設是不存在的 topic。
+- `-disrupt` 是讓 worker 與來源斷線的 shell 指令，`$WORKER_PID` 是 worker 的 pid。沒給就略過 `reconnect`，回報是 `skip`，不算失敗。
+- `-credentials` 是 `{"key_type","key","secret","passphrase"}` 的檔案，放進 `Init.credentials`。
+
+| 檢查 | 內容 |
+|---|---|
+| `control` | `Hello` 的 `kind` 與 `contracts`；`Init`、`Start` 的 `Done`；`Stage` |
+| `feeds` | 清單上每個 feed 都有狀態；`Applied`；第一個 `conn_epoch`；`-refused` 是 `REJECTED` 且有 `reason` |
+| `envelope` | 版本、`digest`、`md_ts_ns`；`seq` 從 1 起且連續；`conn_epoch` 先報再用 |
+| `events` | `uid`；事件種類與 topic 相符；沒有 NaN 與 Inf |
+| `book` | 每個 `conn_epoch` 的第一則是 `reset` |
+| `snapshot` | `BookSnapshot` 與增量套出來的 book 相同 |
+| `tape` | 順序、分頁、`limit`、`since_ns`；內容與發佈過的相同 |
+| `view` | 其他 topic 回 `unsupported` |
+| `halt` | 商品暫停是 `PENDING` 且有 `reason`，恢復後再發佈 |
+| `relist` | 商品換了 UID 之後，行情帶新的 |
+| `resubscribe` | 移出清單就停止發佈與回答；加回來再發佈 |
+| `reconnect` | 新的 `conn_epoch`；`seq` 從 1；book 重新 `reset`；tape 照實說中斷 |
+| `beat` | 至少每 2.5 秒一次 |
+| `permissions` | 沒有對權限以外的 subject 發佈或訂閱 |
+| `secrets` | stdout、stderr 沒有憑證 |
+| `stop`、`sigterm`、`eof` | 三種結束的方式：`Exiting`、`Stopped`、exit code、期限 |
+| `bad_init` | 看不懂的 `Init` 是 `Done(INIT, false)`、`INIT_FAILED`、exit 10 |
+
+內建的 `mftiko-md-conn` 與 `examples/md/python` 都通過同一套，CI 每次都跑。

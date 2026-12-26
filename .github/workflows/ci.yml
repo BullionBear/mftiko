@@ -210,10 +210,19 @@ jobs:
           "$bin" --version
           echo "MFTIKO_PG_BIN=$bin" >> "$GITHUB_ENV"
 
+      # The MD worker of examples/md/python passes the suite of PROTOCOL §13.9 (E24-D019).
+      - name: Install the Python example's packages
+        if: matrix.shard == 'md-conformance'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install -q -r examples/md/python/requirements-dev.txt
+          echo "MFTIKO_PYTHON=$RUNNER_TEMP/py/bin/python" >> "$GITHUB_ENV"
+
       # Includes the conformance fakeworker violation checks (E08-D034, PROTOCOL §9.8).
       - name: go test -race
         env:
           MFTIKO_REQUIRE_ETCD: "1" # a missing etcd fails the etcd tests instead of skipping them
+          MFTIKO_REQUIRE_PYTHON: "1" # a missing interpreter fails the MD example's test instead of skipping it
           MFTIKO_REQUIRE_PG: "1" # a missing postgres fails the symbol migration tests instead of skipping them
           MFTIKO_REQUIRE_REGISTRY: "1" # a missing registry:2 fails the strategy catalog test instead of skipping it (E10-D061)
           SHARD: ${{ matrix.shard }}

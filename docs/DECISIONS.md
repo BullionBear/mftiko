@@ -5812,6 +5812,17 @@ type API interface {
 - **升級順序是 md-agent、controller、sts-agent、API**。舊的 md-agent 或 controller 不認得 `source`，會當成內建；API 最後升級，宣告就不會在它們之前出現。
 - **console 不加表單，session 頁也不顯示**：宣告寫在 session 檔，比照 inputs（#454 決定不做）。`session show` 在有宣告時多一節 SOURCES：不看它，分不出 feed 用的是哪個實作。
 
+### E24-D019 MD conformance 的做法（E24-07，#579）
+
+- **`mftiko-conformance -plane md` 是黑箱**：假的 shim、內嵌的 nats-server、SYM 的替身接一張記憶體裡的表。平面之間不互相 import（`internal/archtest`），所以替身是另外寫的，由測試逐一比對它與 SYM 自己的服務，回覆要逐 byte 相同。NATS 以真的 scoped 憑證管權限，越權的發佈與訂閱才抓得到。沒寫 `-plane` 就是策略，原本的用法不變。
+- **行情由 worker 自己帶**，不由 `params` 指示 worker 產生固定的行情（修改 §13.9 的草案）。那樣要求每個實作多寫一套測試用的來源，測到的也不是它平常的路徑。代價是這一套不判斷價格對不對，文件寫明。
+- **斷線由作者的指令觸發**（`-disrupt`）：黑箱不知道怎麼切斷別人的連線。沒給就回報 `skip`，不默默當作通過。
+- **每一條規則都有一個故意違反它的 worker**，測試要求被那一項抓到，不是只要求「有東西失敗」。
+- **內建的 worker 也通過同一套**，因此修了兩處：`Hello.contracts` 漏了 `worker.v1` 與 `md.v1`；商品表綁在 `Init` 的 context 上，`deadline_ms` 一到就不再跟著 SYM 更新（目前的 md-agent 不設 `deadline_ms`，沒有發生過）。
+- **price level 以 tick 比對**：內建的 `reset` 由 tick 乘回價格，會出現 99.99000000000001，增量則是交易所的 99.99。
+- **`internal/platform/conform`** 放假 shim、NATS 與報告，之後 TD 的 conformance 共用。
+- Python 範例的套件版本釘在 `examples/md/python/requirements*.txt`。CI 沒有直譯器是失敗，不是略過；本機沒設 `MFTIKO_PYTHON` 就略過。
+
 ### E00-D006 專案分三塊，加上獨立的 exchange
 
 | 塊 | 內容 | 位置 | 可見性 |
