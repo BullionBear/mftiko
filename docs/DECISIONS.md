@@ -5855,6 +5855,59 @@ type API interface {
 - **book 的同步與換手沒有搬進 `sdk/md`**（E24-D021 留下的問題）：跟內建的共同處只有「先緩衝、拿快照、補上」這個順序，斷號的規則與限流都是交易所的。等有第二個自訂實作再看。
 - 沒有對真的 Binance 跑過，需要使用者的 key。官方文件沒寫明、靠假設的三件事列在它的 README。
 
+### E24-D023 帳號上的 `worker`（E24-11，#583）
+
+- **帳號加一個選填的 `worker`：`repository`、`ref`、`params`。** API 把 `ref` 解析成 digest，存 `repository`、`code`、`params`，投影進 `state.v1.Account.worker`。沒有 `worker` 的帳號照舊跑內建的。這是 E24-D011 的欄位，包成一個物件，跟 session 檔的 `sources` 同一種寫法。
+- API 檢查 `repository` 在 allow 清單、manifest 的 `kind` 是 `td.account`、`contracts` 含 `worker.v1`、`tdctl.v1`、`td.v1`，跟 `sources` 一樣（E24-D017）。
+- 更新時：省略是不變，`null` 是改回內建。這是 JSON merge patch 的語意；其他欄位沒有 `null` 的用法，不受影響。
+- `params` 是 JSON 物件，原樣放進 `tdctl.v1.InitPayload.params`。它是明文，不放憑證。
+
+### E24-D024 平台不認得的帳號種類（E24-11，#583）
+
+- **`kind` 仍是必填。** 是內建的名字時，檢查照舊：`key_type`、`passphrase`、由 registry 推出的 `exchange`。內建種類也可以帶 `worker`，例如換一個 Binance 的下單程式。
+- **不是內建的名字時，必須另外給 `exchange`**，PMS 要靠它分辨帳戶（E21-D008）。名字與 venue 同樣是 CamelCase ASCII。憑證只檢查 `key` 與 `secret` 不是空的，怎麼解讀由實作決定；`key_type` 仍是 `hmac` 或 `ed25519`，帳號密碼這一類填 `hmac`。
+- 內建種類不收 `exchange`：兩個來源可能不一致。之後平台內建了同名的種類，就以 registry 為準。
+- 不認得的種類可以沒有 `worker`：這樣的帳號只能當 `sources` 的憑證（E24-D006），放進 session 的 `accounts` 時建立就回 400，不等 TD agent 拒絕。
+- 改 `worker` 時不會換種類：`kind` 封在憑證裡，建立之後不能改。
+
+### E24-D025 換版（E24-11，#583）
+
+- **`worker` 變了就是新的 incarnation**，跟換憑證一樣（E06-D008、E06-D016）：停舊的、起新的、recon。交易所上的單不動。中間 `td.order` 沒有 responder，SDK 回 101；新的 incarnation 起來之後，策略以 `Recon` 接上（§9.6）。
+- **artifact 拉好才換。** 新的 digest 還沒準備好時，舊的繼續跑，ack 維持 `READY`，`reason` 寫 `worker_update: <原因>`。拉不下來也一樣：一個壞的 digest 不該讓正在交易的帳號斷線。沒有舊的可以跑時，照 `sources` 的規則回 `PENDING` 或 `REJECTED`（E24-D015）。
+- 不能滾動：同一個帳號同一時間只有一個 worker，兩個同時管同一批單會重複送單。
+
+### E24-D026 要由運維開啟（E24-11，#583）
+
+- **td-agent 加 `-declared-workers`，預設關閉。** 關著時，帶 `worker` 的帳號是 `REJECTED`，`reason` 是 `workers_not_enabled`。
+- 原因：宣告的 worker 與 td-agent 是同一個 OS 使用者，讀得到這台主機的 seal key 與 NATS signing key，也就是這個 instance 上所有帳號的憑證。跟 E24-D012 是同一個前提，但這裡直接是錢，所以要有人明確打開。
+- 執行團隊以外的人寫的 TD 之前，先做 E24-D012 的換 uid。
+- NATS 憑證不用改：本來就是每個帳號一份，只含自己的 `td.order`、`td.view`、`td.evt` 與 SYM（E06-D011）。
+
+### E24-D027 TD worker 的契約是 PROTOCOL §14（E24-11，#583）
+
+- 整理自 §6.3、§7.2，以「作者要做什麼」重寫，衝突時以 §7.2 為準。原本的規則裡，只跟內建 worker 的作法有關的（走 WS 或 REST、`-rate-hold`、90% 的保留）列為建議。
+- **必須遵守的是會讓策略算錯或重複下單的部分**：cloid 冪等、收下才送、結果不明時不重送並且查到有結論、`td.evt` 的 `seq` 與狀態不倒退、recon 是完整的快照、`Start` 完成才服務 `td.order`。
+- 內建 worker 不改行為。它已經符合這一節；不符合的地方以這一節為準另外修。
+
+### E24-D028 TD 的 conformance（E24-11，#583）
+
+- `mftiko-conformance -plane td`，跟 `-plane md` 同一套架構（E24-D019）：假的 shim、管權限的 NATS、SYM 的替身。交易所由 worker 自己帶來：交易所的測試網，或作者的模擬器。
+- 測試真的會下單，所以**沒有預設的商品與價格**：`-symbol`、`-qty`、`-price`（掛得住、不會成交的買價）必填。給了 `-cross` 才測成交。
+- 要動到交易所那一側的檢查用 hook 指令：`-disrupt` 斷私有連線，`-restore` 接回，`-lose` 讓下一筆下單沒有回答。沒給就略過，回報 `skip`，不算失敗。
+- 內建的 worker 以 `exchangetest` 的假交易所跑全部的檢查，CI 每次都跑。
+
+### E24-D029 範例是模擬交易所（E24-11，#583）
+
+- `examples/td/paper`：Go，只用 `contract`，訂單簿在行程裡，不連任何地方。它說明一個 TD worker 最少要做什麼，也能拿來在沒有測試網的商品上試策略。
+- **這次不做 TD 的 library。** 內建 worker 的核心綁著 `exchange.Account`（一次一個 HTTP 請求或一條 WS 的 codec）。IBKR 的 TWS API 不是這種形狀，先抽出來的介面大概不合用。等第一個真的自訂 TD 出現再看共同的部分。
+
+### E24-D030 實作票（E24-11，#583）
+
+- E24-13：`state.v1.Account.worker`、`tdctl.v1.InitPayload.params`、OpenAPI、migration、API、CLI、console。
+- E24-14：td-agent 依帳號的宣告放置 worker。
+- E24-15：TD conformance 與 `examples/td/paper`。
+- E24-12 最後定案。
+
 ### E00-D006 專案分三塊，加上獨立的 exchange
 
 | 塊 | 內容 | 位置 | 可見性 |

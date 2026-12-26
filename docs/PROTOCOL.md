@@ -3329,3 +3329,132 @@ mftiko-conformance -plane md [-feeds F,F] [-refused F] [-params JSON] [-credenti
 - **不留缺口地換連線**：先撥好新的、訂好、對齊之後呼叫 `Link.Take`，feed 從那一刻起由新的連線發佈，`seq` 從 1 重來，book 要先送 `reset`。舊連線之後發的一律丟掉。這樣換的時候 tape 沒有 `gaps`，因為沒有漏；先斷再接的，`gaps` 由 library 記。
 - 一個 feed 不會回到較小的 `conn_epoch`：接手的連線斷掉而舊的還在時，它等下一條連線（E24-D022）。
 - 範例是 `examples/md/go`；接真的交易所、換連線不留缺口的是 `examples/md/binance-sbe`。
+
+## 14. TD worker 的實作契約（草案，E24）
+
+照這一節做就能接自己的交易端，不需要 mftiko 的程式庫（E24-D011、E24-D027）。訊息的定義在 §6.3、§7.2，這裡只寫作者要做什麼。「必須」不做到，策略會算錯部位或重複下單。
+
+### 14.1 宣告
+
+TD 的實作宣告在帳號上，不在 session spec：同一個 `(td_instance, api_id)` 只有一個 worker，多個 session 共用它（E24-D011）。
+
+```yaml
+name: ib-main
+kind: IBKR                 # 不是內建的種類，所以要寫 exchange（E24-D024）
+exchange: IBKR
+exch_account_uid: U1234567
+worker:
+  repository: ghcr.io/desk/ibkr-td
+  ref: v3                  # tag 或 digest，API 解析成 digest 才存
+  params: {host: 10.0.0.5, port: 7497}
+```
+
+- API 檢查 repository 在 allow 清單、manifest 的 `kind` 是 `td.account`、`contracts` 齊全。
+- TD agent 不解讀種類與商品。要能跑，TD instance 必須開啟 `-declared-workers`（E24-D026）。
+- worker key 仍是 `account/{api_id}`。需求、linger、收養、重拉與內建的相同（§6.3）。
+- 換 `worker` 等於換一個 incarnation；新的 artifact 拉好之前，舊的繼續跑（E24-D025）。
+- ack 的 `reason` 除了 §6.3 原有的，另有：
+
+  | 狀態 | `reason` | 意思 |
+  |---|---|---|
+  | `REJECTED` | `workers_not_enabled` | 這個 TD instance 沒有開啟自訂實作 |
+  | `PENDING` | `artifact_pulling`、`artifact_unavailable` | artifact 還沒拉好，也沒有舊的可以跑 |
+  | `REJECTED` | `artifact_…` | 這個 digest 不能用，也沒有舊的可以跑。原因同 §13.1 |
+  | `READY` | `worker_update: <原因>` | 舊的還在跑，新的還沒準備好 |
+
+### 14.2 打包與環境
+
+同 §13.2，但 `kind` 是 `td.account`，`contracts` 包含 `worker.v1`、`tdctl.v1`、`td.v1`。
+
+### 14.3 C4：fd 3
+
+1. frame 與流程同 §5.1、§5.2。`Hello.kind` 是 `account`，`Hello.contracts` 與 manifest 相同。
+2. `Init`：解析 payload、連上 NATS，開始回答 `td.view`（§14.7），回 `Done(INIT, ok)`。設定不合法就 `Done(INIT, false)`，以 `INIT_FAILED` 結束，原因不得帶憑證。
+3. `Start`：連上交易所、跑完第一次 recon，送出 `state` 是 `READY` 的 `Report`，**然後**才回 `Done(START, ok)`、開始服務 `td.order`。連不上就在期限內重試，期間可以送沒有 `state`、只有 `reason` 的 `Report` 說明在等什麼。
+4. `Beat` **必須**每 1 秒一則，由不會被下單或交易所阻塞的執行緒送。超過 10 秒沒有，agent 停掉它再重拉。
+5. `Stop` 或 SIGTERM：停止服務 `td.order`，`Exiting(DONE)`、`Stopped(true)`、exit 0，在 `grace_ms` 內完成。**不得**因此撤單：單屬於策略。
+6. fd 3 讀到 EOF：shim 已經不在，**必須**自己結束。
+7. 重試也沒有用的結束，`Exiting.reason` 用這幾個字串，agent 就不重拉，ack 是 `REJECTED`：`auth`（交易所拒絕憑證）、`hedge_mode`（帳號是雙向持倉）、`kind_unsupported`。其他原因會以退避重拉，連續 10 次之後放棄。
+
+### 14.4 C5：`tdctl.v1`
+
+1. `InitPayload` 給 `api_id`、`kind`、`td_instance`、`credentials`、`nats`，以及宣告的 `params`。`rest_url`、`stream_url`、`simulated` 是這個 instance 依種類設定的 host，沒有設定就是空的，用自己的預設。
+2. `Report` 是**完整快照**，有變化就送：`state`、`reason`、`reconciled_at_ns`、`first_submit_ns`。每次 recon 都送一則。
+3. `first_submit_ns` 是這個 incarnation 下過單的商品與第一次下單的時間。一個商品的第一筆單，**必須**先送出含它的 `Report` 再送單：PMS 從那個時間開始對帳（E21-D009）。`Report` 送不出去不擋單。
+4. `Live` 目前沒有內容，收到照樣回 `Applied`。
+
+### 14.5 C6：`td.order.{td_instance}.{api_id}`
+
+回覆只有「收下了」與「本地拒絕」。收下的單，之後的一切都從 `td.evt` 說；本地拒絕的，什麼都沒送出，也**不得**發 `td.evt`。
+
+**下單：**
+
+1. **`client_order_id` 是冪等的 key。** 同一個 incarnation 裡見過的：內容相同就回原本那一則回覆，內容不同回 106。兩種都**不得**再送一次。原本是本地拒絕的，再送仍是同一個拒絕。至少記住最近 24 小時或 10 萬筆，先到者；過期之後，還活著的單仍不得重送。
+2. 內容比 `uid`、`side`、`order_type`、`qty`、`quote_qty`、`price`、`tif`、`reduce_only`、`params`，不比 `session_id` 與 `recv_window_ms`。數量與價格以商品的刻度比，不比浮點數。
+3. recon 取回的活單也算見過：重疊的欄位相同回 `accepted`。
+4. `client_order_id` 是不透明的字串，不解碼。交易所放不下它（長度或字元）時，**必須**自己保存對照，讓重啟之後 recon 出來的單仍帶著原本的 `client_order_id`；做不到就拒絕這筆單（106）。
+5. 先回 `accepted`，再送往交易所。送出時發 `SUBMITTED`（`PENDING_NEW`）。
+
+**本地拒絕**用 §7.2 的 1xx，依序檢查：
+
+| code | 什麼時候 |
+|---|---|
+| 106 | `client_order_id` 是空的；同一個 id 內容不同；商品不在 SYM 或不是 `TRADABLE`；沒有方向或類型；限價沒有價格；數量與 `quote_qty` 都沒有；對齊刻度之後不合商品的上下限 |
+| 105 | 這個帳號不能交易這個商品 |
+| 103 | `params` 帶了 `positionSide`、`posSide`、`positionIdx`。平台一個商品只有一個部位，不支援雙向持倉 |
+| 102 | 帳號是 `DEGRADED`。只擋下單，撤單照常 |
+| 108 | 自己的或交易所的限速。不排隊、不重試 |
+
+價格依方向對齊 `price_tick`（買單往下、賣單往上），數量對齊 `qty_step`。單位照 E02-D003：數量是 `contract_value_ccy`，要送張數的交易所自己除以 `contract_size`。
+
+**撤單：**
+
+1. `Cancel` 以 `client_order_id` 指名。不認得、或已經終結，回 107；`UNKNOWN` 的可以撤。已經有撤單在途（`cancel_sent_ns` 不是 0）的，回 `accepted`，不再送。
+2. `BatchCancel` 是一筆批次。清單是空的、或有一筆沒有 id，整筆 106；有一筆對不到活單，整筆 107。都什麼都不送。沒有批次撤單的交易所回 106，並在 `ViewReply.cancel_batch` 填 1，SDK 會改成逐筆撤。
+3. 收下的每一張先發 `CANCEL_REQUESTED`，`cancel_sent_ns` 設成現在，`status` 不變。
+
+### 14.6 結果不明
+
+請求寫出去之後沒有得到讀得懂的回答（逾時、斷線、5xx），結果就是不明。
+
+1. **不得重送，也不得換一條路再送一次。** 單可能已經在交易所上。
+2. 下單：發 `OUTCOME_UNKNOWN`，`status` 是 `UNKNOWN`。撤單：不發事件，`status` 與 `cancel_sent_ns` 都不變。
+3. 等到請求不可能再被交易所收下之後才查：送出時間加上請求的有效期與時鐘誤差。太早查到「沒有這張單」不算數。
+4. 查到就發 `OrderUpdate`，`cause` 是 `RECONCILED`。確定沒有這張單，是 `REJECTED`，code 120。
+5. 查詢失敗要一直重試。超過 5 分鐘仍沒有結論，帳號標成 `DEGRADED`，`reason` 是 `query_failed`；都有結論之後恢復。
+6. 讀得懂的拒絕不是不明：下單是 `REJECTED`，撤單是 `CANCEL_REJECTED` 並清掉 `cancel_sent_ns`，`code` 是交易所的代碼。
+
+### 14.7 C6：`td.view.{td_instance}.{api_id}`
+
+從 `Init` 完成起就回答，只讀記憶體，不打交易所。
+
+1. 每一則回覆都帶 `state`、`reconciled_at_ns`、`incarnation`、`seq`、`cancel_batch`。
+2. `ReconRequest`：所有活單、持倉、餘額，三者與 `seq` **必須**是同一個時刻。`seq` 是這份快照已經涵蓋到的 `td.evt` 序號：策略拿快照之後，只套用序號更大的事件。
+3. `LeverageRequest`：不知道就不設 `leverage`。
+
+### 14.8 C6：`td.evt.{td_instance}.{api_id}`
+
+1. `seq` 每個 incarnation 從 1 起，**必須**連續。`source` 是 `MFTIKO_WORKER_KEY` 與 `MFTIKO_INCARNATION`。
+2. 一張單的每一次變化一則 `OrderUpdate`，`order` 是變化之後的**完整**狀態。`cause` 與 `status` 的對應見 §7.2。同一次變化只發一則：交易所的回答與私有事件都報了，發佈前去重。
+3. **不倒退**：`filled_qty` 不變小，終態不復活，晚到的舊事件丟掉。
+4. 成交先發 `Fill`，或先發 `OrderUpdate`，都可以；兩者都要發。`fill_id` 在同一個商品上不重複，同一筆成交只發一次。
+5. `PositionUpdate`、`BalanceUpdate` 是絕對值，不是差額。`free`、`locked`、`prelock` 互不重疊。
+6. 換算不出 UID 的商品丟掉，記 log。
+
+### 14.9 斷線與 recon
+
+1. 收不到私有事件時，**必須** `Report(DEGRADED)`：新單回 102，撤單照常。接回之後先 recon，再回到 `READY`。
+2. recon 是向交易所重新讀整個帳號，發一則 `Recon`，內容同 `ReconRequest` 的回覆。`Start`、斷線重連都要跑，也可以隨時跑。
+3. recon 期間到的事件先留著，快照取代狀態之後依序套用。
+4. 自己記著、快照卻沒有的活單，**不得**直接當作撤銷：記成 `UNKNOWN`，再照 §14.6 查。
+5. 重啟之後的第一次 recon，**必須**帶出上一個 incarnation 留下的活單與它們的 `client_order_id`。
+
+### 14.10 conformance 測試
+
+```
+mftiko-conformance -plane td -symbol TICKER -qty Q -price P [-cross P] [-kind K] [-params JSON]
+                   [-credentials 檔案] [-disrupt 指令] [-restore 指令] [-lose 指令]
+                   [-wait 30s] [-env K=V]... [-json 路徑] -- <worker argv>
+```
+
+黑箱測試（E24-D028），回報格式與 exit code 同 §9.8。**它會真的下單**，請對著測試網或模擬器跑。`-price` 是掛得住、不會成交的買價；給了 `-cross`（會立刻成交的買價）才測成交。hook 指令同 §13.9 的 `-disrupt`，沒給的就略過那一項。
