@@ -16,13 +16,10 @@ import (
 
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
 	mdctlv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/mdctl/v1"
-	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	workerv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/worker/v1"
 	"github.com/BullionBear/mftiko/contract/symbol"
 	"github.com/BullionBear/mftiko/internal/platform/conform"
 	"github.com/BullionBear/mftiko/internal/platform/natsdev"
-	"github.com/BullionBear/mftiko/internal/sts"
-	"github.com/BullionBear/mftiko/internal/sts/issuer"
 )
 
 // The checks, in the order they run.
@@ -113,10 +110,15 @@ func Run(ctx context.Context, cfg Config) (conform.Report, error) {
 		return conform.Report{}, err
 	}
 	defer s.nats.Close()
-	if s.sym, err = startSYM(ctx, s.nats, append(slices.Clone(cfg.Feeds), cfg.Refused), cfg.Symbols); err != nil {
+	var tickers []string
+	for _, f := range append(slices.Clone(cfg.Feeds), cfg.Refused) {
+		_, ticker, _ := strings.Cut(f, ".")
+		tickers = append(tickers, ticker)
+	}
+	if s.sym, err = conform.StartSYM(ctx, s.nats, tickers, cfg.Symbols); err != nil {
 		return conform.Report{}, err
 	}
-	defer s.sym.nc.Close()
+	defer s.sym.Close()
 	if err := s.session(); err != nil {
 		return conform.Report{}, err
 	}
@@ -130,7 +132,7 @@ type suite struct {
 	cfg    Config
 	root   string
 	nats   *conform.NATS
-	sym    *symTable
+	sym    *conform.SYM
 	nc     *nats.Conn // a strategy's connection: it reads feeds and asks for views
 	mon    *monitor
 	report conform.Report
@@ -154,33 +156,11 @@ func (s *suite) skip(why string, ids ...string) {
 	}
 }
 
-// session connects as a strategy that declared these feeds would (E24-D004): the subjects and the permissions are
-// the platform's own.
+// session connects as a strategy that declared these feeds would, with the subjects of E24-D004 and no others.
 func (s *suite) session() error {
-	spec := &sessionv1.SessionSpec{}
-	if s.cfg.BuiltIn == nil {
-		spec.Sources = []*sessionv1.SourceDecl{{Name: "worker", Id: sourceID}}
-	}
-	for _, f := range s.cfg.Feeds {
-		d := &sessionv1.FeedDecl{Feed: f, MdInstance: instance}
-		if s.cfg.BuiltIn == nil {
-			d.Source = "worker"
-		}
-		spec.Feeds = append(spec.Feeds, d)
-	}
-	perms, err := sts.SessionPermissions(sessionID, spec, func(string) string { return instance })
-	if err != nil {
-		return err
-	}
-	signer, err := s.nats.Signer()
-	if err != nil {
-		return err
-	}
-	token, seed, err := issuer.SignSession(sessionID, perms, signer.AccountPublic(), signer.SigningKey())
-	if err != nil {
-		return err
-	}
-	if s.nc, err = nats.Connect(s.nats.URL(), nats.UserJWTAndSeed(token, seed), nats.CustomInboxPrefix("_INBOX_"+sessionID), nats.Name("conformance-session")); err != nil {
+	pubs, subs := s.subjects()
+	var err error
+	if s.nc, err = s.nats.Client(sessionID, pubs, subs); err != nil {
 		return err
 	}
 	s.mon = newMonitor("md.v1.f."+s.root+".", s.epoch, s.uidOK)
@@ -196,9 +176,18 @@ func (s *suite) session() error {
 	return s.nc.Flush()
 }
 
+// subjects are what the platform lets the session of these feeds publish to and subscribe to.
+func (s *suite) subjects() (pubs, subs []string) {
+	for _, f := range s.cfg.Feeds {
+		pubs = append(pubs, "md.v1.view."+s.root+"."+f)
+		subs = append(subs, "md.v1.f."+s.root+"."+f)
+	}
+	return pubs, subs
+}
+
 // uids are what a ticker's UID was and is: a message published just before a relist still has the old one.
 func (s *suite) uidOK(ticker string, uid uint32) bool {
-	now := s.sym.uid(ticker)
+	now := s.sym.Info(ticker).UID
 	return uid != 0 && (uid == now || uid == now-relistStep)
 }
 

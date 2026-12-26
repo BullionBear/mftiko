@@ -3286,7 +3286,7 @@ mftiko-conformance -plane md [-feeds F,F] [-refused F] [-params JSON] [-credenti
                    [-disrupt 指令] [-wait 30s] [-env K=V]... [-json 路徑] -- <worker argv>
 ```
 
-黑箱測試（E24-D007、E24-D019），回報格式與 exit code 同 §9.8。它是假的 shim，加上內嵌的 nats-server（照 `Init` 給的憑證管權限）與 SYM 的服務（表在記憶體裡）。行情由 worker 自己帶來：真的來源，或作者用 `-params` 指過去的模擬器。所以它不判斷價格對不對，只判斷策略、SDK 與 MD agent 能不能依靠這個 worker。
+黑箱測試（E24-D007、E24-D019），回報格式與 exit code 同 §9.8。它是假的 shim，加上內嵌的 nats-server（照 `Init` 給的憑證管權限）與 SYM 的替身（表在記憶體裡）。行情由 worker 自己帶來：真的來源，或作者用 `-params` 指過去的模擬器。所以它不判斷價格對不對，只判斷策略、SDK 與 MD agent 能不能依靠這個 worker。
 
 - `-feeds` 預設是 `trade.Binance_Spot_BTCUSDT,orderbook_delta.Binance_Spot_BTCUSDT`。每一個都要在 `-wait` 之內發出行情。商品的規格由測試給，都是 `TRADABLE`。
 - `-refused` 是 worker 必須拒絕的 feed，預設是不存在的 topic。

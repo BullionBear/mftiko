@@ -182,13 +182,13 @@ func (s *suite) publishing(n int, since uint64) string {
 func (s *suite) checkHalt() string {
 	feed := s.cfg.Feeds[0]
 	_, ticker, _ := strings.Cut(feed, ".")
-	if err := s.sym.change(ticker, func(r *symbol.Info) { r.Status = symbol.Halted }); err != nil {
+	if err := s.sym.Change(ticker, func(r *symbol.Info) { r.Status = symbol.Halted }); err != nil {
 		return err.Error()
 	}
 	r, ok := s.settle(soon, func(r *mdctlv1.Report) bool {
 		return stateOf(r, feed).GetState() == mdctlv1.FeedState_FEED_STATE_PENDING
 	})
-	if err := s.sym.change(ticker, func(r *symbol.Info) { r.Status = symbol.Tradable }); err != nil {
+	if err := s.sym.Change(ticker, func(r *symbol.Info) { r.Status = symbol.Tradable }); err != nil {
 		return err.Error()
 	}
 	switch {
@@ -204,10 +204,10 @@ func (s *suite) checkHalt() string {
 func (s *suite) checkRelist() string {
 	feed := s.cfg.Feeds[0]
 	_, ticker, _ := strings.Cut(feed, ".")
-	if err := s.sym.change(ticker, func(r *symbol.Info) { r.UID += relistStep }); err != nil {
+	if err := s.sym.Change(ticker, func(r *symbol.Info) { r.UID += relistStep }); err != nil {
 		return err.Error()
 	}
-	want := s.sym.uid(ticker)
+	want := s.sym.Info(ticker).UID
 	if !s.mon.wait(max(soon, s.cfg.Wait), func() bool {
 		msgs := s.mon.log(feed).msgs
 		return len(msgs) > 0 && msgs[len(msgs)-1].ev.GetUid() == want
@@ -550,9 +550,7 @@ func (s *suite) checkSnapshot(feed string) string {
 // tick is the instrument's price_tick, which tells one price level from the next.
 func (s *suite) tick(feed string) float64 {
 	_, ticker, _ := strings.Cut(feed, ".")
-	s.sym.mu.Lock()
-	defer s.sym.mu.Unlock()
-	if t := s.sym.rows[ticker].Filters[symbol.PriceTick]; t > 0 {
+	if t := s.sym.Info(ticker).Filters[symbol.PriceTick]; t > 0 {
 		return t
 	}
 	return 1e-12

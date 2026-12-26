@@ -9,7 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 
 	"github.com/BullionBear/mftiko/internal/platform/natsdev"
 )
@@ -80,9 +83,33 @@ func (n *NATS) URL() string { return n.srv.ClientURL() }
 // File is a path of the manifest, made absolute.
 func (n *NATS) File(rel string) string { return filepath.Join(n.Dir, filepath.FromSlash(rel)) }
 
-// Signer signs sessions and account workers.
-func (n *NATS) Signer() (*natsdev.Signer, error) {
-	return natsdev.LoadSigner(n.Manifest.Account, n.File(n.Manifest.SigningKeyFile))
+// Client connects as a user of its own that may only publish to pubs and subscribe to subs, as a session does.
+func (n *NATS) Client(name string, pubs, subs []string) (*nats.Conn, error) {
+	signer, err := natsdev.LoadSigner(n.Manifest.Account, n.File(n.Manifest.SigningKeyFile))
+	if err != nil {
+		return nil, err
+	}
+	user, err := nkeys.CreateUser()
+	if err != nil {
+		return nil, err
+	}
+	pub, err := user.PublicKey()
+	if err != nil {
+		return nil, err
+	}
+	seed, err := user.Seed()
+	if err != nil {
+		return nil, err
+	}
+	inbox := "_INBOX_" + name
+	c := jwt.NewUserClaims(pub)
+	c.Name, c.IssuerAccount = name, signer.AccountPublic()
+	c.Pub.Allow, c.Sub.Allow = pubs, append([]string{inbox + ".>"}, subs...)
+	token, err := c.Encode(signer.SigningKey())
+	if err != nil {
+		return nil, err
+	}
+	return nats.Connect(n.URL(), nats.UserJWTAndSeed(token, string(seed)), nats.CustomInboxPrefix(inbox), nats.Name(name))
 }
 
 // Violations are the publishes and subscriptions the server refused, from any client.

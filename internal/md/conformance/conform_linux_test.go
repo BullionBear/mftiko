@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -22,11 +23,13 @@ import (
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
 	mdv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/md/v1"
 	mdctlv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/mdctl/v1"
+	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	symv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/sym/v1"
 	workerv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/worker/v1"
 	"github.com/BullionBear/mftiko/contract/wire/envelope"
 	"github.com/BullionBear/mftiko/contract/wire/frame"
 	"github.com/BullionBear/mftiko/internal/platform/conform"
+	"github.com/BullionBear/mftiko/internal/sts"
 )
 
 const envWorker = "MFTIKO_TEST_MD_WORKER"
@@ -114,6 +117,37 @@ func TestFaults(t *testing.T) {
 				t.Fatalf("want %s to fail with %q\n%s", tc.check, tc.detail, rep.Table())
 			}
 		})
+	}
+}
+
+// The suite reads as a strategy would: its subjects are among those the platform gives a session with these feeds
+// (E24-D004). The suite does not import the STS plane, so they are written in both places.
+func TestSubjectsAreASessions(t *testing.T) {
+	for _, builtIn := range []bool{false, true} {
+		s := &suite{cfg: Config{Feeds: DefaultFeeds}, root: instance + "." + sourceID}
+		spec := &sessionv1.SessionSpec{Sources: []*sessionv1.SourceDecl{{Name: "worker", Id: sourceID}}}
+		source := "worker"
+		if builtIn {
+			s.root, spec.Sources, source = instance, nil, ""
+		}
+		for _, f := range DefaultFeeds {
+			spec.Feeds = append(spec.Feeds, &sessionv1.FeedDecl{Feed: f, MdInstance: instance, Source: source})
+		}
+		perms, err := sts.SessionPermissions(sessionID, spec, func(string) string { return instance })
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubs, subs := s.subjects()
+		for _, p := range pubs {
+			if !slices.Contains(perms.Pub, p) {
+				t.Errorf("a session may not publish to %s", p)
+			}
+		}
+		for _, p := range subs {
+			if !slices.Contains(perms.Sub, p) {
+				t.Errorf("a session may not subscribe to %s", p)
+			}
+		}
 	}
 }
 

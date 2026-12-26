@@ -5814,7 +5814,7 @@ type API interface {
 
 ### E24-D019 MD conformance 的做法（E24-07，#579）
 
-- **`mftiko-conformance -plane md` 是黑箱**：假的 shim、內嵌的 nats-server、SYM 自己的服務接一張記憶體裡的表。NATS 以真的 scoped 憑證管權限，越權的發佈與訂閱才抓得到。沒寫 `-plane` 就是策略，原本的用法不變。
+- **`mftiko-conformance -plane md` 是黑箱**：假的 shim、內嵌的 nats-server、SYM 的替身接一張記憶體裡的表。平面之間不互相 import（`internal/archtest`），所以替身是另外寫的，由測試逐一比對它與 SYM 自己的服務，回覆要逐 byte 相同。NATS 以真的 scoped 憑證管權限，越權的發佈與訂閱才抓得到。沒寫 `-plane` 就是策略，原本的用法不變。
 - **行情由 worker 自己帶**，不由 `params` 指示 worker 產生固定的行情（修改 §13.9 的草案）。那樣要求每個實作多寫一套測試用的來源，測到的也不是它平常的路徑。代價是這一套不判斷價格對不對，文件寫明。
 - **斷線由作者的指令觸發**（`-disrupt`）：黑箱不知道怎麼切斷別人的連線。沒給就回報 `skip`，不默默當作通過。
 - **每一條規則都有一個故意違反它的 worker**，測試要求被那一項抓到，不是只要求「有東西失敗」。
