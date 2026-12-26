@@ -94,6 +94,8 @@ agent 的 unit 另外：
 | md-agent | `MFTIKO_MD_SEAL_KEY`（可省略） | 自訂 MD 要用交易所憑證（`sources[].api_id`）才要：`/etc/mftiko/md-agent/seal.key` 的路徑，`mftiko-seal keygen` 產生。省略就沒有公鑰，帶 `api_id` 的 session 在建立時被拒絕（E24-D020） |
 | td-agent、sts-agent | `NATS_URL`、`MFTIKO_NATS_ACCOUNT` | account 的公鑰。簽章種子是固定路徑 `/etc/mftiko/<服務>/nats-signing.nk` |
 | td-agent | `MFTIKO_TD_ENDPOINTS`、`MFTIKO_TD_REST_ENDPOINTS`（可省略） | 同 MD，空的就是預設 |
+| td-agent | `MFTIKO_TD_DECLARED_WORKERS`（可省略） | `true` 才跑帳號上宣告的 TD 實作，見[開啟自訂 TD](#開啟自訂-td)。省略或 `false` 是只跑內建；寫成別的值 agent 不啟動。unit 不展開它，由行程自己讀 |
+| td-agent | `MFTIKO_PLAIN_HTTP_HOSTS`（可省略） | 自訂 TD 的 registry 裡走 plain HTTP 的 host，逗號分隔 |
 | sts-agent | `MFTIKO_STS_DATA_REPOSITORY`（可省略） | 資料 artifact 的完整路徑 `host/path`，`state_out` 推到這裡。空的表示 session 結束後非空的 volume 留在主機上、不推；設好之後重啟 sts-agent 才會推（E09-D100）。推送要有這個 repository 的寫入權限 |
 | sts-agent | `MFTIKO_MAX_UNPACKED_BYTES`、`MFTIKO_MAX_UNPACKED_FILES`（可省略） | 一個 rootfs 或一個 input 解開後的大小與 entry 數。省略或 0 是 4 GiB、100,000。負值讓 agent 不啟動。unit 不展開這兩個變數，行程把它們當 `-max-unpacked-bytes`、`-max-unpacked-files` 的預設。要與 `mftiko-pack data` 的同名旗標一起調。rootfs 與每個 input 各自比 |
 | sts-agent | `MFTIKO_LOG_TOKEN_SHA256`；`MFTIKO_LOG_LISTEN`、`MFTIKO_LOG_ADVERTISE`、`MFTIKO_LOG_MAX_STREAMS`、`MFTIKO_LOG_MAX_RATE`、`MFTIKO_LOG_MAX_BYTES`、`MFTIKO_LOG_KEEP`（可省略，unit 有預設） | log token 的 SHA-256，64 個小寫 hex。其餘見 [session log 端點](#session-log-端點) |
@@ -1089,6 +1091,28 @@ mftiko-migrate up
 備份、遺失、外洩與第一次採信的檢查，和 [TD 私鑰](#td-私鑰)相同，路徑換成 `md`：log 是 `md pubkey changed`，計數器是 `mftiko_md_pubkey_changed_total{md_instance}`。換 key 時，用到憑證的自訂 worker 會停下來，等 API 重封之後以新的 `Init` 拉起；內建與沒有 `api_id` 的 worker 不受影響。
 
 source signing key 外洩時，拿到的人能冒充這個 instance 的自訂 MD，碰不到內建行情與帳號。換金鑰：刪掉 `keys/md-source-<inst>.nk` 再從第 1 步做起；用舊金鑰連著的 worker 在 NATS 重啟後連不回來，重啟那些 worker 才會拿到新憑證。
+
+## 開啟自訂 TD
+
+讓一個 TD instance 能跑帳號上宣告的 `worker`（E24-D023）。沒做的 instance 只跑內建，帶 `worker` 的帳號回 `workers_not_enabled`；內建不受影響。
+
+**先想清楚誰寫的程式會在這裡跑。** 宣告的 worker 與 td-agent 是同一個使用者 `mftiko-td`，讀得到 `/etc/mftiko/td-agent/` 的 seal key 與 NATS signing key，等於這個 instance 上**每一個**帳號的憑證與下單權，不只它自己那個帳號（E24-D026）。只給自己團隊審過的程式用；要隔開的話，另開一個 TD instance，只放那些帳號。
+
+1. **設定並重啟 td-agent。** env 加上 `MFTIKO_TD_DECLARED_WORKERS=true`，registry 走 plain HTTP 的話再加 `MFTIKO_PLAIN_HTTP_HOSTS`，`systemctl restart mftiko-td-agent`。正在跑的 worker 被收養，不會重啟。artifact 放在 `/var/lib/mftiko/td-agent/declared/`，帳密用同一份 `MFTIKO_REGISTRY_CREDS`。
+2. **宣告。** `mftiko account create|update … -worker`，見 [cli.md「用自己的 TD」](cli.md#用自己的-td)。NATS 不用動：每個帳號本來就有自己的一份憑證。
+
+換版時看 session 的 DEPENDENCIES：`ready` 而 REASON 是 `worker_update: …`，表示舊的還在跑、新的還沒準備好。
+
+| `worker_update:` 之後 | 意思 | 怎麼辦 |
+|---|---|---|
+| `artifact_pulling` | 正在拉 | 等 |
+| `artifact_unavailable` | registry 連不上，會一直重試 | 修 registry |
+| `artifact_not_found`、`artifact_unauthorized` | registry 沒有這個 digest，或帳密不對 | 修好之後它自己會再試（最長隔 1 分鐘），或把 `worker` 指到別的 digest |
+| 其他 `artifact_…` | 這個 digest 不能在這台主機跑 | 換一個 digest |
+
+這段期間舊的若當掉，會以舊的版本重拉。例外是 td-agent 在這段期間重啟過：它不知道舊的是什麼程式，只能讓它繼續跑；當掉之後就要等新的準備好，帳號會離線。所以看到 `worker_update` 時先修好它，再重啟 td-agent。
+
+關掉開關並重啟 td-agent，會停掉所有自訂的 worker，交易所上的單不動。
 
 ## 驗收
 

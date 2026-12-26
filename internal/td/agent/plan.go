@@ -46,10 +46,18 @@ type Spec struct {
 	Sealed              []byte
 	CancelOnDisconnectS uint32
 	Endpoint            Endpoint
+	Worker              *Worker // the declared implementation (E24-D023); nil is the built-in one
+
+	// held stands for the spec of a worker that an earlier agent started: its hash, and nothing to start it again with.
+	held string
 }
 
-// Hash is a stable identity of the spec.
+// Hash is a stable identity of the spec. A declared worker's repository is not in it: the same digest from another
+// registry is the same program, and moving it does not restart a trading account.
 func (s Spec) Hash() string {
+	if s.held != "" {
+		return s.held
+	}
 	sealed := sha256.Sum256(s.Sealed)
 	h := sha256.New()
 	for _, part := range []string{
@@ -59,6 +67,10 @@ func (s Spec) Hash() string {
 	} {
 		h.Write([]byte(part))
 		h.Write([]byte{'\n'})
+	}
+	if s.Worker != nil { // the built-in worker keeps the hash it had before there were declared ones
+		h.Write([]byte("worker\n" + s.Worker.Code + "\n"))
+		h.Write(s.Worker.Params)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
@@ -90,6 +102,11 @@ type outcome struct {
 	APIID   int64
 	Worker  agent.WorkerKey
 	Reject  string
+	// Wait is why the declared worker cannot start yet (E24-D025). With a Worker, the one before still serves the
+	// account. Permanent says that waiting does not help.
+	Wait      string
+	Permanent bool
+	Declared  bool // the account names its own worker, so why the built-in one cannot start says nothing
 }
 
 // planIn is what one plan reads. lingering is the previous plan's: when each account lost its last
@@ -103,6 +120,9 @@ type planIn struct {
 	demand    agent.Demand[Entry]
 	lingering map[int64]time.Time
 	prev      map[int64]Spec // the specs the previous plan ran, kept through linger
+	workers   Workers        // nil: accounts that declare a worker are rejected (E24-D026)
+	pending   func() string  // why a new built-in worker cannot start (E12-D009); nil or "" when it can
+	observed  map[agent.WorkerKey]agent.Observed
 }
 
 type planOut struct {
@@ -110,6 +130,7 @@ type planOut struct {
 	outcomes  map[string]outcome // by demand key
 	lingering map[int64]time.Time
 	specs     map[int64]Spec
+	wanted    []*Worker // the declared workers to have at hand: those that run, and those to come
 	wake      time.Time // when the next lingering account is due to stop; zero if none
 }
 
@@ -137,18 +158,22 @@ func plan(in planIn) planOut {
 		}
 	}
 
-	verdicts := map[int64]string{} // api_id -> reject reason, "" when it runs
 	for id, keys := range owners {
 		spec, reject := in.specOf(id, accounts[id])
-		verdicts[id] = reject
+		var c choice
 		if reject == "" {
-			out.specs[id] = spec
-			out.plans[WorkerKey(id)] = agent.Plan[Spec, Live]{Spawn: spec, Start: true}
+			c = in.choose(id, spec)
+			out.want(spec.Worker)
+		}
+		if c.run {
+			out.specs[id] = c.spec
+			out.plans[WorkerKey(id)] = agent.Plan[Spec, Live]{Spawn: c.spec, Start: true}
+			out.want(c.spec.Worker)
 		}
 		for _, key := range keys {
 			session, _, _ := demandParts(key)
-			o := outcome{Session: session, APIID: id, Reject: reject}
-			if reject == "" {
+			o := outcome{Session: session, APIID: id, Reject: reject, Wait: c.wait, Permanent: c.permanent, Declared: spec.Worker != nil}
+			if c.run {
 				o.Worker = WorkerKey(id)
 			}
 			out.outcomes[key] = o
@@ -174,6 +199,7 @@ func plan(in planIn) planOut {
 		}
 		out.lingering[id] = since
 		out.specs[id] = in.prev[id]
+		out.want(in.prev[id].Worker)
 		out.plans[WorkerKey(id)] = agent.Plan[Spec, Live]{Spawn: in.prev[id], Start: true}
 		if out.wake.IsZero() || due.Before(out.wake) {
 			out.wake = due
@@ -182,7 +208,14 @@ func plan(in planIn) planOut {
 	return out
 }
 
-// specOf is the worker an account runs, or why it cannot run.
+func (out *planOut) want(w *Worker) {
+	if w != nil && !slices.ContainsFunc(out.wanted, w.same) {
+		out.wanted = append(out.wanted, w)
+	}
+}
+
+// specOf is the worker an account runs, or why it cannot run. The kind of an account with a declared worker is the
+// worker's business: it may be one that nobody here knows (E24-D024).
 func (in planIn) specOf(id int64, a *Account) (Spec, string) {
 	switch {
 	case a == nil:
@@ -190,19 +223,31 @@ func (in planIn) specOf(id int64, a *Account) (Spec, string) {
 	case !a.Enabled:
 		return Spec{}, ReasonDisabled
 	}
-	kind, ok := in.kinds.AccountKind(a.Kind)
-	if !ok || kind.Account == nil {
-		return Spec{}, ReasonUnknownKind
-	}
-	// One trade connection per api_id: a kind that trades several venues (BinancePM) is not run in
-	// phase 1 (E06-D014).
-	if len(kind.Trades) != 1 {
-		return Spec{}, ReasonKindUnsupported
+	if a.Worker != nil {
+		switch {
+		case in.workers == nil:
+			return Spec{}, ReasonWorkersOff
+		case !a.Worker.valid():
+			return Spec{}, reasonBadWorker
+		}
+	} else {
+		kind, ok := in.kinds.AccountKind(a.Kind)
+		if !ok || kind.Account == nil {
+			return Spec{}, ReasonUnknownKind
+		}
+		// One trade connection per api_id: the built-in worker does not run a kind that trades several venues
+		// (BinancePM) in phase 1 (E06-D014).
+		if len(kind.Trades) != 1 {
+			return Spec{}, ReasonKindUnsupported
+		}
 	}
 	if err := in.open(a.Sealed, id, a.Kind); err != nil {
 		return Spec{}, sealbox.Reason(err)
 	}
-	return Spec{APIID: id, Kind: a.Kind, Sealed: a.Sealed, CancelOnDisconnectS: a.CancelOnDisconnectS, Endpoint: in.endpoints[a.Kind]}, ""
+	return Spec{
+		APIID: id, Kind: a.Kind, Sealed: a.Sealed, CancelOnDisconnectS: a.CancelOnDisconnectS,
+		Endpoint: in.endpoints[a.Kind], Worker: a.Worker,
+	}, ""
 }
 
 // demandParts reads a demand key's session and api_id, whatever the instance.

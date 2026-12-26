@@ -17,6 +17,12 @@ func decide(o outcome, observed map[agent.WorkerKey]agent.Observed, gaveUp func(
 	if o.Reject != "" {
 		return statev1.EntryState_ENTRY_STATE_REJECTED, o.Reject, true
 	}
+	if o.Worker == "" { // a declared worker that cannot start yet, and nothing that serves the account meanwhile
+		if o.Permanent {
+			return statev1.EntryState_ENTRY_STATE_REJECTED, o.Wait, true
+		}
+		return statev1.EntryState_ENTRY_STATE_PENDING, o.Wait, true
+	}
 	obs, seen := observed[o.Worker]
 	switch {
 	case !seen:
@@ -35,6 +41,9 @@ func decide(o outcome, observed map[agent.WorkerKey]agent.Observed, gaveUp func(
 	if obs.State == agent.StateRunning {
 		switch reportState(obs.Report) {
 		case tdv1.AccountState_ACCOUNT_STATE_READY, tdv1.AccountState_ACCOUNT_STATE_DEGRADED:
+			if o.Wait != "" {
+				return statev1.EntryState_ENTRY_STATE_READY, updatePrefix + o.Wait, true
+			}
 			return statev1.EntryState_ENTRY_STATE_READY, "", true
 		}
 	}

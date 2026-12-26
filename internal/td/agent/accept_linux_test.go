@@ -43,6 +43,7 @@ const (
 	envCrash    = "MFTIKO_TD_CRASH"       // "1": the worker exits at once, as a crash
 	envHedge    = "MFTIKO_TD_HEDGE"       // "1": the venue is in hedge mode
 	envTestShim = "MFTIKO_TEST_SHIM"
+	envVersion  = "TD_ACCEPT_VERSION" // set by the artifact of a declared worker
 	apiKey      = "test-key"
 )
 
@@ -62,7 +63,7 @@ func runWorker() int {
 	if p := os.Getenv(envJournal); p != "" {
 		f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err == nil {
-			_ = json.NewEncoder(f).Encode(map[string]any{"event": "start", "pid": os.Getpid()})
+			_ = json.NewEncoder(f).Encode(map[string]any{"event": "start", "pid": os.Getpid(), "version": os.Getenv(envVersion)})
 			f.Close()
 		}
 	}
