@@ -3461,9 +3461,41 @@ worker:
 ### 14.10 conformance 測試
 
 ```
-mftiko-conformance -plane td -symbol TICKER -qty Q -price P [-cross P] [-kind K] [-params JSON]
-                   [-credentials 檔案] [-disrupt 指令] [-restore 指令] [-lose 指令]
-                   [-wait 30s] [-env K=V]... [-json 路徑] -- <worker argv>
+mftiko-conformance -plane td -symbol TICKER -tick T -qty Q -price P [-cross P] [-step S] [-contract-size C]
+                   [-exch-ticker X] [-kind K] [-params JSON] [-credentials 檔案] [-rest-url U] [-stream-url U] [-simulated]
+                   [-disrupt 指令] [-restore 指令] [-lose 指令] [-wait 30s] [-env K=V]... [-json 路徑] -- <worker argv>
 ```
 
-黑箱測試（E24-D028），回報格式與 exit code 同 §9.8。**它會真的下單**，請對著測試網或模擬器跑。`-price` 是掛得住、不會成交的買價；給了 `-cross`（會立刻成交的買價）才測成交。hook 指令同 §13.9 的 `-disrupt`，沒給的就略過那一項。
+黑箱測試（E24-D028、E24-D031），架構同 §13.9，回報格式與 exit code 同 §9.8。**它會真的下單**，請對著測試網或模擬器跑。正常結束時它自己的單都撤掉了；中途失敗可能留下單，要自己檢查。
+
+- 每一筆都是買 `-qty`。`-price` 是掛得住、不會成交的價格，要在 `-tick` 的刻度上；`-cross` 是會立刻成交的價格，給了才測成交，跑完會留下 `-qty` 的部位。
+- 商品的規格由這幾個旗標給，SYM 的替身照著回答：`-tick`、`-step`、`-contract-size`（預設 1，現貨不用），`-exch-ticker` 是交易所自己的寫法，預設是 `-symbol` 的最後一段。
+- `-kind` 預設 `custom`；`-rest-url`、`-stream-url`、`-simulated` 對應 `InitPayload` 的同名欄位。`-credentials` 的格式同 §13.9。
+- hook 是 shell 指令，`$WORKER_PID` 是 worker 的 pid。沒給就略過那一項，回報 `skip`，不算失敗：
+  - `-disrupt` 讓 worker 收不到私有事件，`-restore` 接回。沒給 `-restore` 表示 worker 會自己接回，這時不檢查斷線期間的行為。
+  - `-lose` 讓交易所不回答某一筆單，在下單**之前**執行，`$CLIENT_ORDER_ID` 是那筆單。交易所收不收下都可以。
+
+| 檢查 | 內容 |
+|---|---|
+| `control` | `Hello` 的 `kind` 與 `contracts`；`Init` 之後答 `td.view`；`Start` 完成之前沒有 `td.order`；`READY` 的 `Report` 先於 `Done(START)` |
+| `view` | `state`、`reconciled_at_ns`、`incarnation`、`cancel_batch`；`Start` 的 `Recon`；`LeverageRequest` |
+| `submit` | 先 `SUBMITTED` 再 `ACCEPTED`；內容與送出的相同、有 `order_id`；`Report` 有 `first_submit_ns` |
+| `align` | 不在刻度上的買價往下對齊 |
+| `idempotent` | 同一個 id：內容相同回同樣的回覆，不同回 106，都不再送 |
+| `reject` | 本地拒絕的 code；再送一次仍是同一個；不發 `td.evt` |
+| `halt` | 商品暫停是 106，恢復之後那個 id 仍是 106，新的單正常 |
+| `cancel` | `CANCEL_REQUESTED`、`CANCELLED`；已終結、不認得、空的 id |
+| `batch_cancel` | 整筆收下或整筆拒絕；`cancel_batch` 是 1 時是 106 |
+| `fill` | `FILLED`、`avg_price`；`Fill` 加起來等於數量；`PositionUpdate` 或 `BalanceUpdate`（要 `-cross`） |
+| `unknown` | 沒有回答的單不重送，最後有結論（要 `-lose`） |
+| `snapshot` | `ReconRequest` 的內容等於事件套到同一個 `seq` 的結果 |
+| `reconnect` | 斷線時 `DEGRADED`、新單 102、撤單照收；接回之後 `Recon` 帶著原本的單，再回 `READY`（要 `-disrupt`） |
+| `restart` | SIGKILL 之後，下一個 incarnation 有原本的單與 id，再送同一筆不會重複下單 |
+| `events` | 全程的 `td.evt`：`seq` 連續、`source`、`cause` 與 `status` 相符、不倒退、終態不復活、不重複、沒有 NaN |
+| `beat`、`permissions` | 同 §13.9 |
+| `stop`、`sigterm`、`eof`、`bad_init` | 同 §13.9；`Stop` 之後單還在交易所上 |
+| `secrets` | 每個 incarnation 的 stdout、stderr 都沒有憑證 |
+
+它看不到交易所，所以有些規則沒辦法驗證，要自己測：請求真的只送了一次（它只看 `SUBMITTED` 幾次）、等請求不可能再被收下才查單、查單一直失敗時的 `query_failed`、賣單往上對齊、部分成交、限速。
+
+內建的 worker（對 `exchangetest` 的假交易所）與 `examples/td/paper` 都通過同一套，CI 每次都跑。

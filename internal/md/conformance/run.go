@@ -330,7 +330,7 @@ func (s *suite) main(ctx context.Context) {
 		time.Sleep(watch - time.Since(hello))
 	}
 	stopErr := s.stop(p)
-	s.add(CheckBeat, beats(p))
+	s.add(CheckBeat, p.Silence(beatEvery))
 	s.add(CheckNATS, strings.Join(first(s.nats.Violations(), 3), "; "))
 	s.add(CheckSecrets, s.leaks(p))
 	s.add(CheckStop, stopErr)
@@ -407,39 +407,10 @@ func (s *suite) ends() {
 	})
 }
 
-// beats looks for the longest silence between Hello and the end (PROTOCOL §13.3).
-func beats(p *conform.Proc) string {
-	var last time.Time
-	n, worst := 0, time.Duration(0)
-	for _, f := range p.Frames() {
-		switch {
-		case f.GetHello() != nil:
-			last = f.At
-		case f.GetBeat() != nil, f.GetExiting() != nil:
-			worst = max(worst, f.At.Sub(last))
-			last = f.At
-			n++
-		}
-	}
-	switch {
-	case n < 2:
-		return "no Beat"
-	case worst > beatEvery:
-		return fmt.Sprintf("%s without a Beat", worst.Round(time.Millisecond))
-	}
-	return ""
-}
-
 func (s *suite) leaks(p *conform.Proc) string {
-	secrets := s.seeds
+	secrets := slices.Clone(s.seeds)
 	if c := s.cfg.Credentials; c != nil {
-		secrets = append(slices.Clone(secrets), c.GetSecret(), c.GetPassphrase())
+		secrets = append(secrets, c.GetSecret(), c.GetPassphrase())
 	}
-	log := p.Output()
-	for _, x := range secrets {
-		if len(x) > 3 && strings.Contains(log, x) {
-			return "the worker's output has a credential from Init"
-		}
-	}
-	return ""
+	return p.Leaks(secrets)
 }

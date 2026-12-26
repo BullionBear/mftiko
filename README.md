@@ -50,7 +50,7 @@ cmd/                      one directory per binary (bin/<name> after `make build
   mftiko-alert-smoke      checks the dev strategy log alerts end to end (make dev-alert-smoke)
   mftiko-seal             makes a TD instance's key pair and seals account credentials to it
   mftiko-account-import   moves pre-E21 etcd accounts into Postgres, keeping api_id (runbook §2.10)
-  mftiko-conformance      SDK conformance suite
+  mftiko-conformance      conformance suites for a strategy SDK, an MD worker and a TD worker (PROTOCOL §9.8, §13.9, §14.10)
   mftiko-eventlog         dumps a Go strategy's event log as JSON lines, offline (PROTOCOL §12)
   mftiko-latency-exporter  Prometheus latency metrics from session event logs (E17-D001–E17-D006)
   mftiko-md-accept        drives the MD feed-path acceptance (deploy/accept)
@@ -58,6 +58,7 @@ cmd/                      one directory per binary (bin/<name> after `make build
   mftiko-api-accept       drives the end-to-end acceptance through mftiko-api (deploy/accept)
 examples/strategies/      hello, tape-keeper; import only sdk and contract, as an outside author would
 examples/md/              MD workers written to PROTOCOL §13: go, python (no mftiko library), and binance-sbe, a Go module of its own
+examples/td/paper/        a TD worker written to PROTOCOL §14 with only contract; its exchange is simulated in the process
 migrations/               PostgreSQL schema: NNNN_name.up.sql / .down.sql, embedded into mftiko-migrate
 deploy/dev/               local development services (PostgreSQL, etcd, NATS, registry), SYM with gRPC on 127.0.0.1:7450, mftiko-api serving the console, the controller and sts1; Alloy, Loki, Prometheus and Alertmanager for alerts; Prometheus also scrapes mftiko-latency-exporter (E17-D006)
 deploy/accept/            MD, TD and end-to-end acceptance against a venue's testnet: compose stack, accept.sh, runbook
