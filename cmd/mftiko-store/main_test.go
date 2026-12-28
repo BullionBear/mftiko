@@ -72,6 +72,17 @@ func TestImport(t *testing.T) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
 	}
+	// A session that the release before had recorded, and maybe not written to etcd yet.
+	conn := s.Conn(t)
+	if _, err := conn.Exec(ctx, `
+INSERT INTO session_records (id, session_id, sts_instance, spec_bytes, spec_sha256, state, desired_state, created_at)
+VALUES (gen_random_uuid(), 'a1b2c3', 'sts-tw-1', '', sha256(''), 'pending', 'running', now())`); err != nil {
+		t.Fatal(err)
+	}
+	fails(t, s, "", "1 rows of session_records are pending", "import", "-apply", etcdDump)
+	if _, err := conn.Exec(ctx, `UPDATE session_records SET state = 'created', create_revision = 16`); err != nil {
+		t.Fatal(err)
+	}
 	if out := ok(t, s, "", "import", "-apply", etcdDump); !strings.HasSuffix(out, "imported\n") {
 		t.Fatal(out)
 	}

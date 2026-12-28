@@ -51,23 +51,12 @@ type Server struct {
 	strategyOnce    sync.Once
 	strategyHandler http.Handler
 
-	// hook is nil in production. Tests fail a session write at "before-etcd" or "after-etcd",
-	// an account projection at "account-before-etcd", and a replica delete between the etcd
-	// key and the account_replicas row at "replica-after-etcd-delete" (E21-D057).
-	// "replica-before-expire" runs after expireReplicas has read the in-use set and
-	// before it deletes (E21-D063).
-	hook func(step string) error
-	// haltBeforeDelete is a test switch. The retention pass closes the row and returns
-	// before deleteIf, so a later pass can finish the etcd delete (E10-D031). It is zero
-	// until a test sets it, and the reconcile goroutine only reads it with atomics.
-	haltBeforeDelete atomic.Bool
-	// missingRecord counts etcd specs with no session_records row (E10-D072).
-	// W5 also counts a terminal session that has no row and is therefore not deleted (E10-D081).
+	// hook is nil in production. "commit" runs when a transaction of inTx is about to commit, and "replica-before-expire"
+	// after expireReplicas has read the in-use set and before it deletes (E21-D063). An error ends what it is in.
+	hook atomic.Pointer[func(step string) error]
+	// missingRecord counts sessions in the store that have no session_records row, met when one was to be ended or closed
+	// (E10-D072, E10-D081).
 	missingRecord atomic.Int64
-	// hashMismatch counts specs whose immutable content does not match the row (E10-D071).
-	hashMismatch atomic.Int64
-	// orphanAccount counts etcd account keys that have no Postgres row (E21-D021).
-	orphanAccount atomic.Int64
 	// pubs caches /td/{inst}/pubkey. pubRecMu serializes the fingerprint write.
 	// Lock pubMu before reading the cache. Never take pubRecMu while holding pubMu.
 	pubMu         sync.Mutex

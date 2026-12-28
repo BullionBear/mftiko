@@ -68,7 +68,7 @@ func (f *workerFix) patch(t *testing.T, a apiv1.Account, fields string) apiv1.Ac
 	return f.send(t, http.MethodPut, fmt.Sprintf("/api/v1/accounts/%d", a.ApiId), fmt.Sprintf(`{"revision":%d%s}`, a.Revision, fields), http.StatusOK)
 }
 
-// A declared worker is on the account and in every etcd value written for it, whichever way the value came about: one
+// A declared worker is on the account and in every value written to the store for it, whichever way the value came about: one
 // that lost it would put the account back on the built-in worker without a word.
 func TestAccountWorker(t *testing.T) {
 	f := newWorkerFix(t)
@@ -86,7 +86,7 @@ func TestAccountWorker(t *testing.T) {
 		t.Helper()
 		w := f.stored(t, inst, a.ApiId).GetWorker()
 		if w.GetCode() != code || w.GetRepository() != f.repo || string(w.GetParams()) != params {
-			t.Fatalf("%s: etcd has %v", how, w)
+			t.Fatalf("%s: the store has %v", how, w)
 		}
 	}
 	key := state.AccountKey(inst, a.ApiId)

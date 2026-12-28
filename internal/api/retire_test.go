@@ -57,8 +57,8 @@ func TestRetireInstance(t *testing.T) {
 		t.Fatalf("storage %d %s", code, body)
 	}
 	mustProblem(t, body, http.StatusServiceUnavailable, "storage_unavailable")
-	if kv := se.e.get(t, state.RetiredKey("md-tw-1")); kv == nil || string(kv.Value) != "md-tw-1" {
-		t.Fatalf("marker after storage failure %+v", kv)
+	if se.e.get(t, state.RetiredKey("md-tw-1")) != nil {
+		t.Fatal("the marker was written without the row")
 	}
 	sql, err := migrations.FS.ReadFile("0006_retired_instances.up.sql")
 	if err != nil {

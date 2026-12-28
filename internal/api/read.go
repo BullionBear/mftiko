@@ -39,7 +39,7 @@ func (s *Server) ListSessions(w http.ResponseWriter, r *http.Request, params api
 	rows := s.recordsForPage(r.Context(), page)
 	items := make([]apiv1.Session, 0, len(page))
 	for _, ref := range page {
-		rec := pairRecord(rows[ref.id], ref.id, ref.createRev, ref.spec)
+		rec := recordAt(rows[ref.id], ref.id, ref.createRev)
 		sess, err := s.sessionIn(rd, ref.sts, ref.id, ref.spec, ref.rev, rec)
 		if err != nil {
 			s.writeSessionProblem(w, err)
@@ -68,7 +68,7 @@ func (s *Server) GetSession(w http.ResponseWriter, r *http.Request, id apiv1.Ses
 		s.notFound(w)
 		return
 	}
-	rec, err := s.rowForView(r.Context(), string(id), e.CreateRevision, e.Value)
+	rec, err := s.recordOf(r.Context(), string(id), e.CreateRevision)
 	if err != nil {
 		rec = nil
 	}

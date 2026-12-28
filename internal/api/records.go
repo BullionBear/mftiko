@@ -17,13 +17,15 @@ import (
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 )
 
-// Session history (E10-D031, E10-D068–E10-D073). The audit pool is the one pool (E10-D048): session queries are
-// single statements, and readiness still does not look at Postgres.
+// Session history (E10-D031, E10-D068, E10-D073, E25-D017). A row is written with its spec: it is created while the spec
+// is in the store, and closed from the transaction that deletes it. The audit pool is the one pool (E10-D048).
 const (
+	recCreated = "created"
+	recClosed  = "closed"
+	// The states a row could be in while it and its spec were written one after the other. No new row gets one, and the
+	// history keeps the abandoned ones.
 	recPending   = "pending"
-	recCreated   = "created"
 	recAbandoned = "abandoned"
-	recClosed    = "closed"
 
 	desRunning = "running"
 	desEnded   = "ended"
@@ -31,13 +33,11 @@ const (
 	// endReasonSpec is what the API records when it sets desired_state to ended (E13-D003, N3).
 	endReasonSpec = "ended_by_spec"
 
-	// pendingTimeout is how long a pending row waits for its spec before it is abandoned (E10-D069).
-	pendingTimeout = 2 * time.Minute
 	// idempotencyTTL is how long an Idempotency-Key is retained (E10-D068). The partial unique index
 	// cannot express "newer than 24 hours", so reconcile nulls the column when the row is older.
 	idempotencyTTL = 24 * time.Hour
 
-	// reconcileEveryDefault is the full compare interval (E10-D070). Mirror changes also run a pass.
+	// reconcileEveryDefault is how often reconcile runs (E10-D070). A change of the mirror also runs a pass.
 	// Config.ReconcileEvery overrides it in tests; it is not a deployment setting.
 	reconcileEveryDefault = 30 * time.Second
 )
@@ -58,7 +58,7 @@ INSERT INTO session_records (
     state, desired_state, created_by, idempotency_key, created_at, api_ids
 ) VALUES (
     $1::uuid, $2, $3, NULL, $4, $5,
-    'pending', 'running', $6, $7, $8, $9
+    'created', 'running', $6, $7, $8, $9
 )`
 
 // sessionRecord is one session_records row (E10-D073).
@@ -213,103 +213,59 @@ WHERE idempotency_key IS NOT NULL AND created_at <= $1`, cutoff)
 	return storageErr(err)
 }
 
-// insertPending writes the row that must exist before the etcd create (E10-D031). A session_id that
-// is already open is errConflict so the caller draws another. The same idempotency key is either
-// errIdempotentReplay (same spec) or errIdempotencyConflict (different spec).
-func (s *Server) insertPending(ctx context.Context, sessionID, sts string, spec, sha []byte, actor, key string) (sessionRecord, error) {
-	var zero sessionRecord
-	pool, err := s.db()
+// insertRecord writes the row of a new session, r, and fills in its id. A session_id that an open row has is errConflict,
+// so that the caller draws another. An Idempotency-Key that a row has is errKeyTaken: another request with it committed
+// since the caller looked. create_revision is left for setCreateRevision, because the store is written after the rows.
+func (s *Server) insertRecord(ctx context.Context, tx pgx.Tx, r *sessionRecord) error {
+	apiIDs, err := apiIDsOfSpec(r.Spec)
 	if err != nil {
-		return zero, err
+		return err
 	}
-	recID, err := newRecordID()
-	if err != nil {
-		return zero, err
+	if r.ID, err = newRecordID(); err != nil {
+		return err
 	}
-	now := s.now().UTC()
-	var actorPtr, keyPtr *string
-	if actor != "" {
-		actorPtr = &actor
+	_, err = tx.Exec(ctx, insertRecordSQL, r.ID, r.SessionID, r.STS, r.Spec, r.SHA, r.CreatedBy, r.IdempotencyKey, r.CreatedAt, apiIDs)
+	switch name, _ := pgConstraint(err); name {
+	case idxOpenSession:
+		return fmt.Errorf("%w: session %s exists", errConflict, r.SessionID)
+	case idxIdempotency:
+		return errKeyTaken
 	}
-	if key != "" {
-		keyPtr = &key
-	}
-	apiIDs, err := apiIDsOfSpec(spec)
-	if err != nil {
-		return zero, err
-	}
-	row := sessionRecord{
-		ID: recID, SessionID: sessionID, STS: sts,
-		Spec: append([]byte(nil), spec...), SHA: append([]byte(nil), sha...),
-		State: recPending, Desired: desRunning,
-		CreatedBy: actorPtr, IdempotencyKey: keyPtr, CreatedAt: now,
-	}
-	for range 2 {
-		_, err = pool.Exec(ctx, insertRecordSQL, recID, sessionID, sts, spec, sha, actorPtr, keyPtr, now, apiIDs)
-		if err == nil {
-			return row, nil
-		}
-		name, unique := pgConstraint(err)
-		if !unique {
-			return zero, storageErr(err)
-		}
-		if name == idxOpenSession {
-			return zero, errConflict
-		}
-		if name != idxIdempotency {
-			return zero, storageErr(err)
-		}
-		existing, lerr := s.recordByIdempotency(ctx, key)
-		if lerr != nil {
-			return zero, lerr
-		}
-		if existing == nil {
-			return zero, storageErr(err)
-		}
-		if !idempotencyExpired(existing.CreatedAt, s.now()) {
-			if specContentEqual(existing.Spec, spec) {
-				return *existing, errIdempotentReplay
-			}
-			return *existing, errIdempotencyConflict
-		}
-		if err := s.clearIdempotency(ctx, existing.ID, key); err != nil {
-			return zero, err
-		}
-		recID, err = newRecordID()
-		if err != nil {
-			return zero, err
-		}
-		row.ID = recID
-	}
-	return zero, storageErr(errors.New("idempotency key stayed taken"))
+	return storageErr(err)
 }
 
-func (s *Server) openSessionIDs(ctx context.Context) (map[string]struct{}, error) {
+// setCreateRevision completes the row that insertRecord wrote in this transaction, with what the store said.
+func (s *Server) setCreateRevision(ctx context.Context, tx pgx.Tx, r *sessionRecord, rev int64) error {
+	r.CreateRevision = &rev
+	_, err := tx.Exec(ctx, `UPDATE session_records SET create_revision = $2 WHERE id = $1::uuid`, r.ID, rev)
+	return storageErr(err)
+}
+
+// recordOf is the row of the session whose spec was created at createRev (E10-D042), or nil.
+func (s *Server) recordOf(ctx context.Context, sessionID string, createRev int64) (*sessionRecord, error) {
 	pool, err := s.db()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, `SELECT session_id FROM session_records WHERE state IN ('pending', 'created')`)
+	rec, err := scanRecord(pool.QueryRow(ctx, `SELECT `+recordCols+` FROM session_records
+WHERE session_id = $1 AND create_revision = $2`, sessionID, createRev))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, storageErr(err)
 	}
-	defer rows.Close()
-	out := map[string]struct{}{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, storageErr(err)
-		}
-		out[id] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, storageErr(err)
-	}
-	return out, nil
+	return &rec, nil
 }
 
-func (s *Server) recordsForSession(ctx context.Context, sessionID string) ([]sessionRecord, error) {
-	return s.recordsWhere(ctx, `session_id = $1 AND state IN ('pending', 'created', 'abandoned')`, sessionID)
+// recordAt is recordOf among rows that were already read.
+func recordAt(rows []sessionRecord, sessionID string, createRev int64) *sessionRecord {
+	for i := range rows {
+		if r := &rows[i]; r.SessionID == sessionID && r.CreateRevision != nil && *r.CreateRevision == createRev {
+			return r
+		}
+	}
+	return nil
 }
 
 // recordsForSessionAll is every generation of sessionID, closed rows included (E10-D007, E10-D084).
@@ -317,8 +273,7 @@ func (s *Server) recordsForSessionAll(ctx context.Context, sessionID string) ([]
 	return s.recordsWhere(ctx, `session_id = $1`, sessionID)
 }
 
-// recordsBySessionIDs loads the rows retention may close or re-delete. An empty id list
-// does not touch Postgres.
+// recordsBySessionIDs is every generation of each id. An empty list does not touch Postgres.
 func (s *Server) recordsBySessionIDs(ctx context.Context, ids []string) ([]sessionRecord, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -429,190 +384,58 @@ func (s *Server) recordsWhere(ctx context.Context, where string, arg any) ([]ses
 	return out, nil
 }
 
-func (s *Server) loadLiveRecords(ctx context.Context) ([]sessionRecord, error) {
-	pool, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	rows, err := pool.Query(ctx, `SELECT `+recordCols+`
-FROM session_records
-WHERE state IN ('pending', 'created', 'abandoned')`)
-	if err != nil {
-		return nil, storageErr(err)
-	}
-	defer rows.Close()
-	var out []sessionRecord
-	for rows.Next() {
-		rec, err := scanRecord(rows)
-		if err != nil {
-			return nil, storageErr(err)
-		}
-		out = append(out, rec)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, storageErr(err)
-	}
-	return out, nil
-}
-
-func (s *Server) deletePending(ctx context.Context, id string) error {
-	pool, err := s.db()
-	if err != nil {
-		return err
-	}
-	_, err = pool.Exec(ctx, `
-DELETE FROM session_records
-WHERE id = $1::uuid AND state = 'pending' AND create_revision IS NULL`, id)
-	return storageErr(err)
-}
-
-func (s *Server) abandonPending(ctx context.Context, id string) error {
-	pool, err := s.db()
-	if err != nil {
-		return err
-	}
-	_, err = pool.Exec(ctx, `
-UPDATE session_records SET state = 'abandoned'
-WHERE id = $1::uuid AND state = 'pending' AND create_revision IS NULL`, id)
-	return storageErr(err)
-}
-
-// markCreated stores the spec's create_revision and, when the bytes changed only because
-// desired_state did, the etcd bytes (E10-D031, E10-D071). A unique violation is returned as-is so the
-// caller can leave the row and not open another one (E10-D069).
-func (s *Server) markCreated(ctx context.Context, row *sessionRecord, createRev int64, spec []byte) error {
-	pool, err := s.db()
-	if err != nil {
-		return err
-	}
-	sha := digestSpec(spec)
-	apiIDs, err := apiIDsOfSpec(spec)
-	if err != nil {
-		return err
-	}
-	desired := desiredOfSpec(spec)
-	var ended *time.Time
-	reason := ""
-	if desired == desEnded {
-		reason = endReasonSpec
-		if row.EndReason != nil && *row.EndReason != "" {
-			reason = *row.EndReason
-		}
-		if row.EndedAt != nil {
-			ended = row.EndedAt
-		} else {
-			t := s.now().UTC()
-			ended = &t
-		}
-	}
-	tag, err := pool.Exec(ctx, `
+// endRecord says that the session was asked to end (E13-D003): spec is its new spec. The first time it ended stays. nil is
+// a spec without a record, which the API did not write (E10-D072).
+func (s *Server) endRecord(ctx context.Context, tx pgx.Tx, sessionID string, createRev int64, spec []byte) (*sessionRecord, error) {
+	rec, err := scanRecord(tx.QueryRow(ctx, `
 UPDATE session_records SET
-    state = 'created',
-    create_revision = $2,
     spec_bytes = $3,
     spec_sha256 = $4,
-    desired_state = $5,
-    end_reason = COALESCE(end_reason, NULLIF($6, '')),
-    ended_at = COALESCE(ended_at, $7),
-    api_ids = $8
-WHERE id = $1::uuid
-  AND state IN ('pending', 'created', 'abandoned')
-  AND (create_revision IS NULL OR create_revision = $2)`,
-		row.ID, createRev, spec, sha, desired, reason, ended, apiIDs)
+    desired_state = 'ended',
+    end_reason = COALESCE(end_reason, $5),
+    ended_at = COALESCE(ended_at, $6)
+WHERE session_id = $1 AND create_revision = $2 AND state = 'created'
+RETURNING `+recordCols, sessionID, createRev, spec, digestSpec(spec), endReasonSpec, s.now().UTC()))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
-		if _, ok := pgConstraint(err); ok {
-			return err
-		}
-		return storageErr(err)
+		return nil, storageErr(err)
 	}
-	if tag.RowsAffected() == 0 {
-		return errors.New("session record was not updated")
-	}
-	row.State = recCreated
-	row.CreateRevision = &createRev
-	row.Spec = append([]byte(nil), spec...)
-	row.SHA = sha
-	row.Desired = desired
-	if desired == desEnded {
-		if row.EndReason == nil {
-			r := reason
-			row.EndReason = &r
-		}
-		row.EndedAt = ended
-	}
-	return nil
+	return &rec, nil
 }
 
-// syncDesired updates desired_state and the terminal columns without replacing spec bytes (E10-D071).
-func (s *Server) syncDesired(ctx context.Context, row sessionRecord, desired, reason string, ended *time.Time) error {
-	pool, err := s.db()
-	if err != nil {
-		return err
+// closeRecord keeps the last status of item in its record and closes it (E10-D031, E10-D117). Spec bytes stay as they are.
+// The record is the one of item's spec; without a spec it is the latest generation, which may be closed already: the STS
+// pushed state_out after the spec was gone, and this later status replaces the earlier one (E10-D082). No record is
+// errNoRecord.
+func (s *Server) closeRecord(ctx context.Context, tx pgx.Tx, item *retainItem) error {
+	ended := s.now().UTC()
+	if item.updated > 0 {
+		ended = time.Unix(0, item.updated).UTC()
 	}
-	_, err = pool.Exec(ctx, `
-UPDATE session_records SET
-    desired_state = $2,
-    end_reason = COALESCE(end_reason, NULLIF($3, '')),
-    ended_at = COALESCE(ended_at, $4)
-WHERE id = $1::uuid
-  AND state IN ('pending', 'created', 'abandoned')`,
-		row.ID, desired, reason, ended)
-	return storageErr(err)
-}
-
-// closeRecord writes the last status and closes the row (E10-D031, E10-D082). Spec bytes stay as they
-// are. A row that is already closed is updated in place when a later status carries state_out.
-// createRev is the spec's create_revision, or nil when the spec is already gone. final is the status
-// proto bytes from etcd (E10-D117); a later status replaces an earlier one, and nil keeps what is there.
-func (s *Server) closeRecord(ctx context.Context, row *sessionRecord, reason, digest string, ended time.Time, createRev *int64, final []byte) error {
-	pool, err := s.db()
-	if err != nil {
-		return err
+	var createRev *int64
+	if item.hasSpec {
+		createRev = &item.spec.CreateRevision
 	}
-	closed := s.now().UTC()
-	tag, err := pool.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 UPDATE session_records SET
     state = 'closed',
-    closed_at = COALESCE(closed_at, $2),
-    ended_at = COALESCE(ended_at, $3),
-    end_reason = COALESCE(end_reason, NULLIF($4, '')),
-    state_out_digest = COALESCE(NULLIF($5, ''), state_out_digest),
-    create_revision = COALESCE(create_revision, $6),
-    final_status = COALESCE($7, final_status)
-WHERE id = $1::uuid
-  AND state IN ('pending', 'created', 'abandoned', 'closed')
-  AND ($6::bigint IS NULL OR create_revision IS NULL OR create_revision = $6)`,
-		row.ID, closed, ended.UTC(), reason, digest, createRev, nilIfEmpty(final))
+    closed_at = COALESCE(closed_at, $4),
+    ended_at = COALESCE(ended_at, $5),
+    end_reason = COALESCE(end_reason, NULLIF($6, '')),
+    state_out_digest = COALESCE(NULLIF($7, ''), state_out_digest),
+    final_status = COALESCE($8, final_status)
+WHERE id = (
+    SELECT id FROM session_records
+    WHERE session_id = $1 AND sts_instance = $2 AND create_revision = COALESCE($3, create_revision)
+    ORDER BY created_at DESC LIMIT 1
+)`, item.id, item.sts, createRev, s.now().UTC(), ended, item.reason, item.digest, nilIfEmpty(item.final))
 	if err != nil {
 		return storageErr(err)
 	}
 	if tag.RowsAffected() == 0 {
-		return errors.New("session record was not closed")
-	}
-	row.State = recClosed
-	if row.ClosedAt == nil {
-		row.ClosedAt = &closed
-	}
-	if row.EndedAt == nil {
-		t := ended.UTC()
-		row.EndedAt = &t
-	}
-	if row.EndReason == nil && reason != "" {
-		r := reason
-		row.EndReason = &r
-	}
-	if digest != "" {
-		d := digest
-		if row.StateOut == nil {
-			row.StateOut = &d
-		}
-	}
-	if createRev != nil && row.CreateRevision == nil {
-		v := *createRev
-		row.CreateRevision = &v
-	}
-	if len(final) > 0 {
-		row.Final = append([]byte(nil), final...)
+		return errNoRecord
 	}
 	return nil
 }

@@ -22,17 +22,17 @@ import (
 
 // errAlgoOverlap is a best-effort cross-session algo_id collision (E10-D012). It is 409 algo_overlap.
 // errIdempotencyConflict is the same Idempotency-Key with a different body (E10-D068). It is 409 conflict.
-// errIdempotentReplay is internal: the key already names this spec, and the caller finishes that row.
+// errKeyTaken is internal: another request with the Idempotency-Key committed its row first, and the caller looks again.
 var (
 	errStorage              = errors.New("api: storage unavailable")
 	errRegistry             = errors.New("api: registry unavailable")
 	errRegistryUnconfigured = fmt.Errorf("%w: registry is not configured", errRegistry)
 	errAlgoOverlap          = errors.New("api: algo overlap")
 	errIdempotencyConflict  = errors.New("api: idempotency key does not match")
-	errIdempotentReplay     = errors.New("api: idempotent replay")
+	errKeyTaken             = errors.New("api: idempotency key was just used")
 	// errNotTerminal is DELETE of a session that is not DONE or FAILED (E10-D017, E10-D084).
 	errNotTerminal = errors.New("api: session is not terminal")
-	// errNoRecord is a session etcd still has and session_records does not (E10-D081).
+	// errNoRecord is a session the store has and session_records does not, which the API did not write (E10-D081).
 	// It is not inserted and not deleted.
 	errNoRecord = errors.New("api: session has no record")
 )
@@ -119,17 +119,6 @@ func specContentEqual(a, b []byte) bool {
 	sa.DesiredState = 0
 	sb.DesiredState = 0
 	return proto.Equal(&sa, &sb)
-}
-
-func desiredOfSpec(b []byte) string {
-	var spec sessionv1.SessionSpec
-	if proto.Unmarshal(b, &spec) != nil {
-		return desRunning
-	}
-	if spec.DesiredState == sessionv1.DesiredState_DESIRED_STATE_ENDED {
-		return desEnded
-	}
-	return desRunning
 }
 
 func (s *Server) buildSessionSpec(ctx context.Context, req apiv1.SessionCreate) (*sessionv1.SessionSpec, fieldList, error) {

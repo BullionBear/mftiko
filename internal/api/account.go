@@ -18,6 +18,7 @@ import (
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
+	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
@@ -256,18 +257,19 @@ func (s *Server) UpdateAccount(w http.ResponseWriter, r *http.Request, apiID api
 			return
 		}
 	}
-	reps, err := s.listReplicas(r.Context(), cur.ID)
+	insts, err := s.replicaInstances(r.Context(), cur.ID)
 	if err != nil {
 		s.writeAccountErr(w, err)
 		return
 	}
-	if err := s.replicasReachable(reps); err != nil {
+	if err := s.replicasReachable(insts); err != nil {
 		s.writeAccountErr(w, err)
 		return
 	}
+	pubs := map[string]sealbox.PublicKey{}
 	if body.Credentials != nil {
-		for _, rep := range reps {
-			if _, err := s.pubkeyFor(r.Context(), rep.Inst); err != nil {
+		for _, inst := range insts {
+			if pubs[inst], err = s.pubkeyFor(r.Context(), inst); err != nil {
 				s.writeAccountErr(w, err)
 				return
 			}
@@ -296,21 +298,15 @@ func (s *Server) UpdateAccount(w http.ResponseWriter, r *http.Request, apiID api
 			return
 		}
 		next.Creds = &accountCipher{AEAD: ct, Version: ver}
-		next.Plain = body.Credentials
+		next.Plain, next.Pubs = body.Credentials, pubs
 	}
-	stored, written, changed, err := s.mutateAccount(r.Context(), cur.ID, int64(body.Revision), next)
+	stored, err := s.updateAccount(r.Context(), cur.ID, int64(body.Revision), next)
 	if next.Creds != nil {
 		clear(next.Creds.AEAD)
 	}
 	if err != nil {
 		s.writeAccountErr(w, err)
 		return
-	}
-	if changed {
-		if err := s.publishReplicas(r.Context(), stored, written, false); err != nil {
-			s.writeAccountErr(w, err)
-			return
-		}
 	}
 	s.decorate(&stored)
 	view := s.read().view
@@ -336,22 +332,16 @@ func (s *Server) DeleteAccount(w http.ResponseWriter, r *http.Request, apiID api
 		s.writeAccountErr(w, errReferenced)
 		return
 	}
-	reps, err := s.listReplicas(r.Context(), cur.ID)
+	insts, err := s.replicaInstances(r.Context(), cur.ID)
 	if err != nil {
 		s.writeAccountErr(w, err)
 		return
 	}
-	if err := s.replicasReachable(reps); err != nil {
+	if err := s.replicasReachable(insts); err != nil {
 		s.writeAccountErr(w, err)
 		return
 	}
-	at := s.now().UTC()
-	stored, err := s.softDeleteAccount(r.Context(), cur.ID, int64(params.Revision), at)
-	if err != nil {
-		s.writeAccountErr(w, err)
-		return
-	}
-	if err := s.publishReplicas(r.Context(), stored, reps, true); err != nil {
+	if err := s.deleteAccount(r.Context(), cur.ID, int64(params.Revision)); err != nil {
 		s.writeAccountErr(w, err)
 		return
 	}
@@ -387,7 +377,7 @@ func (s *Server) writeAccountErr(w http.ResponseWriter, err error) {
 		case "not_found":
 			writeProblem(w, status, apiv1.ErrorCodeNotFound, http.StatusText(status), "account not found", nil)
 		default:
-			// sealbox, accountkey, and etcd errors do not quote credential bytes. A stored record
+			// sealbox, accountkey, and store errors do not quote credential bytes. A stored record
 			// that does not unmarshal is reported as errUnreadable, which does not carry the bytes either.
 			s.log.Error().Err(err).Msg("account")
 			writeProblem(w, status, apiv1.ErrorCodeInternal, http.StatusText(status), "internal error", nil)
@@ -570,22 +560,6 @@ func terminalStatus(view state.View, inst, id string) bool {
 		return false
 	}
 	return st.GetPhase() == statev1.Phase_PHASE_DONE || st.GetPhase() == statev1.Phase_PHASE_FAILED
-}
-
-func accountOf(key string) (inst string, id int64, ok bool) {
-	p, inst, err := state.Owner(key)
-	if err != nil || p != state.PlaneTD {
-		return "", 0, false
-	}
-	rest, ok := strings.CutPrefix(key, state.AccountPrefix(inst))
-	if !ok || rest == "" || strings.Contains(rest, "/") {
-		return "", 0, false
-	}
-	id, err = strconv.ParseInt(rest, 10, 64)
-	if err != nil || id < 1 {
-		return "", 0, false
-	}
-	return inst, id, true
 }
 
 func specOf(key string) (inst, id string, ok bool) {

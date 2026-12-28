@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
@@ -14,8 +14,8 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
-// projectionBytes is the etcd value for row. sealed is stored as-is so a later reconcile
-// does not draw a new nonce (E21-D028).
+// projectionBytes is the value of row's key in the store. sealed is stored as it is, so that the same row always gives the
+// same value (E21-D028).
 func projectionBytes(row accountPublic, sealed []byte) ([]byte, error) {
 	if len(sealed) < minSealedCredentials {
 		return nil, errUnreadable
@@ -36,131 +36,90 @@ func projectionBytes(row accountPublic, sealed []byte) ([]byte, error) {
 	return b, nil
 }
 
-// putProjection makes key equal val. A key that already holds val is left alone.
-// A different value is replaced: the Postgres row is the authority (E21-D030).
-func (s *Server) putProjection(ctx context.Context, inst string, id int64, val []byte) error {
-	key := state.AccountKey(inst, id)
-	w := s.st.APIWriter()
-	for range idAttempts {
-		resp, err := txn(ctx, w, nil, []kv.Op{kv.OpGet(key)}, nil)
-		if err != nil {
-			return err
-		}
-		cur := firstKV(resp, 0)
-		if cur == nil {
-			if _, err := create(ctx, w, key, val); err != nil {
-				if errors.Is(err, errConflict) {
-					continue
-				}
-				return err
-			}
-			return nil
-		}
-		if bytes.Equal(cur.Value, val) {
-			return nil
-		}
-		if _, err := casPut(ctx, w, key, val, cur.ModRevision); err != nil {
-			if errors.Is(err, errConflict) {
-				continue
-			}
-			return err
-		}
-		return nil
-	}
-	return fmt.Errorf("%w: projection of %s kept changing", errRegionUnavailable, key)
-}
-
-// deleteProjection removes the projection. A key that is already gone is success (E21-D024).
-func (s *Server) deleteProjection(ctx context.Context, inst string, id int64) error {
-	key := state.AccountKey(inst, id)
-	w := s.st.APIWriter()
-	for range idAttempts {
-		resp, err := txn(ctx, w, nil, []kv.Op{kv.OpGet(key)}, nil)
-		if err != nil {
-			return err
-		}
-		cur := firstKV(resp, 0)
-		if cur == nil {
-			return nil
-		}
-		if _, err := deleteIf(ctx, w, cond{key: key, rev: cur.ModRevision}); err != nil {
-			if errors.Is(err, errConflict) {
-				continue
-			}
-			return err
-		}
-		return nil
-	}
-	return fmt.Errorf("%w: delete of %s kept changing", errRegionUnavailable, key)
-}
-
 type replicaKey struct {
 	inst string
 	id   int64
 }
 
-// reconcileAccounts projects every live replica and removes a soft-deleted account's
-// key and replica row without waiting for grace (E21-D022, E21-D024, E21-D060).
-// While the store is unavailable, nothing is written until a later pass. A projection with no replica
-// is logged and left in place (E21-D055). Grace expiry of a replica that is no longer
-// referenced runs at the end of reconcileOnce (E21-D056).
-func (s *Server) reconcileAccounts(ctx context.Context) error {
-	// A fingerprint write that the watch lost is retried here, and a sealbox whose header
-	// does not match the adopted key is rewritten before it is projected (E21-D038, E21-D041).
+// refreshReplicas makes each replica's sealbox fit the public key its TD instance has now (E21-D041), and its key say what
+// the rows say. A row and its key are always written together (E25-D017), but what a row should look like in the store also
+// follows from the code: a release that writes accounts differently reaches the existing ones here. While the store is
+// unavailable nothing is written until a later pass.
+func (s *Server) refreshReplicas(ctx context.Context) error {
+	// A fingerprint that could not be written when the key was seen is retried here (E21-D038).
 	s.recordAdopted(ctx)
 	rows, err := s.loadReplicaViews(ctx)
 	if err != nil {
 		return err
 	}
-	known := make(map[replicaKey]struct{}, len(rows))
+	view := s.read().view
 	for i := range rows {
-		row := rows[i]
-		known[replicaKey{inst: row.Inst, id: row.ID}] = struct{}{}
-		if !s.reachable(row.Inst) {
+		row := &rows[i]
+		if row.Deleted != nil || !s.reachable(row.Inst) {
 			continue
 		}
-		if row.Deleted != nil {
-			s.tryRemoveReplica(ctx, row.Inst, row.ID)
-			continue
-		}
-		if pub, ok := s.adopted(row.Inst); ok && !sealbox.SealedTo(pub, row.sealed) {
-			sealed, _, rerr := s.resealAccount(ctx, row.ID, row.Inst, pub)
-			if rerr != nil {
-				if !s.quiet(rerr) {
-					s.log.Error().Err(rerr).Int64("api_id", row.ID).Str("td_instance", row.Inst).Msg("account was not resealed")
-				}
+		pub, known := s.adopted(row.Inst)
+		if !known || sealbox.SealedTo(pub, row.sealed) {
+			val, err := projectionBytes(row.accountPublic, row.sealed)
+			if err != nil {
+				s.log.Error().Int64("api_id", row.ID).Str("td_instance", row.Inst).Msg("account projection is unreadable")
 				continue
 			}
-			if sealed != nil {
-				row.sealed = sealed
+			if bytes.Equal(view.Entries[state.AccountKey(row.Inst, row.ID)].Value, val) {
+				continue
 			}
 		}
-		val, merr := projectionBytes(row.accountPublic, row.sealed)
-		if merr != nil {
-			s.log.Error().Int64("api_id", row.ID).Str("td_instance", row.Inst).Msg("account projection is unreadable")
-			continue
-		}
-		if perr := s.putProjection(ctx, row.Inst, row.ID, val); perr != nil && !s.quiet(perr) {
-			s.log.Error().Err(perr).Int64("api_id", row.ID).Str("td_instance", row.Inst).Msg("project account")
+		if err := s.refreshReplica(ctx, row.Inst, row.ID, pub, known); err != nil && !s.quiet(err) {
+			s.log.Error().Err(err).Int64("api_id", row.ID).Str("td_instance", row.Inst).Msg("account was not refreshed")
 		}
 	}
-	s.warnOrphanAccounts(known)
 	return nil
 }
 
-// warnOrphanAccounts logs etcd account keys that have no account_replicas row (E21-D055).
-// The value is not logged. The key is not deleted.
-func (s *Server) warnOrphanAccounts(known map[replicaKey]struct{}) {
-	view := s.read().view
-	for key := range view.Entries {
-		inst, id, ok := accountOf(key)
-		if !ok || key != state.AccountKey(inst, id) {
-			continue
+// refreshReplica does it for one, under the locks of its rows. The account's revision and timestamps stay put. Credentials
+// that do not open are logged without the error's text, and the sealbox stays as it is.
+func (s *Server) refreshReplica(ctx context.Context, inst string, id int64, pub sealbox.PublicKey, known bool) error {
+	return s.inTx(ctx, func(tx pgx.Tx, w txner) error {
+		row, cred, err := s.lockAccountCipher(ctx, tx, id)
+		if errors.Is(err, errNotFound) {
+			return nil
 		}
-		if _, ok := known[replicaKey{inst: inst, id: id}]; ok {
-			continue
+		if err != nil {
+			return err
 		}
-		n := s.orphanAccount.Add(1)
-		s.log.Warn().Int64("api_id", id).Str("td_instance", inst).Int64("count", n).Msg("etcd account has no replica")
-	}
+		defer clear(cred)
+		var sealed []byte
+		err = tx.QueryRow(ctx, `
+SELECT sealed_credentials FROM account_replicas
+WHERE td_instance = $1 AND api_id = $2
+FOR UPDATE`, inst, id).Scan(&sealed)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return storageErr(err)
+		}
+		if known && !sealbox.SealedTo(pub, sealed) {
+			next, err := s.sealFromStored(pub, id, row.Kind, cred)
+			if errors.Is(err, errUnreadable) {
+				s.log.Error().Int64("api_id", id).Str("td_instance", inst).Msg("account was not resealed")
+				next = sealed
+			} else if err != nil {
+				return err
+			}
+			sealed = next
+			if _, err := tx.Exec(ctx, `
+UPDATE account_replicas SET sealed_credentials = $3
+WHERE td_instance = $1 AND api_id = $2`, inst, id, sealed); err != nil {
+				return storageErr(err)
+			}
+		}
+		val, err := projectionBytes(row, sealed)
+		if err != nil {
+			return err
+		}
+		key := state.AccountKey(inst, id)
+		_, err = txn(ctx, w, []kv.Cmp{kv.Compare(kv.Value(key), "=", string(val))}, nil, []kv.Op{kv.OpPut(key, string(val))})
+		return err
+	})
 }

@@ -202,15 +202,29 @@ func withField(body, key string, value any) string {
 	return string(b)
 }
 
-// project seals the account onto inst the way session create does.
+// project puts the account on inst the way session create does.
 func (f *accountFix) project(t *testing.T, id int64, inst string) {
 	t.Helper()
-	spec := &sessionv1.SessionSpec{
-		Accounts: []*sessionv1.AccountDecl{{Name: "a", ApiId: id, TdInstance: inst}},
-	}
-	if err := f.srv.ensureSessionReplicas(t.Context(), spec); err != nil {
+	if err := f.place(t.Context(), id, inst); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (f *accountFix) place(ctx context.Context, id int64, inst string) error {
+	places, err := f.srv.accountPlaces(ctx, &sessionv1.SessionSpec{
+		Accounts: []*sessionv1.AccountDecl{{Name: "a", ApiId: id, TdInstance: inst}},
+	})
+	if err != nil {
+		return err
+	}
+	return f.srv.inTx(ctx, func(tx pgx.Tx, w txner) error {
+		ops, err := f.srv.placeAccounts(ctx, tx, places)
+		if err != nil || len(ops) == 0 {
+			return err
+		}
+		_, err = txn(ctx, w, nil, ops, nil)
+		return err
+	})
 }
 
 func fieldReason(t *testing.T, body []byte, path string) string {
@@ -244,7 +258,7 @@ func TestTDInstanceNeedsPublicKey(t *testing.T) {
 	s.pubs["td-tw-1"] = &pubkeySlot{state: pubBad}
 	_, err = s.pubkeyFor(context.Background(), "td-tw-1")
 	if !errors.As(err, &missing) {
-		t.Fatalf("unreadable etcd value was usable: %v", err)
+		t.Fatalf("unreadable value was usable: %v", err)
 	}
 	if _, fields := s.classifyInstance("/td_instance", "md-tw-1"); len(fields) != 1 || fields[0].Reason != "is not a td instance" {
 		t.Fatalf("md: %+v", fields)
@@ -337,7 +351,7 @@ func TestAccounts(t *testing.T) {
 		t.Fatalf("create body %s", body)
 	}
 	if f.env.get(t, state.AccountKey("td-tw-1", 2)) != nil {
-		t.Fatal("account create wrote etcd")
+		t.Fatal("creating an account wrote to the store")
 	}
 	f.project(t, 2, "td-tw-1")
 	rec := f.stored(t, "td-tw-1", 2)
@@ -711,113 +725,98 @@ func auditBlob(t *testing.T, conn *pgx.Conn) string {
 	return b.String()
 }
 
-func TestAccountProjection(t *testing.T) {
-	f := newAccountFix(t)
-	f.srv.ids = apiSeq(4)
-	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", "td-jp-1", "hmac", "k", "s", "", nil))
-	if code != http.StatusCreated {
-		t.Fatalf("create %d %s", code, body)
-	}
-	var created apiv1.Account
-	if err := json.Unmarshal(body, &created); err != nil {
-		t.Fatal(err)
-	}
-	f.project(t, created.ApiId, "td-jp-1")
-	key := state.AccountKey("td-jp-1", created.ApiId)
-	before := f.env.get(t, key)
-	if before == nil {
-		t.Fatal("missing projection")
-	}
-	ctx := t.Context()
-	if _, err := f.env.server.Client(t).Delete(ctx, key); err != nil {
-		t.Fatal(err)
-	}
-	f.srv.reconcileOnce(context.Background())
-	got := f.env.get(t, key)
-	if got == nil || !bytes.Equal(got.Value, before.Value) {
-		t.Fatal("reconcile rewrote the sealed projection")
-	}
-
-	// Hold reconcile so a mirror kick cannot drop the replica row before the stale
-	// key is written. Once the row is gone, the key is an orphan and stays (E21-D055).
-	f.srv.reconcileMu.Lock()
-	code, _, body = f.call(t, http.MethodDelete, fmt.Sprintf("/api/v1/accounts/%d?revision=%d", created.ApiId, created.Revision), "")
-	left := f.env.get(t, key) != nil
-	if code == http.StatusNoContent && !left {
-		putKey(t, ctx, f.env.server, key, "stale")
-	}
-	f.srv.reconcileMu.Unlock()
-	if code != http.StatusNoContent {
-		t.Fatalf("delete %d %s", code, body)
-	}
-	if left {
-		t.Fatal("soft delete left the etcd account")
-	}
-	f.srv.reconcileOnce(context.Background())
-	if f.env.get(t, key) != nil {
-		t.Fatal("reconcile left a soft-deleted account in etcd")
-	}
-}
-
-func TestAccountOrphanStays(t *testing.T) {
-	f := newAccountFix(t)
-	ctx := t.Context()
-	orphan := state.AccountKey("td-jp-1", 99)
-	putKey(t, ctx, f.env.server, orphan, "leftover")
-	seen(t, f.srv, orphan)
-	f.srv.reconcileOnce(context.Background())
-	if f.env.get(t, orphan) == nil {
-		t.Fatal("reconcile deleted an etcd account that has no postgres row")
-	}
-	log := f.log.String()
-	if !strings.Contains(log, "etcd account has no replica") || !strings.Contains(log, `"api_id":99`) {
-		t.Fatalf("orphan log = %s", log)
-	}
-	if strings.Contains(log, "leftover") {
-		t.Fatal("orphan log included the value")
-	}
-}
-
-func TestAccountEtcdFailureThenReconcile(t *testing.T) {
+// Every write of an account changes its rows and its keys together: one that does not commit changes neither, and a second
+// try does both (E25-D017).
+func TestAccountWritesAreWhole(t *testing.T) {
 	f := newAccountFix(t)
 	f.srv.ids = apiSeq(6)
-	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", "td-jp-1", "hmac", "k", "s", "", nil))
+	const inst = "td-jp-1"
+	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", inst, "hmac", "k", "s", "", nil))
 	if code != http.StatusCreated {
 		t.Fatalf("create %d %s", code, body)
 	}
-	var created apiv1.Account
-	if err := json.Unmarshal(body, &created); err != nil {
+	var acct apiv1.Account
+	if err := json.Unmarshal(body, &acct); err != nil {
 		t.Fatal(err)
 	}
-	key := state.AccountKey("td-jp-1", created.ApiId)
-	if f.env.get(t, key) != nil {
-		t.Fatal("account create wrote etcd")
+	if f.hasKey(t, inst, acct.ApiId) {
+		t.Fatal("creating an account wrote to the store")
 	}
-	f.srv.hook = func(step string) error {
-		if step == "account-before-etcd" {
-			return errRegionUnavailable
+	f.srv.halt(true)
+	if err := f.place(t.Context(), acct.ApiId, inst); !errors.Is(err, errHalted) {
+		t.Fatalf("place: %v", err)
+	}
+	f.wantReplica(t, inst, acct.ApiId, false)
+	f.srv.halt(false)
+	f.project(t, acct.ApiId, inst)
+	f.wantReplica(t, inst, acct.ApiId, true)
+
+	path := fmt.Sprintf("/api/v1/accounts/%d", acct.ApiId)
+	rename := fmt.Sprintf(`{"revision":%d,"name":"renamed"}`, acct.Revision)
+	names := func() (row, key string) {
+		got, err := f.srv.getAccount(t.Context(), acct.ApiId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Name, f.stored(t, inst, acct.ApiId).GetName()
+	}
+	f.srv.halt(true)
+	if code, _, body := f.call(t, http.MethodPut, path, rename); code != http.StatusInternalServerError {
+		t.Fatalf("rename that does not commit: %d %s", code, body)
+	}
+	if row, key := names(); row != "desk" || key != "desk" {
+		t.Fatalf("after the lost rename: row %q, key %q", row, key)
+	}
+	f.srv.halt(false)
+	if code, _, body := f.call(t, http.MethodPut, path, rename); code != http.StatusOK {
+		t.Fatalf("rename %d %s", code, body)
+	}
+	if row, key := names(); row != "renamed" || key != "renamed" {
+		t.Fatalf("after the rename: row %q, key %q", row, key)
+	}
+
+	path += fmt.Sprintf("?revision=%d", acct.Revision+1)
+	f.srv.halt(true)
+	if code, _, body := f.call(t, http.MethodDelete, path, ""); code != http.StatusInternalServerError {
+		t.Fatalf("delete that does not commit: %d %s", code, body)
+	}
+	f.wantReplica(t, inst, acct.ApiId, true)
+	if got, err := f.srv.getAccount(t.Context(), acct.ApiId); err != nil || got.Deleted != nil {
+		t.Fatalf("after the lost delete: %+v %v", got.Deleted, err)
+	}
+	f.srv.halt(false)
+	if code, _, body := f.call(t, http.MethodDelete, path, ""); code != http.StatusNoContent {
+		t.Fatalf("delete %d %s", code, body)
+	}
+	f.wantReplica(t, inst, acct.ApiId, false)
+}
+
+// A key that does not say what the code makes of its row, as after a release that writes accounts differently, is written
+// again; one that does is left alone.
+func TestAccountKeyFollowsItsRow(t *testing.T) {
+	f := newAccountFix(t)
+	f.srv.ids = apiSeq(6)
+	const inst = "td-jp-1"
+	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", inst, "hmac", "k", "s", "", nil))
+	if code != http.StatusCreated {
+		t.Fatalf("create %d %s", code, body)
+	}
+	f.project(t, 6, inst)
+	key := state.AccountKey(inst, 6)
+	want := f.env.get(t, key)
+	seen(t, f.srv, key)
+	f.srv.reconcileOnce(t.Context())
+	if got := f.env.get(t, key); got.ModRevision != want.ModRevision {
+		t.Fatal("a key that was right was written again")
+	}
+	putKey(t, t.Context(), f.env.server, key, "as an older release wrote it")
+	until(t, 10*time.Second, "the key is written again", func() error {
+		f.srv.reconcileOnce(t.Context())
+		if got := f.env.get(t, key); !bytes.Equal(got.Value, want.Value) {
+			return errors.New("not yet")
 		}
 		return nil
-	}
-	spec := &sessionv1.SessionSpec{
-		Accounts: []*sessionv1.AccountDecl{{Name: "a", ApiId: created.ApiId, TdInstance: "td-jp-1"}},
-	}
-	if err := f.srv.ensureSessionReplicas(t.Context(), spec); !errors.Is(err, errRegionUnavailable) {
-		t.Fatalf("publish: %v", err)
-	}
-	if f.env.get(t, key) != nil {
-		t.Fatal("failed publish still wrote etcd")
-	}
-	f.srv.hook = nil
-	f.srv.reconcileOnce(context.Background())
-	got := f.env.get(t, key)
-	if got == nil {
-		t.Fatal("reconcile did not restore the projection")
-	}
-	rec := &statev1.Account{}
-	if err := proto.Unmarshal(got.Value, rec); err != nil || rec.GetName() != "desk" {
-		t.Fatalf("restored %v %v", rec, err)
-	}
+	})
 }
 
 func TestAccountIDCollisionRetries(t *testing.T) {
