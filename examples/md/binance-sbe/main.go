@@ -24,8 +24,9 @@ func main() {
 	os.Exit(md.Main(md.Config{Name: "binance-sbe", Release: release, Open: open}))
 }
 
-// params are sources[].params. All of them may be left out.
+// params are sources[].params. All but the key may be left out.
 type params struct {
+	APIKey  string `json:"api_key"`  // an Ed25519 key; the venue takes no other here, and wants no signature
 	WSURL   string `json:"ws_url"`   // where the SBE streams are
 	RESTURL string `json:"rest_url"` // where the depth snapshots are
 	Depth   int    `json:"depth"`    // levels a side of a depth snapshot
@@ -53,6 +54,8 @@ func parseParams(raw []byte) (params, error) {
 		}
 	}
 	switch {
+	case p.APIKey == "":
+		return p, errors.New("params: api_key is required: the SBE streams take an Ed25519 API key")
 	case !safeURL(p.WSURL, "wss", "ws"):
 		return p, errors.New("params: ws_url has to be wss://, because the API key is sent there")
 	case !safeURL(p.RESTURL, "https", "http"):
@@ -86,16 +89,8 @@ func open(_ context.Context, in md.Init) (md.Source, error) {
 	if err != nil {
 		return nil, err
 	}
-	switch c := in.Credentials; {
-	case c == nil:
-		return nil, errors.New("the SBE streams need an API key: name an account in sources[].api_id")
-	case !strings.EqualFold(c.KeyType, "ed25519"):
-		return nil, fmt.Errorf("the SBE streams take only an ed25519 key, and the account's is %q", c.KeyType)
-	case c.Key == "":
-		return nil, errors.New("the account has no API key")
-	}
 	return &source{
-		p: p, key: in.Credentials.Key, log: in.Log,
+		p: p, key: p.APIKey, log: in.Log,
 		maxAge: time.Duration(p.MaxAge) * time.Second, overlap: time.Duration(p.Overlap) * time.Second,
 	}, nil
 }

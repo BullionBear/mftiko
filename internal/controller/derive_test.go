@@ -206,7 +206,7 @@ func TestDeriveRepairsOneEntry(t *testing.T) {
 // The declaration travels with the demand, so the MD agent needs nothing from the spec (E24-D003).
 func TestDeriveCopiesTheSource(t *testing.T) {
 	spec := sampleSpec()
-	sbe := &sessionv1.SourceDecl{Name: "sbe", Id: "0123456789abcdef", Code: "sha256:x", Repository: "r/sbe", Params: []byte("{}"), ApiId: 7}
+	sbe := &sessionv1.SourceDecl{Name: "sbe", Id: "0123456789abcdef", Code: "sha256:x", Repository: "r/sbe", Params: []byte(`{"api_key":"k"}`)}
 	spec.Sources = []*sessionv1.SourceDecl{sbe}
 	spec.Feeds[0].Source = "sbe"
 	spec.Feeds = append(spec.Feeds, &sessionv1.FeedDecl{Feed: "kline_1m.BinanceUM_Perp_BTCUSDT", MdInstance: "md-jp-1"})

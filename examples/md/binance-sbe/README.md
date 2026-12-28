@@ -12,8 +12,8 @@
 
 ## 需要什麼
 
-- 一把 **Ed25519** 的 API key，不需要任何權限。SBE 只收這一種；key 放在連線的 `X-MBX-APIKEY`，不簽章，所以用不到私鑰。用 `mftiko account create` 登記，把 `api_id` 寫在 `sources`。key 有設 IP 白名單的話，要包含 MD 主機。
-- MD 主機連得到 `stream-sbe.binance.com:9443` 與 `api.binance.com:443`，而且那個 MD instance 收憑證（[operations.md「開啟自訂 MD」](../../../docs/operations.md#開啟自訂-md)）。
+- 一把 **Ed25519** 的 API key，不需要任何權限。SBE 只收這一種；key 放在連線的 `X-MBX-APIKEY`，不簽章，所以用不到私鑰（[官方文件](https://developers.binance.com/en/docs/products/spot/sbe-market-data-streams)）。寫在 `params.api_key`。**`params` 是明文**，看得到 session 的人都看得到，所以替它另開一把沒有交易權限的 key。有設 IP 白名單的話，要包含 MD 主機。
+- MD 主機連得到 `stream-sbe.binance.com:9443` 與 `api.binance.com:443`，而且那個 MD instance 已[開啟自訂 MD](../../../docs/operations.md#開啟自訂-md)。
 
 ## 使用
 
@@ -28,16 +28,17 @@ sources:
   - name: sbe
     repository: registry:5000/desk/binance-sbe
     ref: v1
-    api_id: 4711
+    params: {api_key: "…"}
 feeds:
   - {feed: trade.Binance_Spot_BTCUSDT, md_instance: dev, source: sbe}
   - {feed: orderbook_delta.Binance_Spot_BTCUSDT, md_instance: dev, source: sbe}
 ```
 
-`params` 都可省略，寫錯名字會被拒絕：
+`params` 除了 `api_key` 都可省略，寫錯名字會被拒絕：
 
 | 名稱 | 預設 | 說明 |
 |---|---|---|
+| `api_key` | 必填 | Ed25519 的 API key |
 | `ws_url` | `wss://stream-sbe.binance.com:9443/ws` | API key 會送到這裡，所以只收 `wss://`；`ws://` 只能是本機 |
 | `rest_url` | `https://api.binance.com` | 深度快照，不帶 key |
 | `depth` | 1000 | 快照每邊幾檔，最多 5000。1000 檔是權重 50 |
@@ -76,10 +77,10 @@ go vet ./... && go test -race ./...
 有 key 的話，直接對交易所跑 conformance：
 
 ```sh
-go build -o /tmp/binance-sbe . && go tool mftiko-conformance -plane md -credentials key.json -- /tmp/binance-sbe
+go build -o /tmp/binance-sbe . && go tool mftiko-conformance -plane md -params "$(cat params.json)" -- /tmp/binance-sbe
 ```
 
-`key.json` 是 `{"key_type":"ed25519","key":"…"}`。`halt`、`relist` 由測試自己的商品表觸發，不影響交易所。
+`params.json` 是 `{"api_key":"…"}`。`halt`、`relist` 由測試自己的商品表觸發，不影響交易所。
 
 ## 搬成自己的 repo
 

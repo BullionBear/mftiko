@@ -1090,7 +1090,7 @@ components:
       type: object
       description: |
         一個 MD 的實作：照 PROTOCOL §13 寫的程式。feed 以 `source` 指名；沒有指名的 feed 用內建的實作。
-        同一個 MD instance 上，`repository`、解析出的 digest、`params`、`api_id` 都相同的宣告共用一個 worker（E24-D003）。
+        同一個 MD instance 上，`repository`、解析出的 digest、`params` 都相同的宣告共用一個 worker（E24-D003）。
       required: [name, repository, ref]
       properties:
         name:
@@ -1108,12 +1108,10 @@ components:
         params:
           type: object
           additionalProperties: true
-          description: 作者自己的設定，平台不解讀。API 存成緊湊的 JSON bytes，不重排 key。
+          description: |
+            作者自己的設定，平台不解讀。API 存成緊湊的 JSON bytes，不重排 key。
+            來源要的 API key 也放這裡（E24-D033）。整份是明文：看得到 session 的人都看得到，session 紀錄也會留著。
           x-go-type: json.RawMessage
-        api_id:
-          allOf:
-            - $ref: '#/components/schemas/APIIDValue'
-          description: 這個實作要用的交易所憑證，是帳號資源的 `api_id`（E24-D006）。不需要就省略。
     StrategySelector:
       type: object
       required: [repository, ref]
@@ -1279,7 +1277,7 @@ components:
         id:
           type: string
           description: |
-            `source_id`，16 個小寫 hex：`repository`、`digest`、`params`、`api_id` 的 SHA-256 前段（E24-D003）。
+            `source_id`，16 個小寫 hex：`repository`、`digest`、`params` 的 SHA-256 前段（E24-D003）。
             行情的 subject 與 MD worker 的 key 都帶它。
         digest:
           $ref: '#/components/schemas/Digest'
@@ -1289,8 +1287,6 @@ components:
           type: object
           additionalProperties: true
           x-go-type: json.RawMessage
-        api_id:
-          $ref: '#/components/schemas/APIIDValue'
     DesiredState:
       type: string
       enum: [running, ended]

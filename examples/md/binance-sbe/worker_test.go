@@ -555,30 +555,26 @@ func TestDialErrors(t *testing.T) {
 }
 
 func TestOpen(t *testing.T) {
-	key := &md.Credentials{KeyType: "ed25519", Key: "the-key", Secret: "the-secret"}
-	for _, c := range []struct {
-		params string
-		creds  *md.Credentials
-		want   string // in the error; empty is none
-	}{
-		{"", key, ""},
-		{`{"ws_url":"ws://127.0.0.1:1/ws","rest_url":"http://[::1]:2/","max_age_s":60,"overlap_s":5,"depth":100}`, key, ""},
-		{"", nil, "api_id"},
-		{"", &md.Credentials{KeyType: "hmac", Key: "the-key"}, "ed25519"},
-		{"", &md.Credentials{KeyType: "ed25519"}, "no API key"},
-		{`{"ws_url":"ws://example.com/ws"}`, key, "wss://"},
-		{`{"ws_url":"ws://127.0.0.1.example.com/ws"}`, key, "wss://"},
-		{`{"rest_url":"ftp://api.binance.com"}`, key, "https://"},
-		{`{"max_age_s":90000}`, key, "max_age_s"},
-		{`{"overlap":3}`, key, "overlap"},
-		{`{"depth":0}`, key, "depth"},
+	for _, c := range []struct{ params, want string }{ // want is in the error; empty is none
+		{`{"api_key":"the-key"}`, ""},
+		{`{"api_key":"the-key","ws_url":"ws://127.0.0.1:1/ws","rest_url":"http://[::1]:2/","max_age_s":60,"overlap_s":5,"depth":100}`, ""},
+		{``, "api_key"},
+		{`{"api_key":""}`, "api_key"},
+		{`{"api_key":"the-key","ws_url":"ws://example.com/ws"}`, "wss://"},
+		{`{"api_key":"the-key","ws_url":"ws://127.0.0.1.example.com/ws"}`, "wss://"},
+		{`{"api_key":"the-key","rest_url":"ftp://api.binance.com"}`, "https://"},
+		{`{"api_key":"the-key","max_age_s":90000}`, "max_age_s"},
+		{`{"api_key":"the-key","overlap":3}`, "overlap"},
+		{`{"api_key":"the-key","depth":0}`, "depth"},
+		{`{"depth":"the-key"}`, "depth"},
+		{`{"api_key":["the-key"]}`, "api_key"},
 	} {
-		_, err := open(context.Background(), md.Init{Params: []byte(c.params), Credentials: c.creds})
+		_, err := open(context.Background(), md.Init{Params: []byte(c.params)})
 		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s %v: %v, want %q", c.params, c.creds, err, c.want)
+			t.Errorf("%s: %v, want %q", c.params, err, c.want)
 		}
-		if err != nil && (strings.Contains(err.Error(), "the-key") || strings.Contains(err.Error(), "the-secret")) {
-			t.Errorf("the error quotes the credentials: %v", err)
+		if err != nil && strings.Contains(err.Error(), "the-key") {
+			t.Errorf("the error quotes the key: %v", err)
 		}
 	}
 }

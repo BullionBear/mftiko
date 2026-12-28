@@ -52,23 +52,16 @@ type Config struct {
 
 // Init is what a session declared for this source.
 type Init struct {
-	Instance    string
-	Params      []byte       // sources[].params, a JSON object; nil when there is none
-	Credentials *Credentials // the account sources[].api_id names; nil when it names none
-	Log         zerolog.Logger
+	Instance string
+	Params   []byte // sources[].params, a JSON object; nil when there is none. An API key of the source is in here
+	Log      zerolog.Logger
 }
 
-// Credentials are the venue credentials of one account. They print as a placeholder: they must not reach a log.
-type Credentials struct {
-	KeyType                 string // hmac or ed25519
-	Key, Secret, Passphrase string
-}
+// String leaves Params out: they can hold an API key, which must not reach a log.
+func (i Init) String() string { return fmt.Sprintf("md.Init(%s, %d bytes of params)", i.Instance, len(i.Params)) }
 
-// String hides the credentials.
-func (Credentials) String() string { return "md.Credentials(hidden)" }
-
-// GoString hides the credentials.
-func (c Credentials) GoString() string { return c.String() }
+// GoString is String.
+func (i Init) GoString() string { return i.String() }
 
 // Main runs a worker under mftiko and returns its exit code: func main() { os.Exit(md.Main(cfg)) }. It takes the
 // control connection and the NATS address from the environment (PROTOCOL §5.4), and SIGTERM as a Stop.
@@ -141,11 +134,7 @@ func (s *plane) Init(ctx context.Context, sess *c4.Session, payload []byte) erro
 		return errors.New("nats: cannot connect") // the client's text can quote the credentials
 	}
 	s.nc = nc
-	open := Init{Instance: in.GetMdInstance(), Params: in.GetParams(), Log: s.log}
-	if c := in.GetCredentials(); c != nil {
-		open.Credentials = &Credentials{KeyType: c.GetKeyType(), Key: c.GetKey(), Secret: c.GetSecret(), Passphrase: c.GetPassphrase()}
-	}
-	src, err := s.cfg.Open(ctx, open)
+	src, err := s.cfg.Open(ctx, Init{Instance: in.GetMdInstance(), Params: in.GetParams(), Log: s.log})
 	if err != nil {
 		return err
 	}

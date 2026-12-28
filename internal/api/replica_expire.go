@@ -91,7 +91,11 @@ FROM session_records`)
 			continue
 		}
 		live := blocksReplica(state, ended, s.sessionRunning(views, down, sts, sessionID))
-		for _, k := range specReplicas(&parsed) {
+		for _, a := range parsed.GetAccounts() {
+			if a.GetApiId() <= 0 || a.GetTdInstance() == "" {
+				continue
+			}
+			k := replicaKey{inst: a.GetTdInstance(), id: a.GetApiId()}
 			u := uses[k]
 			if live {
 				u.live = true
@@ -171,8 +175,11 @@ func liveEtcdReplicas(views map[string]state.View) map[replicaKey]struct{} {
 			if terminalStatus(view, inst, id) {
 				continue
 			}
-			for _, k := range specReplicas(&spec) {
-				out[k] = struct{}{}
+			for _, a := range spec.GetAccounts() {
+				if a.GetApiId() <= 0 || a.GetTdInstance() == "" {
+					continue
+				}
+				out[replicaKey{inst: a.GetTdInstance(), id: a.GetApiId()}] = struct{}{}
 			}
 		}
 	}
@@ -260,7 +267,7 @@ func (s *Server) tryRemoveReplica(ctx context.Context, inst string, id int64) {
 		return
 	}
 	if err := s.removeReplica(ctx, inst, id); err != nil && !s.quiet(err) {
-		s.log.Error().Err(err).Int64("api_id", id).Str(s.instField(inst), inst).Msg("delete account replica")
+		s.log.Error().Err(err).Int64("api_id", id).Str("td_instance", inst).Msg("delete account replica")
 	}
 }
 

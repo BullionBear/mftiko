@@ -352,11 +352,10 @@ func TestDialNumbers(t *testing.T) {
 	}
 }
 
-func TestCredentialsDoNotPrint(t *testing.T) {
-	c := &Credentials{KeyType: "hmac", Key: "KEY", Secret: "SECRET", Passphrase: "PASS"}
-	in := Init{Credentials: c}
-	for _, s := range []string{fmt.Sprint(c), fmt.Sprintf("%v %+v %#v", *c, c, c), fmt.Sprintf("%+v", in), fmt.Sprintf("%#v", *in.Credentials)} {
-		if strings.Contains(s, "SECRET") || strings.Contains(s, "PASS") || strings.Contains(s, "KEY") {
+func TestParamsDoNotPrint(t *testing.T) {
+	in := Init{Instance: "md1", Params: []byte(`{"api_key":"KEY"}`)}
+	for _, s := range []string{fmt.Sprint(in), fmt.Sprintf("%v %+v %#v %s", &in, in, in, in)} {
+		if strings.Contains(s, "KEY") || strings.Contains(s, fmt.Sprint(in.Params)) || !strings.Contains(s, "md1") {
 			t.Errorf("%q", s)
 		}
 	}

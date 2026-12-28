@@ -555,7 +555,7 @@ export interface components {
         };
         /**
          * @description 一個 MD 的實作：照 PROTOCOL §13 寫的程式。feed 以 `source` 指名；沒有指名的 feed 用內建的實作。
-         *     同一個 MD instance 上，`repository`、解析出的 digest、`params`、`api_id` 都相同的宣告共用一個 worker（E24-D003）。
+         *     同一個 MD instance 上，`repository`、解析出的 digest、`params` 都相同的宣告共用一個 worker（E24-D003）。
          */
         SourceSelector: {
             /**
@@ -570,12 +570,13 @@ export interface components {
             repository: string;
             /** @description tag 或 digest。tag 由 API 解析成 digest 再寫進 spec（E09-D034）。API 讀 manifest，`kind` 必須是 md.conn。 */
             ref: string;
-            /** @description 作者自己的設定，平台不解讀。API 存成緊湊的 JSON bytes，不重排 key。 */
+            /**
+             * @description 作者自己的設定，平台不解讀。API 存成緊湊的 JSON bytes，不重排 key。
+             *     來源要的 API key 也放這裡（E24-D033）。整份是明文：看得到 session 的人都看得到，session 紀錄也會留著。
+             */
             params?: {
                 [key: string]: unknown;
             };
-            /** @description 這個實作要用的交易所憑證，是帳號資源的 `api_id`（E24-D006）。不需要就省略。 */
-            api_id?: components["schemas"]["APIIDValue"];
         };
         StrategySelector: {
             /**
@@ -666,7 +667,7 @@ export interface components {
         SourceDecl: {
             name: string;
             /**
-             * @description `source_id`，16 個小寫 hex：`repository`、`digest`、`params`、`api_id` 的 SHA-256 前段（E24-D003）。
+             * @description `source_id`，16 個小寫 hex：`repository`、`digest`、`params` 的 SHA-256 前段（E24-D003）。
              *     行情的 subject 與 MD worker 的 key 都帶它。
              */
             id: string;
@@ -675,7 +676,6 @@ export interface components {
             params?: {
                 [key: string]: unknown;
             };
-            api_id?: components["schemas"]["APIIDValue"];
         };
         /** @enum {string} */
         DesiredState: "running" | "ended";

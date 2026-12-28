@@ -32,17 +32,14 @@ func TestConformance(t *testing.T) {
 			v.drop(func(int, *vconn) bool { return true })
 		}
 	}()
-	creds := filepath.Join(dir, "credentials.json")
-	if err := os.WriteFile(creds, fmt.Appendf(nil, `{"key_type":"ed25519","key":%q,"secret":"a-private-key-that-is-not-needed"}`, testKey), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	p := v.params()
+	p.APIKey = testKey
 	args, err := json.Marshal(p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("go", "tool", "mftiko-conformance", "-plane", "md",
-		"-feeds", strings.Join([]string{btcTrade, btcQuote, btcBook}, ","), "-params", string(args), "-credentials", creds,
+		"-feeds", strings.Join([]string{btcTrade, btcQuote, btcBook}, ","), "-params", string(args),
 		"-disrupt", fmt.Sprintf("kill -USR1 %d", os.Getpid()), "--", bin)
 	var table strings.Builder
 	cmd.Stderr = &table

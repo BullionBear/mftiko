@@ -17,8 +17,7 @@ import (
 )
 
 // replicaRow is one account_replicas row (E21-D048). Sealed is the sealbox for that
-// instance. The column is named td_instance, and since E24-D020 it also holds MD instances: names are unique
-// across the planes of a deployment. It is not a response field and must not be logged.
+// TD instance. It is not a response field and must not be logged.
 type replicaRow struct {
 	Inst    string
 	Sealed  []byte
@@ -148,13 +147,13 @@ ORDER BY r.td_instance, r.api_id`)
 	return out, nil
 }
 
-// ensureSessionReplicas seals each account the spec names onto the instances that need it (specReplicas) and
-// projects it before the caller writes the session spec (E21-D005, E21-D051). A missing public
+// ensureSessionReplicas seals each spec account onto its td_instance and projects it
+// before the caller writes the session spec (E21-D005, E21-D051). A missing public
 // key or a down region returns before any replica or spec write. An existing sealbox
 // that already matches the adopted key is reused, so the worker is not restarted.
 func (s *Server) ensureSessionReplicas(ctx context.Context, spec *sessionv1.SessionSpec) error {
-	needs := specReplicas(spec)
-	if len(needs) == 0 {
+	accts := spec.GetAccounts()
+	if len(accts) == 0 {
 		return nil
 	}
 	type item struct {
@@ -162,9 +161,9 @@ func (s *Server) ensureSessionReplicas(ctx context.Context, spec *sessionv1.Sess
 		id   int64
 		pub  sealbox.PublicKey
 	}
-	items := make([]item, 0, len(needs))
-	for _, k := range needs {
-		inst := k.inst
+	items := make([]item, 0, len(accts))
+	for _, a := range accts {
+		inst := a.GetTdInstance()
 		region, err := s.cfg.Topology.RegionOf(inst)
 		if err != nil || !s.regionAvailable(region) {
 			return fmt.Errorf("%w: %s", errRegionUnavailable, inst)
@@ -173,7 +172,7 @@ func (s *Server) ensureSessionReplicas(ctx context.Context, spec *sessionv1.Sess
 		if err != nil {
 			return err
 		}
-		items = append(items, item{inst: inst, id: k.id, pub: pub})
+		items = append(items, item{inst: inst, id: a.GetApiId(), pub: pub})
 	}
 	planned := make([]replicaView, 0, len(items))
 	for _, it := range items {
@@ -242,7 +241,7 @@ WHERE td_instance = $1 AND api_id = $2`, inst, id, s.now().UTC()); err != nil {
 	}
 	sealed, err := s.sealFromStored(pub, id, row.Kind, cred)
 	if err != nil {
-		s.log.Error().Int64("api_id", id).Str(s.instField(inst), inst).Msg("account was not sealed")
+		s.log.Error().Int64("api_id", id).Str("td_instance", inst).Msg("account was not sealed")
 		return replicaView{}, err
 	}
 	now := s.now().UTC()

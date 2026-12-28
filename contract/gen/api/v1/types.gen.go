@@ -1094,11 +1094,9 @@ type SessionStatus struct {
 
 // SourceDecl spec 裡的一個 MD 實作。tag 已解析成 digest。
 type SourceDecl struct {
-	// ApiId API 隨機配發，1 到 2⁵³−1（E10-D008）。
-	ApiId  *APIIDValue `json:"api_id,omitempty"`
-	Digest Digest      `json:"digest"`
+	Digest Digest `json:"digest"`
 
-	// Id `source_id`，16 個小寫 hex：`repository`、`digest`、`params`、`api_id` 的 SHA-256 前段（E24-D003）。
+	// Id `source_id`，16 個小寫 hex：`repository`、`digest`、`params` 的 SHA-256 前段（E24-D003）。
 	// 行情的 subject 與 MD worker 的 key 都帶它。
 	Id         string           `json:"id"`
 	Name       string           `json:"name"`
@@ -1107,17 +1105,15 @@ type SourceDecl struct {
 }
 
 // SourceSelector 一個 MD 的實作：照 PROTOCOL §13 寫的程式。feed 以 `source` 指名；沒有指名的 feed 用內建的實作。
-// 同一個 MD instance 上，`repository`、解析出的 digest、`params`、`api_id` 都相同的宣告共用一個 worker（E24-D003）。
+// 同一個 MD instance 上，`repository`、解析出的 digest、`params` 都相同的宣告共用一個 worker（E24-D003）。
 type SourceSelector struct {
-	// ApiId 這個實作要用的交易所憑證，是帳號資源的 `api_id`（E24-D006）。不需要就省略。
-	ApiId *APIIDValue `json:"api_id,omitempty"`
-
 	// Name spec 內唯一。
 	//
 	// Example: sbe
 	Name string `json:"name"`
 
 	// Params 作者自己的設定，平台不解讀。API 存成緊湊的 JSON bytes，不重排 key。
+	// 來源要的 API key 也放這裡（E24-D033）。整份是明文：看得到 session 的人都看得到，session 紀錄也會留著。
 	Params *json.RawMessage `json:"params,omitempty"`
 
 	// Ref tag 或 digest。tag 由 API 解析成 digest 再寫進 spec（E09-D034）。API 讀 manifest，`kind` 必須是 md.conn。
