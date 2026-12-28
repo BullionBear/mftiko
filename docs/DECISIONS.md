@@ -6034,6 +6034,15 @@ type API interface {
 - **緩衝滿了先等再斷線（修改 E10-D095）。** 連上時一次送出全部狀態，可能比緩衝大。滿了等 10 秒，還是沒有空位才斷線。每條連線照自己的速度讀副本，送的期間發生的變化合成一次。log 的串流不變，滿了就斷。
 - `/readyz` 與 `mftiko_region_available` 仍然每個 region 一筆，值都相同；store 不可用時 `/readyz` 是 503。以前任何一個 region 可用就是 200。
 
+### E25-D014 store 的函數與角色（E25-03，#611）
+
+- **對外只有五個函數：** `cp.read`、`cp.txn`、`cp.campaign`、`cp.renew`、`cp.resign`，執行權給 `PUBLIC`，檢查在函數裡。角色因此只需要能登入，加上 `cp.perm` 的列；之後加函數不必回頭補授權。其他函數與所有的表只有擁有者能用。
+- **函數不認得 key 的意思。** 租約結束時要一起刪的 key（`AgentRecord`）由參選的一方給，記在 `cp.lease.record`，而且必須是它能寫的 key。
+- 每個角色最多 12 條連線，`statement_timeout` 與 `idle_in_transaction_session_timeout` 都是 5 秒。這是防出錯，**不是防惡意**：session 可以改自己的設定，也可以開著 transaction 握住 `cp.meta` 的鎖，讓所有寫入等它。agent 是平台的 process；策略與連線 worker 拿不到 DSN。
+- 續約用自己的一條連線，不跟讀寫搶。
+- instance 名稱最長 63 個字元（原本 64）：Postgres 會截斷更長的角色名稱。
+- 建立角色時送的是 SCRAM 的 verifier，不是密碼：建角色的 SQL 可能進伺服器的 log。
+
 ### E00-D006 專案分三塊，加上獨立的 exchange
 
 | 塊 | 內容 | 位置 | 可見性 |
