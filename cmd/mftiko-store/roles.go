@@ -140,20 +140,63 @@ func ensureSecret(dir, name string) (pw string, made bool, err error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return "", false, err
 	}
+	pw, err = newSecret(path)
+	return pw, true, err
+}
+
+// newSecret writes a new password to path, which must not exist.
+func newSecret(path string) (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		return "", false, err
+		return "", err
 	}
-	pw = base64.RawURLEncoding.EncodeToString(raw)
+	pw := base64.RawURLEncoding.EncodeToString(raw)
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	if _, err := f.WriteString(pw + "\n"); err != nil {
 		f.Close()
-		return "", false, err
+		return "", err
 	}
-	return pw, true, f.Close()
+	return pw, f.Close()
+}
+
+func runPasswd(ctx context.Context, e env, args []string) error {
+	var secrets string
+	names, err := flags("passwd", "-secrets DIR ROLE...", -1, args, func(fs *flag.FlagSet) {
+		fs.StringVar(&secrets, "secrets", "", "the directory of password files, one per role")
+	})
+	if err != nil {
+		return err
+	}
+	if secrets == "" {
+		return usage("-secrets is required")
+	}
+	for _, name := range names {
+		if _, err := os.Stat(filepath.Join(secrets, name)); err != nil {
+			return fmt.Errorf("%w: %s is no role that roles -apply made with this directory", err, name)
+		}
+	}
+	conn, err := e.connect()
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		path := filepath.Join(secrets, name)
+		pw, err := newSecret(path + ".new") // it stays when a step below fails: the role may have it already
+		if err != nil {
+			return err
+		}
+		if err := kv.SetPassword(ctx, conn, name, pw); err != nil {
+			return err
+		}
+		if err := os.Rename(path+".new", path); err != nil {
+			return err
+		}
+		e.printf("%s has a new password, in %s\n", name, path)
+	}
+	return nil
 }
 
 func runClean(ctx context.Context, e env, args []string) error {

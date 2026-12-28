@@ -159,7 +159,7 @@ func SetPassword(ctx context.Context, conn *pgx.Conn, name, password string) err
 }
 
 // scramVerifier is what Postgres stores of a SCRAM-SHA-256 password (RFC 5803, RFC 7677). The password is taken as it
-// is: SASLprep changes nothing in ASCII, and the ones mftiko-store makes are hexadecimal.
+// is: SASLprep changes nothing in ASCII.
 func scramVerifier(password string) (string, error) {
 	const iterations = 4096
 	for _, c := range []byte(password) {

@@ -56,7 +56,7 @@ GitHub → BullionBear → Organization Settings → Packages → Package creati
 - 腳本 [`.github/scripts/build-server.sh`](../.github/scripts/build-server.sh)。`make server-dist` 跑它，預設寫到 `bin/dist/`。`release.yml` 的 `cli` job 先建 CLI tarball，再 `make web`、跑同一支腳本，然後把兩種 tarball 與一份 `SHA256SUMS` 一起上傳。`SHA256SUMS` 在兩者都在輸出目錄之後重算，涵蓋全部 `*.tar.gz`。
 - 產物是 `mftiko-server_<tag>_linux_amd64.tar.gz`。`CGO_ENABLED=0`、`-trimpath`，`-ldflags` 注入 `internal/platform/buildinfo`。部署機不需要 Go 與 Node。
 - **內容：**
-  - `bin/`：`mftiko-md-agent`、`mftiko-td-agent`、`mftiko-sts-agent`、`mftiko-shim`、`mftiko-controller`、`mftiko-api`、`mftiko-sym`、`mftiko-mdfetch`、`mftiko-migrate`、`mftiko-store`、`mftiko-etcd-roles`、`mftiko-etcd-backup`、`mftiko-retire-clean`、`mftiko-seal`、`mftiko-latency-exporter`、`mftiko-release`。
+  - `bin/`：`mftiko-md-agent`、`mftiko-td-agent`、`mftiko-sts-agent`、`mftiko-shim`、`mftiko-controller`、`mftiko-api`、`mftiko-sym`、`mftiko-mdfetch`、`mftiko-migrate`、`mftiko-store`、`mftiko-seal`、`mftiko-latency-exporter`、`mftiko-release`。
   - `web/`：`make web` 的結果（`web/build`），給 `mftiko-api -web`。
   - `systemd/`：`deploy/systemd/` 裡的 unit，不含點開頭的檔。目錄可以是空的，#378 才放檔。
 - 不放：conn 與 account worker（agent 從 registry 拉，E12-02）、CLI、`*-accept`、`mftiko-conformance`、`mftiko-nats-dev`、`mftiko-webhook-dev`、`mftiko-alert-smoke`、`mftiko-pack`、`mftiko-eventlog`（策略事件紀錄的離線 dump，以 `go install` 取得，PROTOCOL §12.7）。
@@ -86,7 +86,7 @@ tarball 裡的 `bin/mftiko-release`，在部署機以 root 執行。
 1. 執行 `releases/<tag>/bin/mftiko-migrate up`。它讀繼承的 `DATABASE_URL`（與 `-database` 的預設相同），腳本不另傳 `-database`。失敗則 `current`、unit、行程都不動。
 2. 把該版 `systemd/` 的 unit 複製到 `/etc/systemd/system/`（`*.service`、`*.socket`、`*.timer`、`*.target`、`*.path`、`*.mount`、`*.slice` 與 `*.service.d`、`*.socket.d`、`*.timer.d`）。同名覆寫；這版沒有的 unit 不刪。然後 `daemon-reload`。
 3. 原子換掉 `current`。`previous` 記的是換之前的 tag。
-4. 只重啟本機 `systemctl is-enabled` 成功的 unit。順序是 `mftiko-sym`、`mftiko-mdfetch`、`mftiko-api`、`mftiko-controller`、`mftiko-md-agent`、`mftiko-td-agent`、`mftiko-sts-agent`。對哪個檔由 `ExecStart`、`ExecStartPre`、`ExecStartPost` 是否含該 binary 決定（註解不算），不靠檔名，所以 #378 可以自己取檔名。etcd、NATS、Postgres 的 unit 不執行這些 binary，不會被重啟。`mftiko-latency-exporter` 的 unit 會被安裝，不在這份重啟清單裡（E12-D024）；換版之後另外 `systemctl restart mftiko-latency-exporter`，見 [operations.md](operations.md#延遲-exporter)。
+4. 只重啟本機 `systemctl is-enabled` 成功的 unit。順序是 `mftiko-sym`、`mftiko-mdfetch`、`mftiko-api`、`mftiko-controller`、`mftiko-md-agent`、`mftiko-td-agent`、`mftiko-sts-agent`。對哪個檔由 `ExecStart`、`ExecStartPre`、`ExecStartPost` 是否含該 binary 決定（註解不算），不靠檔名，所以 #378 可以自己取檔名。NATS、Postgres 的 unit 不執行這些 binary，不會被重啟。`mftiko-latency-exporter` 的 unit 會被安裝，不在這份重啟清單裡（E12-D024）；換版之後另外 `systemctl restart mftiko-latency-exporter`，見 [operations.md](operations.md#延遲-exporter)。
 5. 上面都成功才 `gc`。重啟失敗不 gc；`current` 已經指到新版。
 
 兩台主機都跑 migrate。`mftiko-migrate up` 依編號套用嵌入的 `migrations/*.up.sql`，已紀錄且 sha256 相符的跳過，所以可以重複執行。每個檔案與 `schema_migrations` 的一列在同一個交易；先拿 `pg_advisory_lock`，兩台一次只跑一個。已套用檔案的 sha256 或 name 與紀錄不同，或紀錄沒有對應檔案，就以非 0 結束，`switch` 停在第 1 步，`current` 不動。沒有 `down`。migration 只做向後相容的新增，不支援不能放進交易的 SQL。沒有本機 Postgres 的主機把 `DATABASE_URL` 指到 home 的資料庫。
@@ -115,7 +115,7 @@ E21-03a（#525）起，API 啟動要讀 `MFTIKO_ACCOUNT_KEYS`（E21-D020）。**
 
 ### 換到拿掉 `td_keys` 的版本
 
-E21-06c（#535，E21-D064）起，API 的 `-config` 不得再有 `td_keys`。欄位還在（含 `null` 或空物件），新版的 API 起不來，錯誤寫明公鑰只在 etcd。**`switch` 之前**從每個副本的 `/etc/mftiko/api/api.json` 刪掉它。公鑰由 TD agent 在當選後寫進 `/td/{inst}/pubkey`（E21-D004）。agent 還沒寫上時，要封給該 instance 的 session 回 409 `td_pubkey_unavailable`，API 本身照常起來。拿掉 `td_keys` 本身不改 `api.v1`。
+E21-06c（#535，E21-D064）起，API 的 `-config` 不得再有 `td_keys`。欄位還在（含 `null` 或空物件），新版的 API 起不來，錯誤寫明公鑰只從 `/td/{inst}/pubkey` 來。**`switch` 之前**從每個副本的 `/etc/mftiko/api/api.json` 刪掉它。公鑰由 TD agent 在當選後寫進 `/td/{inst}/pubkey`（E21-D004）。agent 還沒寫上時，要封給該 instance 的 session 回 409 `td_pubkey_unavailable`，API 本身照常起來。拿掉 `td_keys` 本身不改 `api.v1`。
 
 ### 換到可以用自訂 MD、TD 的版本
 
@@ -123,6 +123,10 @@ E24（#571）起，session 可以宣告 `sources`，帳號可以宣告 `worker`�
 
 - **所有主機都換完之前不要宣告。** 舊的 md-agent、td-agent 或 controller 不認得宣告，會**改用內建**，不會報錯：feed 變成內建的行情，宣告了 `worker` 的帳號由內建的 worker 下單。分批換的話，順序是 md-agent 與 td-agent、controller、sts-agent、API，API 最後（E24-D018）。
 - **rollback 之前先收掉宣告**，理由相同：結束有 `sources` 的 session；帳號改回 `mftiko account update <api_id> -worker none`，種類是平台不認得的帳號沒有內建可用，先刪掉。
+
+### 換到沒有 etcd 的版本
+
+E25（#608）起，控制面的狀態在 Postgres，agent 與 controller 直接連它。**這次不能只 `switch`**：要先停控制面、把 etcd 的資料搬過去。照 [operations.md「從 etcd 換到 Postgres」](operations.md#從-etcd-換到-postgres)。migration 是 `0015`，只加 schema `cp`，可以先套。
 
 ## API 契約（`api.v1`）
 
