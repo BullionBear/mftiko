@@ -501,21 +501,21 @@ func TestAckWaitingForArtifact(t *testing.T) {
 	why := ""
 	p := &plane{pending: func() string { return why }}
 	pending := statev1.EntryState_ENTRY_STATE_PENDING
-	if got := p.waiting(o, pending, "starting", nil); got != "starting" {
+	if _, got := p.waiting(o, pending, "starting", nil); got != "starting" {
 		t.Fatalf("artifact ready: %q", got)
 	}
 	why = "artifact_unavailable"
-	if got := p.waiting(o, pending, "starting", nil); got != why {
+	if _, got := p.waiting(o, pending, "starting", nil); got != why {
 		t.Fatalf("no artifact: %q", got)
 	}
 	ended := map[agent.WorkerKey]agent.Observed{key: {State: agent.StateExited}}
-	if got := p.waiting(o, pending, "restarting", ended); got != "restarting" {
+	if _, got := p.waiting(o, pending, "restarting", ended); got != "restarting" {
 		t.Fatalf("a worker that ran keeps its reason: %q", got)
 	}
-	if got := p.waiting(o, statev1.EntryState_ENTRY_STATE_REJECTED, "not found", nil); got != "not found" {
+	if _, got := p.waiting(o, statev1.EntryState_ENTRY_STATE_REJECTED, "not found", nil); got != "not found" {
 		t.Fatalf("reject: %q", got)
 	}
-	if got := (&plane{}).waiting(o, pending, "starting", nil); got != "starting" {
+	if _, got := (&plane{}).waiting(o, pending, "starting", nil); got != "starting" {
 		t.Fatalf("no source: %q", got)
 	}
 }

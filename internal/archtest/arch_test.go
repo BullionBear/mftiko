@@ -251,6 +251,13 @@ func check(pkgs []pkg, std map[string]bool) []string {
 				}
 			}
 		}
+		if (under(from, "sdk") && !under(from, "sdk/md")) || under(from, "examples/strategies") {
+			for _, d := range p.Deps {
+				if r, own := rel(d); own && under(r, "sdk/md") {
+					out = append(out, fmt.Sprintf("%s links %s: the MD worker library is not part of the strategy SDK (E24-D010)", from, d))
+				}
+			}
+		}
 		if under(from, "sdk") && !under(from, "sdk/eventlog/dump") {
 			for _, d := range p.Deps {
 				if forbiddenInSDKRuntime(d) {
@@ -412,6 +419,9 @@ func TestCheckReportsViolations(t *testing.T) {
 		{ImportPath: m("sdk/eventlog/dump"), Deps: []string{"google.golang.org/protobuf/encoding/protojson"}}, // the offline dump: allowed
 		{ImportPath: m("pkg/logger"), Imports: []string{"fmt", "github.com/rs/zerolog", m("internal/platform/buildinfo"), "github.com/nats-io/nats.go"}},
 		{ImportPath: m("examples/strategies/x"), Imports: []string{m("sdk"), m("internal/md")}},
+		{ImportPath: m("examples/strategies/y"), Imports: []string{m("sdk/md")}, Deps: []string{m("sdk/md")}}, // E24-D010
+		{ImportPath: m("sdk/internal/mdpath"), Deps: []string{m("sdk/md")}},                                   // E24-D010
+		{ImportPath: m("examples/md/go"), Imports: []string{m("sdk/md")}, Deps: []string{m("sdk/md")}},        // an MD worker: allowed
 		{ImportPath: m("internal/td"), Imports: []string{m("internal/platform/agent")},
 			Deps: []string{m("internal/platform/agent"), m("internal/platform/agent/runner"), "github.com/nats-io/nats.go"}},
 		{ImportPath: m("internal/td/daemon"), Imports: []string{m("internal/platform/agent/runner")}, // the wiring: free
@@ -474,6 +484,8 @@ func TestCheckReportsViolations(t *testing.T) {
 		"sdk/internal/dispatch links google.golang.org/protobuf/encoding/protojson",
 		"sdk/internal/dispatch links " + m("sdk/eventlog/dump"),
 		"examples/strategies/x imports " + m("internal/md"),
+		"examples/strategies/y links " + m("sdk/md"),
+		"sdk/internal/mdpath links " + m("sdk/md"),
 		"internal/td/account links " + m("contract/wire/cloid"),
 		"internal/td links " + m("internal/platform/agent/runner"),
 		"internal/td links github.com/nats-io/nats.go",

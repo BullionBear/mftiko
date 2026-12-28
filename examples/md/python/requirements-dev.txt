@@ -1,0 +1,5 @@
+# To generate the protobuf code. The worker does not need it at run time.
+-r requirements.txt
+grpcio-tools==1.86.1
+grpcio==1.86.1
+typing_extensions==4.16.0

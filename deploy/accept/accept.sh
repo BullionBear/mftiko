@@ -104,12 +104,14 @@ agent() {
 		echo "an md-agent is running" >&2
 		exit 1
 	fi
-	local n
+	local n account
 	n=$(run sh -c 'ls /work/agent-*.log 2>/dev/null | wc -l')
 	n=$((n + 1))
+	account=$(sed -n 's/.*"account": "\(A[A-Z0-9]*\)".*/\1/p' "$here/data/nats/manifest.json")
 	run sh -c "mkdir -p /var/md && nohup /mftiko/mftiko-md-agent -instance dev -topology /work/topology.json \
 		-work-dir /var/md -shim /mftiko/mftiko-shim -registry registry:5000 -plain-http -data /var/md/data \
 		-nats-creds /nats/creds/md-dev.creds -endpoints /endpoints/ws.json -rest-endpoints /endpoints/rest.json \
+		-nats-account $account -source-signing-key /nats/keys/md-source-dev.nk -plain-http-hosts registry:5000 \
 		>/work/agent-$n.log 2>&1 &"
 	echo "md-agent started, log data/work/agent-$n.log"
 }

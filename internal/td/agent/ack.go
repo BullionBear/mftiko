@@ -15,7 +15,7 @@ import (
 // waiting replaces "starting" on an account worker that has never been spawned with why it cannot be: no
 // worker artifact is ready yet (E12-D009). The entry stays PENDING; pushing a good latest fixes it.
 func (p *plane) waiting(o outcome, st statev1.EntryState, reason string, observed map[agent.WorkerKey]agent.Observed) string {
-	if st != statev1.EntryState_ENTRY_STATE_PENDING || p.pending == nil || o.Worker == "" {
+	if st != statev1.EntryState_ENTRY_STATE_PENDING || p.pending == nil || o.Worker == "" || o.Declared {
 		return reason
 	}
 	if _, seen := observed[o.Worker]; seen {

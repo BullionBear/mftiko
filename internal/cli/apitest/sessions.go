@@ -488,6 +488,7 @@ func sessionCreated(id string) apiv1.CreateSession201JSONResponse {
 			Accounts:     []apiv1.AccountDecl{},
 			Feeds:        []apiv1.FeedDeclInput{},
 			Inputs:       []apiv1.InputDecl{},
+			Sources:      []apiv1.SourceDecl{},
 			Labels:       apiv1.Labels{},
 			DesiredState: apiv1.DesiredStateRunning,
 			Params:       json.RawMessage(`{}`),

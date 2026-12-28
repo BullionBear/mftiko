@@ -71,6 +71,7 @@ func runAccountCreate(a *App) int {
 		flagFile("secret"),
 		flagFile("pass"+"phrase"),
 		flagPair("key", "type"),
+		flagExchange, flagWorker, flagWorkerParams,
 	); code != 0 {
 		return code
 	}
@@ -89,7 +90,11 @@ func runAccountCreate(a *App) int {
 	if code != 0 {
 		return code
 	}
-	kind, code := a.acceptKind(kinds, a.opt.kind.v)
+	worker, _, code := a.workerFlag()
+	if code != 0 {
+		return code
+	}
+	kind, code := a.acceptKind(kinds, a.opt.kind.v, a.opt.exchange.set, worker != nil)
 	if code != 0 {
 		return code
 	}
@@ -106,6 +111,8 @@ func runAccountCreate(a *App) int {
 		Kind:           kind.Kind,
 		ExchAccountUid: uid,
 		Credentials:    cred,
+		Exchange:       a.exchangeFlag(),
+		Worker:         worker,
 	})
 	if code := a.finish(res, err); code != 0 {
 		return code
@@ -119,6 +126,7 @@ func runAccountUpdate(a *App) int {
 		flagFile("secret"),
 		flagFile("pass"+"phrase"),
 		flagPair("key", "type"),
+		flagExchange, flagWorker, flagWorkerParams,
 	); code != 0 {
 		return code
 	}
@@ -132,6 +140,13 @@ func runAccountUpdate(a *App) int {
 	if !replacing && a.opt.keyType.set {
 		return a.exit("-key-type was set but no credential file was given")
 	}
+	if a.opt.exchange.set {
+		return a.exit("-exchange cannot be changed")
+	}
+	worker, builtIn, code := a.workerFlag()
+	if code != 0 {
+		return code
+	}
 	api, code := a.client()
 	if code != 0 {
 		return code
@@ -140,13 +155,14 @@ func runAccountUpdate(a *App) int {
 	if code != 0 {
 		return code
 	}
-	body := apiv1.AccountUpdate{Revision: acct.Revision}
+	body := apiv1.AccountUpdate{Revision: acct.Revision, Worker: worker}
 	if replacing {
 		kinds, code := a.fetchKinds(api)
 		if code != 0 {
 			return code
 		}
-		kind, code := a.acceptKind(kinds, acct.Kind)
+		custom := !slices.ContainsFunc(kinds, func(k apiv1.AccountKind) bool { return k.Kind == acct.Kind })
+		kind, code := a.acceptKind(kinds, acct.Kind, custom, acct.Worker != nil)
 		if code != 0 {
 			return code
 		}
@@ -160,7 +176,7 @@ func runAccountUpdate(a *App) int {
 		}
 		body.Credentials = cred
 	}
-	res, err := api.UpdateAccount(a.ctx, id, body)
+	res, err := api.UpdateAccount(a.ctx, id, body, builtIn)
 	if code := a.finish(res, err); code != 0 {
 		return code
 	}
@@ -263,12 +279,19 @@ func (a *App) fetchKinds(api *API) ([]apiv1.AccountKind, int) {
 	return list.Items, 0
 }
 
-// acceptKind blocks a kind the API would reject with 400 (E11-D015).
-func (a *App) acceptKind(kinds []apiv1.AccountKind, name string) (apiv1.AccountKind, int) {
+// acceptKind blocks a kind the API would reject with 400 (E11-D015). custom: the kind is one the platform does not
+// know, whose credentials have no rules. declared: the account has its own worker, which may run a kind that the
+// built-in one does not (E24-D024).
+func (a *App) acceptKind(kinds []apiv1.AccountKind, name string, custom, declared bool) (apiv1.AccountKind, int) {
 	for _, k := range kinds {
-		if k.Kind == name && k.Supported {
+		if k.Kind == name && (k.Supported || declared) {
 			return k, 0
 		}
+	}
+	if custom {
+		return apiv1.AccountKind{
+			Kind: name, KeyTypes: []apiv1.KeyType{apiv1.Hmac, apiv1.Ed25519}, Passphrase: a.opt.passFile.set,
+		}, 0
 	}
 	return apiv1.AccountKind{}, a.validation([]apiv1.FieldError{{
 		Path: "/kind", Reason: "is not accepted",
@@ -384,6 +407,8 @@ func accountShowTable(acct apiv1.Account) ([]string, [][]string) {
 		{"kind", acct.Kind},
 		{"exchange", textPtr(acct.Exchange)},
 		{"exch_account_uid", textPtr(acct.ExchAccountUid)},
+		{"worker", workerText(acct.Worker)},
+		{"worker_params", workerParamsText(acct.Worker)},
 		{"revision", strconv.FormatInt(acct.Revision, 10)},
 		{"deleted_at", deletedText(acct.DeletedAt)},
 		{"cancel_on_disconnect_s", cancel},
@@ -686,6 +711,9 @@ func (a *App) unexpectedFlags(allow ...string) string {
 		{flagFile("secret"), a.opt.secretFile.set},
 		{flagFile("pass" + "phrase"), a.opt.passFile.set},
 		{flagPair("key", "type"), a.opt.keyType.set},
+		{flagExchange, a.opt.exchange.set},
+		{flagWorker, a.opt.worker.set},
+		{flagWorkerParams, a.opt.workerParams.set},
 		{"limit", a.opt.limitSet},
 		{"cursor", a.opt.cursorSet},
 		{"phase", a.opt.phase.set},

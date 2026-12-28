@@ -1,4 +1,4 @@
-package conn
+package md
 
 import (
 	"fmt"
@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BullionBear/mftiko/contract/symbol"
-	"github.com/BullionBear/mftiko/exchange"
+	mdv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/md/v1"
+	mdctlv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/mdctl/v1"
 )
 
 func BenchmarkTapePublishQuiet(b *testing.B) {
@@ -56,7 +56,7 @@ func BenchmarkTapePage(b *testing.B) {
 }
 
 func benchPublish(b *testing.B, readers int) {
-	c, ring := fillTape(b, 100_000)
+	l, ring := fillTape(b, 100_000)
 	if readers > 0 {
 		stop := make(chan struct{})
 		var wg sync.WaitGroup
@@ -86,9 +86,7 @@ func benchPublish(b *testing.B, readers int) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		start := time.Now()
-		c.mu.Lock()
-		c.Trade(tapeCh, &exchange.Trade{TradeID: strconv.Itoa(i), Price: 1, Qty: 1})
-		c.mu.Unlock()
+		benchTrade(l, i)
 		samples[i] = time.Since(start)
 	}
 	b.StopTimer()
@@ -108,26 +106,28 @@ func durationPercentile(samples []time.Duration, p float64) time.Duration {
 	return samples[i]
 }
 
-func fillTape(b *testing.B, n int) (*Conn, *tapeRing) {
+func benchTrade(l *Link, i int) {
+	l.Send(tapeFeed("trade"), &mdv1.FeedEvent{Event: &mdv1.FeedEvent_Trade{Trade: &mdv1.Trade{
+		Meta: &mdv1.Meta{}, TradeId: strconv.Itoa(i), Price: 1, Qty: 1,
+	}}})
+}
+
+func fillTape(b *testing.B, n int) (*Link, *tapeRing) {
 	b.Helper()
-	c := New(Config{
-		Venue: "Binance", Route: "public", Instance: "md",
-		Market: &reconMarket{}, Symbols: stubSymbols{info: tapeInfo(symbol.Tradable)},
-		TapeMaxEvents: 100_000, TapeBudget: 1 << 30, TapeWindow: time.Hour,
+	p := NewPublisher(PublisherConfig{
+		FeedPrefix: "md.v1.f.md", ViewPrefix: "md.v1.view.md",
+		Tape:    TapeLimits{MaxEvents: 100_000, Budget: 1 << 30, Window: time.Hour},
 		Publish: func(string, []byte) error { return nil },
 	})
-	c.SetDesired(feedsDesired(1, "trade."+tapeTicker))
-	c.mu.Lock()
-	c.epoch = 1
-	c.live = newLink(nil)
-	c.onUpLocked()
+	p.SetFeeds([]Status{{Feed: tapeFeed("trade"), State: mdctlv1.FeedState_FEED_STATE_PENDING, Open: true}})
+	l := linkAt(b, p, 1)
+	l.Up()
 	for i := 1; i <= n; i++ {
-		c.Trade(tapeCh, &exchange.Trade{TradeID: strconv.Itoa(i), Price: 1, Qty: 1})
+		benchTrade(l, i)
 	}
-	ring := c.views["trade."+tapeTicker].ring
-	c.mu.Unlock()
+	ring := p.views["trade."+tapeTicker].ring
 	if ring == nil || ring.events != n {
 		b.Fatalf("ring events %v", ring)
 	}
-	return c, ring
+	return l, ring
 }

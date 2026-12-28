@@ -75,7 +75,7 @@ type Source struct {
 
 // New checks the settings and opens the data directory. Nothing is dialled until Run.
 func New(cfg Config) (*Source, error) {
-	contracts, ok := artifact.WorkerContracts(cfg.Kind)
+	contracts, ok := artifact.AgentContracts(cfg.Kind)
 	if !ok || cfg.Kind == artifact.KindStrategy {
 		return nil, fmt.Errorf("latest: kind %q is not a conn or account worker", cfg.Kind)
 	}

@@ -107,8 +107,18 @@ type Manifest struct {
 	MD             []User `json:"md"`
 	Fetch          []User `json:"fetch"`
 	Sym            []User `json:"sym"`
+	// MDSources is one scoped signing key per MD instance. The MD agent signs the workers of declared sources with
+	// it (E24-D005). A directory generated before E24 has none.
+	MDSources []SourceKey `json:"md_sources,omitempty"`
 	// TD is empty. A non-empty list is rejected: the TD agent has no NATS user (E06-D039).
 	TD []User `json:"td,omitempty"`
+}
+
+// SourceKey is the scoped signing key of one MD instance. The file is relative to the output directory.
+type SourceKey struct {
+	Inst           string `json:"inst"`
+	SigningKey     string `json:"signing_key"`
+	SigningKeyFile string `json:"signing_key_file"`
 }
 
 // Layout is a generated directory plus its manifest.
@@ -241,6 +251,20 @@ func Generate(dir string, opt Options) error {
 		symUsers = append(symUsers, u)
 	}
 
+	sourceKeys := make([]SourceKey, 0, len(mdInsts))
+	for _, inst := range mdInsts {
+		rel := filepath.ToSlash(filepath.Join(dirKeys, "md-source-"+inst+".nk"))
+		kp, err := ensureKey(filepath.Join(dir, filepath.FromSlash(rel)), keyAccountKind, nkeys.CreateAccount)
+		if err != nil {
+			return err
+		}
+		pub, err := kp.PublicKey()
+		if err != nil {
+			return err
+		}
+		sourceKeys = append(sourceKeys, SourceKey{Inst: inst, SigningKey: pub, SigningKeyFile: rel})
+	}
+
 	opPub, err := operatorKP.PublicKey()
 	if err != nil {
 		return err
@@ -266,7 +290,7 @@ func Generate(dir string, opt Options) error {
 	if err != nil {
 		return err
 	}
-	accJWT, err := encodeAccount(accPub, signPub, operatorKP)
+	accJWT, err := encodeAccount(accPub, signPub, sourceKeys, operatorKP)
 	if err != nil {
 		return err
 	}
@@ -292,6 +316,7 @@ func Generate(dir string, opt Options) error {
 		MD:             make([]User, 0, len(mdUsers)),
 		Fetch:          make([]User, 0, len(fetchUsers)),
 		Sym:            make([]User, 0, len(symUsers)),
+		MDSources:      sourceKeys,
 	}
 	keepCreds := map[string]bool{}
 	for _, plane := range []struct {
@@ -379,6 +404,9 @@ func (m Manifest) Summary() string {
 	for _, u := range m.MD {
 		fmt.Fprintf(&b, "md %s inbox %s creds %s\n", u.Inst, u.InboxPrefix, u.Creds)
 	}
+	for _, k := range m.MDSources {
+		fmt.Fprintf(&b, "md %s source signing key %s (%s)\n", k.Inst, k.SigningKey, k.SigningKeyFile)
+	}
 	for _, u := range m.Fetch {
 		fmt.Fprintf(&b, "fetch %s inbox %s creds %s\n", u.Inst, u.InboxPrefix, u.Creds)
 	}
@@ -449,6 +477,14 @@ func (m Manifest) validate() error {
 	}
 	if err := validateUsers(PlaneMD, m.MD); err != nil {
 		return err
+	}
+	for _, k := range m.MDSources {
+		if !tokenOK(k.Inst) || !nkeys.IsValidPublicAccountKey(k.SigningKey) {
+			return fmt.Errorf("natsdev: bad source signing key of %q", k.Inst)
+		}
+		if err := safeRel(k.SigningKeyFile); err != nil {
+			return err
+		}
 	}
 	if err := validateUsers(PlaneFetch, m.Fetch); err != nil {
 		return err
@@ -688,10 +724,13 @@ func encodeSystem(pub string, operatorKP nkeys.KeyPair) (string, error) {
 	return token, nil
 }
 
-func encodeAccount(pub, signingPub string, operatorKP nkeys.KeyPair) (string, error) {
+func encodeAccount(pub, signingPub string, sources []SourceKey, operatorKP nkeys.KeyPair) (string, error) {
 	ac := jwt.NewAccountClaims(pub)
 	ac.Name = AccountName
 	ac.SigningKeys.Add(signingPub)
+	for _, k := range sources {
+		ac.SigningKeys.AddScopedSigner(sourceScope(k.Inst, k.SigningKey))
+	}
 	token, err := ac.Encode(operatorKP)
 	if err != nil {
 		return "", fmt.Errorf("natsdev: account jwt: %w", err)

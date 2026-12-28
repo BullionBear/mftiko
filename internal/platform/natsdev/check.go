@@ -36,6 +36,7 @@ const (
 // and publish/subscribe outside the allow lists is denied. The legal caller is an
 // ephemeral session user signed in memory with the account signing key. The TD
 // account workers are signed the same way (E06-D011). None of these credentials are written.
+// Each MD instance's source signing key signs workers that reach only their own source (E24-D005).
 // The TD agent has no NATS user (E06-D039): a manifest entry, a td- creds file, a user-td-
 // seed, or a user that subscribes to td.evt.> fails the check before any dial.
 func Check(dir, url string) error {
@@ -69,6 +70,11 @@ func Check(dir, url string) error {
 	}
 	if err := checkAccountWorker(url, lay); err != nil {
 		return err
+	}
+	for _, k := range lay.Manifest.MDSources {
+		if err := checkSources(url, lay, k); err != nil {
+			return err
+		}
 	}
 	return checkTwoInstances(url, lay)
 }

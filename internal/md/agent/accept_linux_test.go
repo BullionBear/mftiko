@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -40,6 +41,8 @@ const (
 	envReport   = "MFTIKO_MD_REPORT"
 	envCrash    = "MFTIKO_MD_CRASH"
 	envTestShim = "MFTIKO_TEST_SHIM"
+	envServe    = "MFTIKO_MD_SERVE" // report every feed SUBSCRIBED, and bestquote REJECTED
+	envMute     = "MFTIKO_MD_MUTE"  // send no Beat
 )
 
 func TestMain(m *testing.M) {
@@ -580,7 +583,9 @@ func runFake() int {
 		Kind: "conn", Release: "test", Contracts: []string{conn.Contract}, Pid: int32(os.Getpid()),
 	}}})
 	stopBeat := make(chan struct{})
-	go f.beat(stopBeat)
+	if os.Getenv(envMute) != "1" {
+		go f.beat(stopBeat)
+	}
 	defer close(stopBeat)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM)
@@ -598,6 +603,9 @@ func runFake() int {
 			case *workerv1.WorkerDown_Live:
 				f.record(jline{Event: "live", Payload: base64.StdEncoding.EncodeToString(m.Live.GetPayload())})
 				f.send(&workerv1.WorkerUp{Msg: &workerv1.WorkerUp_Applied{Applied: &workerv1.Applied{Digest: m.Live.GetDigest()}}})
+				if os.Getenv(envServe) == "1" {
+					f.serve(m.Live.GetPayload())
+				}
 			case *workerv1.WorkerDown_Start:
 				f.send(doneUp(workerv1.Verb_VERB_START, true))
 				f.send(&workerv1.WorkerUp{Msg: &workerv1.WorkerUp_Stage{Stage: &workerv1.Stage{Name: "running"}}})
@@ -647,6 +655,29 @@ func (f *fake) beat(stop <-chan struct{}) {
 			f.send(&workerv1.WorkerUp{Msg: &workerv1.WorkerUp_Beat{Beat: &workerv1.Beat{Seq: seq}}})
 		}
 	}
+}
+
+// serve answers a Desired as a worker that takes every topic but bestquote.
+func (f *fake) serve(desired []byte) {
+	d := &mdctlv1.Desired{}
+	if proto.Unmarshal(desired, d) != nil {
+		return
+	}
+	rep := &mdctlv1.Report{ConnEpoch: 1, State: mdctlv1.ConnState_CONN_STATE_LIVE}
+	for _, a := range d.GetAtoms() {
+		for _, feed := range a.GetFeeds() {
+			st := &mdctlv1.FeedStatus{Feed: feed, State: mdctlv1.FeedState_FEED_STATE_SUBSCRIBED}
+			if strings.HasPrefix(feed, "bestquote.") {
+				st.State, st.Reason = mdctlv1.FeedState_FEED_STATE_REJECTED, "unsupported"
+			}
+			rep.Feeds = append(rep.Feeds, st)
+		}
+	}
+	body, err := proto.Marshal(rep)
+	if err != nil {
+		return
+	}
+	f.send(&workerv1.WorkerUp{Msg: &workerv1.WorkerUp_Report{Report: &workerv1.Report{Contract: conn.Contract, Payload: body}}})
 }
 
 func (f *fake) reportCrash() {

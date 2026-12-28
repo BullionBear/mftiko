@@ -62,7 +62,7 @@ func TestBookBybitGapRecovers(t *testing.T) {
 	if _, _, ok := e.maps(); ok {
 		t.Fatal("book still present after the dropped delta")
 	}
-	if e.c.live == nil || e.c.epoch != 4 {
+	if e.c.live == nil || e.c.Epoch() != 4 {
 		t.Fatal("gap dropped the connection")
 	}
 
@@ -189,7 +189,7 @@ func TestBookOKXChecksumResubscribes(t *testing.T) {
 	ackInflight(t, e.c, true)
 	e.c.mu.Lock()
 	_, otherUp := e.c.live.observed[other]
-	live := e.c.live != nil && e.c.epoch == 4
+	live := e.c.live != nil && e.c.Epoch() == 4
 	e.c.mu.Unlock()
 	if !otherUp || !live {
 		t.Fatal("checksum resubscribe dropped the connection")

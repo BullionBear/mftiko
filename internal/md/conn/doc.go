@@ -30,4 +30,7 @@
 // ring per feed for trade, aggtrade and liquidation. md.view answers from that ring, or from
 // the current in-window book, without taking the connection lock. Serve is what
 // cmd/mftiko-md-conn runs.
+//
+// conn_epoch, seq, the envelope, the tapes, the view answers and the Report are sdk/md's Publisher, which a worker
+// outside this repository uses as well (E24-D010, E24-D021).
 package conn

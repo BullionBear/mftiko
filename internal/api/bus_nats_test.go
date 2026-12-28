@@ -27,6 +27,7 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/natsx"
 	"github.com/BullionBear/mftiko/internal/platform/natsx/natsxtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
+	"github.com/BullionBear/mftiko/sdk/md"
 )
 
 // Embedded NATS stopped, then the gauge is 0. Restarted, it is 1 (E12-D066).
@@ -41,8 +42,8 @@ func TestWorkerBusGaugeFollowsNATS(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(nc.Close)
-	bus := conn.NewBus(true)
-	conn.BindBus(bus, nc.OnDisconnect, nc.OnReconnect)
+	bus := md.NewBus(true)
+	md.BindBus(bus, nc.OnDisconnect, nc.OnReconnect)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)

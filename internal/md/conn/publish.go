@@ -1,12 +1,9 @@
 package conn
 
 import (
-	"google.golang.org/protobuf/proto"
-
 	"github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
 	"github.com/BullionBear/mftiko/contract/gen/mftiko/md/v1"
 	"github.com/BullionBear/mftiko/contract/wire/decimal"
-	"github.com/BullionBear/mftiko/contract/wire/envelope"
 	"github.com/BullionBear/mftiko/exchange"
 )
 
@@ -146,49 +143,15 @@ func (c *Conn) MarkPrice(ch string, e *exchange.MarkPrice) {
 //
 // Each feed is marshaled on its own. The payload carries that feed's UID (E08-D065), so two feeds
 // on one channel are not the same bytes when they name different instruments. The digest covers
-// those bytes.
+// those bytes. What a publish does besides that is md.Publisher's.
 func (c *Conn) publishTopic(ch, topic string, ev *mdv1.FeedEvent) {
 	if c.live == nil || ev == nil {
 		return
 	}
 	for _, f := range c.wanted[ch] {
-		if f.topic != topic {
-			continue
+		if f.topic == topic {
+			c.live.out.Send(f.out(), ev)
 		}
-		ev.Uid = f.uid
-		payload, err := proto.Marshal(ev)
-		if err != nil {
-			c.log.Warn().Err(err).Msg("marshal")
-			return
-		}
-		c.send(f, payload, tapeTopic(topic))
-	}
-}
-
-// send takes the next seq for the feed, records a tape topic, then publishes.
-// Recording finishes before the publish, in this same critical section, so a
-// tape page's newest event is never past head (E04-D037). A publish error still
-// consumes the number: the subscriber sees a gap instead of a silent duplicate
-// once the publisher recovers.
-func (c *Conn) send(f feed, payload []byte, record bool) {
-	l := c.live
-	if l == nil || c.pub == nil {
-		return
-	}
-	key := f.topic + "." + f.ticker
-	l.seq[key]++
-	seq := l.seq[key]
-	mdTs := c.now().UnixNano()
-	if l.mdTs == nil {
-		l.mdTs = map[string]int64{}
-	}
-	l.mdTs[key] = mdTs
-	msg := envelope.Append(nil, mdTs, c.epoch, seq, payload)
-	if record {
-		c.recordTape(key, c.epoch, seq, mdTs, msg)
-	}
-	if err := c.pub(subject(c.inst, f.topic, f.ticker), msg); err != nil {
-		c.log.Warn().Err(err).Str("subject", subject(c.inst, f.topic, f.ticker)).Uint64("seq", seq).Msg("publish")
 	}
 }
 
@@ -199,10 +162,6 @@ const (
 	// feed subject with feedPrefix replaced by viewPrefix (E04-D055).
 	viewPrefix = "md.v1.view."
 )
-
-func subject(inst, topic, ticker string) string {
-	return feedPrefix + inst + "." + topic + "." + ticker
-}
 
 func meta(ns int64) *mdv1.Meta { return &mdv1.Meta{ExchTsNs: ns} }
 

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -106,7 +107,7 @@ func TestEpochReportedBeforeDial(t *testing.T) {
 
 	hello := ups.next(t, func(m *workerv1.WorkerUp) bool { return m.GetHello() != nil })
 	if hello.GetHello().GetKind() != "conn" || hello.GetHello().GetRelease() != "test" ||
-		len(hello.GetHello().GetContracts()) != 1 || hello.GetHello().GetContracts()[0] != Contract {
+		!slices.Equal(hello.GetHello().GetContracts(), []string{"worker.v1", "mdctl.v1", "md.v1"}) {
 		t.Fatalf("hello %+v", hello.GetHello())
 	}
 	initRaw, err := proto.Marshal(&mdctlv1.InitPayload{

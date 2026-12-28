@@ -60,6 +60,35 @@ func TestSessionPermissionsOneFeedOneAccount(t *testing.T) {
 	}
 }
 
+// A declared source's feed is allowed under its source_id only: the session cannot read the built-in's (E24-D004).
+func TestSourceFeedHasTheSourceToken(t *testing.T) {
+	spec := specOf(nil, []string{"trade.Binance_Spot_BTCUSDT", "kline_1m.Binance_Spot_BTCUSDT"})
+	spec.Sources = []*sessionv1.SourceDecl{{Name: "sbe", Id: "0123456789abcdef"}}
+	spec.Feeds[0].Source = "sbe"
+	got := perms(t, "a1b2c3", spec, inst("md-tw-1"))
+	wantPub := []string{
+		"md.v1.fetch.>",
+		"md.v1.view.md-tw-1.0123456789abcdef.trade.Binance_Spot_BTCUSDT",
+		"md.v1.view.md-tw-1.kline_1m.Binance_Spot_BTCUSDT",
+		"sym",
+	}
+	wantSub := []string{
+		"_INBOX_a1b2c3.>",
+		"md.v1.f.md-tw-1.0123456789abcdef.trade.Binance_Spot_BTCUSDT",
+		"md.v1.f.md-tw-1.kline_1m.Binance_Spot_BTCUSDT",
+		"sym.v1.changed.>",
+	}
+	if !slices.Equal(got.Pub, wantPub) || !slices.Equal(got.Sub, wantSub) {
+		t.Fatalf("pub %q\nsub %q", got.Pub, got.Sub)
+	}
+	for _, id := range []string{"", "a.b", ">"} {
+		spec.Sources[0].Id = id
+		if _, err := sts.SessionPermissions("a1b2c3", spec, inst("md-tw-1")); !errors.Is(err, sts.ErrBadToken) {
+			t.Errorf("id %q: %v", id, err)
+		}
+	}
+}
+
 func TestNoAccountOmitsTD(t *testing.T) {
 	got := perms(t, "a1b2c3", specOf(nil, []string{"trade.Binance_Spot_BTCUSDT"}), inst("md-tw-1"))
 	for _, s := range append(append([]string{}, got.Pub...), got.Sub...) {

@@ -1,6 +1,6 @@
 //go:build linux
 
-package conn
+package md
 
 import (
 	"syscall"

@@ -7,35 +7,6 @@ import (
 	"github.com/BullionBear/mftiko/exchange"
 )
 
-// nextDelay is how long to wait before the next dial. connected means the attempt that just
-// finished had a socket, so the following dial is immediate and the failure window resets. A
-// failed dial waits base, then twice the previous wait, and stops doubling at max. retryAfter
-// below zero disables the wait. Zero retryAfter and retryMax mean 1s and 30s.
-func nextDelay(wait time.Duration, connected bool, retryAfter, retryMax time.Duration) time.Duration {
-	if connected || retryAfter < 0 {
-		return 0
-	}
-	base := time.Second
-	if retryAfter > 0 {
-		base = retryAfter
-	}
-	max := 30 * time.Second
-	if retryMax > 0 {
-		max = retryMax
-	}
-	if max < base {
-		max = base
-	}
-	if wait <= 0 {
-		return base
-	}
-	n := wait * 2
-	if n <= wait || n > max {
-		return max
-	}
-	return n
-}
-
 // limiter is a sliding window. Every rate has to have room; the wait is the longest of them.
 // N or Per of zero or less turns that one limit off. A hit is recorded when the message is sent,
 // not when the wait starts.

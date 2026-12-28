@@ -303,7 +303,7 @@ func writeDataLayer(dest string, entries []packEntry) error {
 	return closeErr
 }
 
-func writeDataGzip(out *os.File, entries []packEntry) error {
+func writeDataGzip(out io.Writer, entries []packEntry) error {
 	zw, err := gzip.NewWriterLevel(out, gzip.DefaultCompression)
 	if err != nil {
 		return err

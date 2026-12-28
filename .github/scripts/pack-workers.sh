@@ -134,8 +134,8 @@ else:
 base = f"{scheme}://{host}/v2/{api_repo}"
 accept = "application/vnd.oci.image.manifest.v1+json"
 want = {
-    "md.conn": ["worker.v1", "mdctl.v1"],
-    "td.account": ["worker.v1", "tdctl.v1"],
+    "md.conn": ["worker.v1", "mdctl.v1", "md.v1"],
+    "td.account": ["worker.v1", "tdctl.v1", "td.v1"],
 }[kind]
 
 token = ""

@@ -212,8 +212,7 @@ func startFixtureBook(t *testing.T, venue, route, ch, exch string, tick float64,
 		t.Fatal(err)
 	}
 	c.mu.Lock()
-	c.epoch = 4
-	c.live = newLink(sess)
+	c.live = liveAt(t, c, 4, sess)
 	c.mu.Unlock()
 	for _, f := range before {
 		f(c)

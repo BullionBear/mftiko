@@ -310,7 +310,7 @@ func TestAccounts(t *testing.T) {
 		{"blank uid", `{"name":"n","kind":"Binance","exch_account_uid":"  ","credentials":{"key_type":"hmac","key":"` + key + `","secret":"` + secret + `"}}`, "/exch_account_uid", "required"},
 		{"long uid", `{"name":"n","kind":"Binance","exch_account_uid":"` + strings.Repeat("u", 65) + `","credentials":{"key_type":"hmac","key":"` + key + `","secret":"` + secret + `"}}`, "/exch_account_uid", "must be 1 to 64 characters"},
 		{"td_instance rejected", withField(accountBody("n", "Binance", "td-tw-1", "hmac", key, secret, "", nil), "td_instance", "td-tw-1"), "/td_instance", "is not accepted"},
-		{"unknown kind", accountBody("n", "Nope", "td-tw-1", "hmac", key, secret, "", nil), "/kind", "is not accepted"},
+		{"unknown kind", accountBody("n", "Nope", "td-tw-1", "hmac", key, secret, "", nil), "/kind", "is not accepted: a kind the platform does not know needs exchange"},
 		{"portfolio margin", accountBody("n", "BinancePM", "td-tw-1", "hmac", key, secret, "", nil), "/kind", "is not accepted"},
 		{"key type", accountBody("n", "Bybit", "td-tw-1", "ed25519", key, secret, "", nil), "/credentials/key_type", "is not accepted"},
 		{"empty key", accountBody("n", "Binance", "td-tw-1", "hmac", "", secret, "", nil), "/credentials/key", "required"},

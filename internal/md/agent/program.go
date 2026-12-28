@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -15,6 +17,7 @@ import (
 
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
 	mdctlv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/mdctl/v1"
+	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	shimv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/shim/v1"
 	workerv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/worker/v1"
 	"github.com/BullionBear/mftiko/internal/md/conn"
@@ -32,16 +35,21 @@ const reportWait = 200 * time.Millisecond
 
 // Spec is one conn worker's identity. The binary path is not part of it: a new agent binary does
 // not respawn a worker that is already running (P9). The URL is: a different host is a new
-// incarnation (E04-D003). conn_epoch is not part of it; it rides in Init.
+// incarnation (E04-D003). conn_epoch is not part of it; it rides in Init. A declared source has only Source.
 type Spec struct {
-	Venue string
-	Route string
-	N     uint32
-	URL   string
+	Source *sessionv1.SourceDecl // nil is the built-in worker
+	Venue  string
+	Route  string
+	N      uint32
+	URL    string
 }
 
-// Hash is a stable identity of the spec.
+// Hash is a stable identity of the spec. The built-in one is what it was before sources: an agent upgrade does
+// not respawn running workers.
 func (s Spec) Hash() string {
+	if s.Source != nil {
+		return sourceHash(s.Source)
+	}
 	sum := sha256.Sum256([]byte(s.Venue + "\n" + s.Route + "\n" + strconv.FormatUint(uint64(s.N), 10) + "\n" + s.URL))
 	return hex.EncodeToString(sum[:8])
 }
@@ -76,6 +84,9 @@ type Program struct {
 	Worker     latest.Launcher
 	Instance   string
 	Env        []string
+	Sources    Sources     // nil: this instance runs no declared source
+	SourceEnv  []string    // the environment of a declared worker, in place of Env: no credentials file (E24-D005)
+	Creds      SourceCreds // nil leaves Init.nats unset, for tests
 	JournalDir string
 	ExtraEnv   func(agent.WorkerKey) []string
 	Epoch      func() int64
@@ -91,7 +102,10 @@ func (*Program) CarriesLive() bool { return false }
 // Launch is the conn worker the Worker has ready: the latest artifact, or a local binary in development
 // (E12-D010). Env is the process environment the worker needs (MFTIKO_NATS_URL, MFTIKO_NATS_CREDS); the shim
 // adds the control fd.
-func (p *Program) Launch(key agent.WorkerKey, _ Spec) (*shimv1.Launch, error) {
+func (p *Program) Launch(key agent.WorkerKey, spec Spec) (*shimv1.Launch, error) {
+	if spec.Source != nil {
+		return p.launchSource(key, spec.Source)
+	}
 	env := append([]string(nil), p.Env...)
 	if p.JournalDir != "" {
 		env = append(env, envJournal+"="+journalFile(p.JournalDir, key))
@@ -102,6 +116,18 @@ func (p *Program) Launch(key agent.WorkerKey, _ Spec) (*shimv1.Launch, error) {
 	return p.Worker.Launch(env)
 }
 
+// launchSource is a declared worker's process: the artifact its digest names.
+func (p *Program) launchSource(key agent.WorkerKey, src *sessionv1.SourceDecl) (*shimv1.Launch, error) {
+	if p.Sources == nil {
+		return nil, errors.New("md: " + ReasonSourcesOff)
+	}
+	env := append([]string(nil), p.SourceEnv...)
+	if p.ExtraEnv != nil {
+		env = append(env, p.ExtraEnv(key)...)
+	}
+	return p.Sources.Launch(src, env)
+}
+
 func journalFile(dir string, key agent.WorkerKey) string {
 	return filepath.Join(dir, strings.ReplaceAll(string(key), "/", "_")+".journal")
 }
@@ -109,10 +135,22 @@ func journalFile(dir string, key agent.WorkerKey) string {
 // Init carries the last conn_epoch reported for key, copied as-is. The worker dials with the next
 // number and reports that before the dial (E04-D009).
 func (p *Program) Init(key agent.WorkerKey, spec Spec, _ Live) (*workerv1.Init, error) {
-	b, err := proto.Marshal(&mdctlv1.InitPayload{
+	msg := &mdctlv1.InitPayload{
 		Venue: spec.Venue, Route: spec.Route, N: spec.N, MdInstance: p.Instance, Url: spec.URL,
 		ConnEpoch: p.epochOf(key),
-	})
+	}
+	if src := spec.Source; src != nil {
+		root := subjectRoot(p.Instance, src)
+		msg.Params, msg.FeedPrefix, msg.ViewPrefix = src.GetParams(), "md.v1.f."+root, "md.v1.view."+root
+		if p.Creds != nil {
+			c, err := p.Creds(src.GetId())
+			if err != nil {
+				return nil, fmt.Errorf("md: credentials of source %s: %w", src.GetId(), err)
+			}
+			msg.Nats = c
+		}
+	}
+	b, err := proto.Marshal(msg)
 	if err != nil {
 		return nil, err
 	}

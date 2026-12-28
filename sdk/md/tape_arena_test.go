@@ -1,4 +1,4 @@
-package conn
+package md
 
 import (
 	"bytes"
@@ -14,7 +14,6 @@ import (
 
 	mdv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/md/v1"
 	"github.com/BullionBear/mftiko/contract/wire/envelope"
-	"github.com/BullionBear/mftiko/exchange"
 )
 
 func TestTapeChunkGeometry(t *testing.T) {
@@ -275,14 +274,12 @@ func TestTapeChunkReuseRace(t *testing.T) {
 		}()
 	}
 	for i := 1; i <= 4000; i++ {
-		h.c.mu.Lock()
-		next := h.c.live.seq["trade."+tapeTicker] + 1
-		h.c.Trade(tapeCh, &exchange.Trade{TradeID: fmt.Sprintf("%d/%d", h.c.epoch, next), Price: 1, Qty: 1})
-		h.c.mu.Unlock()
+		h.trade(fmt.Sprintf("%d/%d", h.l.Epoch(), i))
 	}
-	h.c.mu.Lock()
-	written := h.c.views["trade."+tapeTicker].ring.chunkWritten
-	h.c.mu.Unlock()
+	ring := h.ring()
+	h.p.mu.Lock()
+	written := ring.chunkWritten
+	h.p.mu.Unlock()
 	close(stop)
 	wg.Wait()
 	if written < 2 {

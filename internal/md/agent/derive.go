@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	"github.com/BullionBear/mftiko/contract/symbol"
 	"github.com/BullionBear/mftiko/exchange"
 	"github.com/BullionBear/mftiko/internal/platform/agent"
@@ -22,8 +23,10 @@ type Markets interface {
 
 // placed is one feed as the last commit left it. The key is the feed, topic.UniversalTicker.
 // Channel is the packing key from the adapter: feeds that share it take one budget slot and
-// one connection. It is not subscribed here.
+// one connection. It is not subscribed here. A feed of a declared source has only Source, Conn and
+// Feeds, and its key is placeID.
 type placed struct {
+	Source  *sessionv1.SourceDecl
 	Conn    string
 	Venue   string
 	Route   string
@@ -48,6 +51,7 @@ type outcome struct {
 	Subject string
 	Worker  agent.WorkerKey
 	Feed    string
+	Source  *sessionv1.SourceDecl // nil is the built-in worker
 }
 
 // feedIn is one demand key, or a Reject that skips placement.
@@ -98,10 +102,13 @@ func assign(inst string, now time.Time, linger time.Duration, markets Markets, o
 	groups := map[string]*atomGroup{}
 	var ids []string
 	for _, f := range feeds {
-		sub := feedSubject(inst, f.Entry.Feed)
+		sub := feedSubject(inst, f.Entry.Source, f.Entry.Feed)
 		if f.Reject != "" {
 			out.Outcomes[f.Key] = outcome{Reject: f.Reject, Subject: sub}
 			continue
+		}
+		if f.Entry.Source != nil {
+			continue // assignSources
 		}
 		id, g, reason := classify(markets, f)
 		if reason != "" {
@@ -117,6 +124,7 @@ func assign(inst string, now time.Time, linger time.Duration, markets Markets, o
 		cur.owners = append(cur.owners, g.owners...)
 	}
 	slices.Sort(ids)
+	out.assignSources(inst, feeds)
 
 	urls := map[routeKey]string{}
 	failed := map[routeKey]bool{}
@@ -126,7 +134,7 @@ func assign(inst string, now time.Time, linger time.Duration, markets Markets, o
 		u, ok := endpoint(markets, overrides, urls, failed, g.venue, g.route, storedURL(prev, id))
 		if !ok {
 			for _, o := range g.owners {
-				out.Outcomes[o.key] = outcome{Reject: "endpoint", Subject: feedSubject(inst, o.feed)}
+				out.Outcomes[o.key] = outcome{Reject: "endpoint", Subject: feedSubject(inst, nil, o.feed)}
 			}
 			delete(groups, id)
 			continue
@@ -140,12 +148,15 @@ func assign(inst string, now time.Time, linger time.Duration, markets Markets, o
 		if _, ok := groups[id]; ok {
 			continue
 		}
+		if _, ok := out.Atoms[id]; ok {
+			continue
+		}
 		lingerIDs = append(lingerIDs, id)
 	}
 	slices.Sort(lingerIDs)
 	for _, id := range lingerIDs {
 		a := prev.Atoms[id]
-		if _, _, _, ok := parseConn(a.Conn); !ok {
+		if _, _, _, ok := parseConn(a.Conn); !ok && a.Source == nil {
 			continue
 		}
 		since, waiting := prev.Linger[id]
@@ -155,12 +166,14 @@ func assign(inst string, now time.Time, linger time.Duration, markets Markets, o
 		if !waiting {
 			since = now
 		}
-		u, ok := endpoint(markets, overrides, urls, failed, a.Venue, a.Route, a.URL)
-		if !ok {
-			continue
+		if a.Source == nil {
+			u, ok := endpoint(markets, overrides, urls, failed, a.Venue, a.Route, a.URL)
+			if !ok {
+				continue
+			}
+			a.URL = u
 		}
 		a.Feeds = slices.Clone(a.Feeds)
-		a.URL = u
 		out.Atoms[id] = a
 		out.Linger[id] = since
 	}
@@ -232,7 +245,7 @@ func assign(inst string, now time.Time, linger time.Duration, markets Markets, o
 			if !ok {
 				for _, id := range ids {
 					for _, o := range groups[id].owners {
-						out.Outcomes[o.key] = outcome{Reject: "connection budget", Subject: feedSubject(inst, o.feed)}
+						out.Outcomes[o.key] = outcome{Reject: "connection budget", Subject: feedSubject(inst, nil, o.feed)}
 					}
 				}
 				continue
@@ -256,7 +269,7 @@ func assign(inst string, now time.Time, linger time.Duration, markets Markets, o
 		}
 		wk := agent.WorkerKey(a.Conn)
 		for _, o := range groups[id].owners {
-			out.Outcomes[o.key] = outcome{Subject: feedSubject(inst, o.feed), Worker: wk, Feed: o.feed}
+			out.Outcomes[o.key] = outcome{Subject: feedSubject(inst, nil, o.feed), Worker: wk, Feed: o.feed}
 		}
 	}
 
@@ -272,6 +285,14 @@ func assign(inst string, now time.Time, linger time.Duration, markets Markets, o
 	for _, conn := range conns {
 		atomIDs := byConn[conn]
 		slices.Sort(atomIDs)
+		if src := out.Atoms[atomIDs[0]].Source; src != nil {
+			var names []string
+			for _, id := range atomIDs {
+				names = append(names, out.Atoms[id].Feeds...)
+			}
+			out.Plans[agent.WorkerKey(conn)] = agent.Plan[Spec, Live]{Spawn: Spec{Source: src}, Live: Live{Feeds: names}, Start: true}
+			continue
+		}
 		v, r, n, ok := parseConn(conn)
 		if !ok {
 			continue

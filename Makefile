@@ -52,7 +52,7 @@ OASDIFF_FAIL_ON ?= ERR
 # Redocly CLI and openapi-typescript come from web/node_modules.
 export PATH := $(TOOLS):$(NODE_BIN):$(PATH)
 
-.PHONY: all help tools proto proto-lint proto-breaking openapi openapi-lint openapi-breaking gen-check build cli-dist server-dist examples test test-race sdk-conformance vet fmt check \
+.PHONY: all help tools proto proto-lint proto-breaking openapi openapi-lint openapi-breaking gen-check build cli-dist server-dist examples test test-race sdk-conformance example-md-sbe vet fmt check \
         web-install web web-check web-dev dev-up dev-down dev-nats-smoke dev-alert-smoke accept-up accept-down migrate-up migrate-status \
         migrate-new clean
 
@@ -180,6 +180,11 @@ sdk-conformance: ## Full Go SDK conformance via examples/strategies/conform (E08
 	$(GO) build -ldflags "$(LDFLAGS)" -o $(BIN)/examples/conform ./examples/strategies/conform
 	$(BIN)/mftiko-conformance -- $(BIN)/examples/conform
 
+# A Go module of its own, so ./... does not reach it (E24-D022). When a dependency of this module changes, run
+# go mod tidy there too.
+example-md-sbe: ## Vet and test the Binance SBE MD worker, with its conformance run (E24-D022)
+	cd examples/md/binance-sbe && $(GO) mod tidy -diff && $(GO) vet ./... && $(GO) test -race -count=1 ./...
+
 vet: ## go vet
 	$(GO) vet ./...
 
@@ -190,7 +195,7 @@ fmt: ## go fmt
 # same targets from the lint, build, and test jobs. Keep this list and those
 # jobs in step: a target added here needs a step there. test-race in CI is one
 # shard from .github/test-shards.txt and still passes -race -count=1.
-CHECKS := proto-lint proto-breaking openapi-lint openapi-breaking gen-check vet build cli-dist test-race sdk-conformance web-check web server-dist
+CHECKS := proto-lint proto-breaking openapi-lint openapi-breaking gen-check vet build cli-dist test-race sdk-conformance example-md-sbe web-check web server-dist
 
 check: $(CHECKS) ## Lint, build, and test targets CI runs
 

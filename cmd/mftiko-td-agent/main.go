@@ -17,12 +17,15 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/rs/zerolog"
 
 	"github.com/BullionBear/mftiko/exchange/all"
+	"github.com/BullionBear/mftiko/internal/platform/agent/declared"
 	"github.com/BullionBear/mftiko/internal/platform/agent/latest"
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
@@ -41,6 +44,8 @@ type options struct {
 	linger                                               time.Duration
 	logRetainDays                                        int
 	artifact                                             latest.Flags
+	declared                                             string // true, false or empty
+	plainHosts                                           string
 }
 
 func main() {
@@ -57,6 +62,8 @@ func main() {
 	flag.StringVar(&o.natsAccount, "nats-account", "", "the MFTIKO account's public key")
 	flag.StringVar(&o.natsSigningKey, "nats-signing-key", "", "seed file of the MFTIKO account's signing key, which signs each account worker's user")
 	flag.StringVar(&o.sealKey, "seal-key", "", "this instance's private key for sealed credentials (0600, mftiko-seal keygen)")
+	flag.StringVar(&o.declared, "declared-workers", os.Getenv("MFTIKO_TD_DECLARED_WORKERS"), "true runs the TD workers that accounts declare (E24-D026). Such a program runs as this agent's user and can read its keys, which open every account of this instance (default $MFTIKO_TD_DECLARED_WORKERS, or false)")
+	flag.StringVar(&o.plainHosts, "plain-http-hosts", "", "comma-separated registry hosts of declared workers that are reached over plain HTTP")
 	flag.StringVar(&o.endpoints, "endpoints", "", "JSON object of account kind to private websocket URL; empty uses the venue default")
 	flag.StringVar(&o.restEndpoints, "rest-endpoints", "", "JSON object of account kind to REST URL; empty uses the venue default")
 	flag.BoolVar(&o.simulated, "simulated", false, "use the venue's demo trading mode where it is a flag (OKX)")
@@ -109,6 +116,10 @@ func run(ctx context.Context, o options, log zerolog.Logger) error {
 	if err != nil {
 		return err
 	}
+	workers, err := o.workers(log)
+	if err != nil {
+		return err
+	}
 	key, err := sealbox.LoadKeyFile(o.sealKey)
 	if err != nil {
 		return err
@@ -141,10 +152,48 @@ func run(ctx context.Context, o options, log zerolog.Logger) error {
 			return sealbox.OpenCredentials(key, sealed, id, kind)
 		},
 		User:      signer.AccountWorker,
+		Workers:   workers,
 		Linger:    o.linger,
 		LogRetain: retain,
 		Release:   buildinfo.Version, Log: log,
 	})
+}
+
+// workers is where declared workers are pulled to, or nil when the instance does not run them. It has a directory of
+// its own under -data: package latest collects what it does not know in its own.
+func (o options) workers(log zerolog.Logger) (agent.Workers, error) {
+	if o.declared == "" {
+		return nil, nil
+	}
+	on, err := strconv.ParseBool(o.declared)
+	if err != nil {
+		return nil, fmt.Errorf("-declared-workers %q is not true or false", o.declared)
+	}
+	if !on {
+		return nil, nil
+	}
+	if o.artifact.DataDir == "" {
+		return nil, errors.New("-data is required with -declared-workers")
+	}
+	dir, err := cleanAbs(filepath.Join(o.artifact.DataDir, "declared"))
+	if err != nil {
+		return nil, err
+	}
+	var hosts []string
+	for _, h := range strings.Split(o.plainHosts, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			hosts = append(hosts, h)
+		}
+	}
+	contracts, _ := artifact.WorkerContracts(artifact.KindTDAccount)
+	st, err := declared.New(declared.Config{
+		Credentials: o.artifact.Credentials, PlainHTTPHosts: hosts, DataDir: dir, Kind: artifact.KindTDAccount,
+		Contracts: contracts, MaxBytes: o.artifact.MaxBytes, Log: log,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return agent.DeclaredWorkers(st), nil
 }
 
 // retainFor converts -log-retain-days. Fewer than 1 day, and a duration that does not fit, are rejected (E12-D041).

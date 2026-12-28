@@ -1,0 +1,8 @@
+# What worker.py needs at run time.
+nats-py==2.17.0
+nkeys==0.2.1
+protobuf==7.36.2
+pynacl==1.6.2 # nkeys
+cffi==2.1.1 # pynacl
+pycparser==3.12 # cffi
+xxhash==4.1.0

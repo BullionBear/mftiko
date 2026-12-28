@@ -61,7 +61,7 @@ var (
 //
 // Pub and Sub are deduplicated and sorted, so the same input yields the same
 // lists. A spec with any selector is ErrSelector (E08-D022). A session id,
-// td_instance, MD instance, topic, or ticker that is empty or contains '.',
+// td_instance, MD instance, source_id, topic, or ticker that is empty or contains '.',
 // '*', '>', or whitespace is ErrBadToken, and is not escaped (E08-D019,
 // E21-D043). UniversalTicker's
 // grammar does not allow '.' (PROTOCOL §2: a fractional strike spells D), so
@@ -109,6 +109,10 @@ func SessionPermissions(sessionID string, spec *sessionv1.SessionSpec, feedInst 
 		pub = append(pub, "td.order."+inst+"."+s, "td.view."+inst+"."+s)
 		sub = append(sub, "td.evt."+inst+"."+s)
 	}
+	sources := map[string]string{}
+	for _, s := range spec.GetSources() {
+		sources[s.GetName()] = s.GetId()
+	}
 	for _, decl := range spec.GetFeeds() {
 		feed := decl.GetFeed()
 		topic, ticker, ok := splitFeed(feed)
@@ -127,6 +131,13 @@ func SessionPermissions(sessionID string, spec *sessionv1.SessionSpec, feedInst 
 		inst := feedInst(feed)
 		if err := checkToken("md instance", inst); err != nil {
 			return Permissions{}, err
+		}
+		if name := decl.GetSource(); name != "" { // a declared source has one more token (E24-D004)
+			id := sources[name]
+			if err := checkToken("source_id", id); err != nil {
+				return Permissions{}, err
+			}
+			inst += "." + id
 		}
 		pub = append(pub, "md.v1.view."+inst+"."+topic+"."+ticker)
 		sub = append(sub, "md.v1.f."+inst+"."+topic+"."+ticker)
