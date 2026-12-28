@@ -200,7 +200,7 @@ func TestLoadRejects(t *testing.T) {
 	}{
 		{"unknown config field", deploy, `{"nope": 1}`, "unknown field"},
 		{"unknown deployment field", `{"instances":{"controller":"tw"},"planes":{},"extra":1}`, conf, "unknown field"},
-		{"etcd endpoints", `{"endpoints":["http://127.0.0.1:1"],"instances":{"controller":"tw"},"planes":{}}`, conf, "unknown field"},
+		{"a deployment of before E25", `{"endpoints":["http://127.0.0.1:1"],"instances":{"controller":"tw"},"planes":{}}`, conf, "unknown field"},
 		{"not json", deploy, `{`, "read config"},
 		{"extra value", deploy, conf + `{}`, "extra data"},
 		{"negative retention", deploy, `{"retention": "-1s"}`, "negative duration"},

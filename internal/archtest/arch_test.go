@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -388,6 +389,17 @@ func TestDependencyRules(t *testing.T) {
 	}
 	for _, v := range check(pkgs, std) {
 		t.Error(v)
+	}
+}
+
+// The control plane's state is in the one Postgres (E25-D001). go.mod also names what only a test imports.
+func TestNoEtcd(t *testing.T) {
+	b, err := os.ReadFile("../../go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "go.etcd.io") {
+		t.Error("go.mod names a module of etcd")
 	}
 }
 

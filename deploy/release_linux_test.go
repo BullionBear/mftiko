@@ -120,7 +120,7 @@ func TestReleaseSwitchRollback(t *testing.T) {
 	if !pathExists(filepath.Join(w.systemd, "legacy.service")) {
 		t.Fatal("legacy.service was not installed")
 	}
-	if !pathExists(filepath.Join(w.systemd, "etcd.service")) || !pathExists(filepath.Join(w.systemd, "decoy.service")) {
+	if !pathExists(filepath.Join(w.systemd, "nats.service")) || !pathExists(filepath.Join(w.systemd, "decoy.service")) {
 		t.Fatal("units that are not restarted were not installed")
 	}
 
@@ -721,8 +721,8 @@ func releaseMembers(tag string, migrate []byte) []member {
 		members = append(members, member{name: "systemd/" + unit + ".service", body: []byte(body), mode: 0o644})
 	}
 	members = append(members,
-		member{name: "systemd/etcd.service", body: []byte("ExecStart=/usr/bin/etcd\nMarker=" + tag + "\n"), mode: 0o644},
-		member{name: "systemd/decoy.service", body: []byte("# mentions mftiko-api\nExecStart=/usr/bin/etcd\n"), mode: 0o644},
+		member{name: "systemd/nats.service", body: []byte("ExecStart=/usr/bin/nats-server\nMarker=" + tag + "\n"), mode: 0o644},
+		member{name: "systemd/decoy.service", body: []byte("# mentions mftiko-api\nExecStart=/usr/bin/nats-server\n"), mode: 0o644},
 	)
 	return members
 }
