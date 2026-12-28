@@ -37,6 +37,7 @@ bins=(
 	mftiko-sym
 	mftiko-mdfetch
 	mftiko-migrate
+	mftiko-store
 	mftiko-etcd-roles
 	mftiko-etcd-backup
 	mftiko-retire-clean

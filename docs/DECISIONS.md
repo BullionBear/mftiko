@@ -6043,6 +6043,14 @@ type API interface {
 - instance 名稱最長 63 個字元（原本 64）：Postgres 會截斷更長的角色名稱。
 - 建立角色時送的是 SCRAM 的 verifier，不是密碼：建角色的 SQL 可能進伺服器的 log。
 
+### E25-D015 `mftiko-store`（E25-04，#612）
+
+- 一個命令管 store：`status`、`get`、`roles`、`clean`、`import`、`restored`。取代 `mftiko-etcd-roles`、`mftiko-etcd-backup`、`mftiko-retire-clean`，以及維運時用 etcdctl 看 key。它用擁有者的 `DATABASE_URL`，跟 `mftiko-migrate` 一樣。
+- **`roles -apply` 是取代，不是只加。** `cp.perm` 整份換成部署推導出來的，所以離開部署的 instance 立刻什麼都不能做。以前的 `EnsureAuth` 只加不收，要靠人看輸出再手動移除。角色本身不自動刪，只印出來。
+- **退役的 instance 沒有角色。** 它留在部署檔裡（PROTOCOL §3.7），但 `roles -apply` 看到 `/retired/{inst}` 就不給它權限；`clean` 刪掉它自己寫的 key，並刪掉角色。`clean` 以擁有者的身分執行，條件（已退役、`AgentRecord` 不在）與刪除在同一個 `cp.txn` 裡。
+- **`import` 遇到不認得的 key 就停。** 不認得就略過，等於替人決定那筆資料不重要。dump 裡還有 `AgentRecord` 也停：表示有 agent 還在跑，之後的寫入會不見。預設只檢查，`-apply` 才寫；store 用過就拒絕。
+- 匯入保留 `create_revision`、`mod_revision` 與 `version`：`session_records` 以 `create_revision` 對應 spec，`observed_generation` 是 spec 的 `mod_revision`。
+
 ### E00-D006 專案分三塊，加上獨立的 exchange
 
 | 塊 | 內容 | 位置 | 可見性 |
