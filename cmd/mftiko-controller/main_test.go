@@ -75,9 +75,9 @@ func TestReadDeployment(t *testing.T) {
 		t.Fatalf("planes %+v", planes)
 	}
 	for name, in := range map[string]string{
-		"unknown field":  `{"instances":{"controller":"tw"},"extra":1}`,
-		"not json":       `{`,
-		"etcd endpoints": `{"endpoints":["http://127.0.0.1:1"],"instances":{"controller":"tw"}}`,
+		"unknown field":              `{"instances":{"controller":"tw"},"extra":1}`,
+		"not json":                   `{`,
+		"a deployment of before E25": `{"endpoints":["http://127.0.0.1:1"],"instances":{"controller":"tw"}}`,
 	} {
 		if _, _, err := readDeployment("-", strings.NewReader(in)); err == nil {
 			t.Errorf("%s: accepted", name)
