@@ -76,6 +76,7 @@ func TestFaults(t *testing.T) {
 		{"outside", CheckNATS, "Publish Violation"},
 		{"leak", CheckSecrets, "credential"},
 		{"leak_stdout", CheckSecrets, "credential"},
+		{"leak_key", CheckSecrets, "credential"},
 		{"exit_code", CheckStop, "exit code 3"},
 		{"no_stopped", CheckStop, "no Stopped"},
 		{"sigterm", CheckSignal, "still running"},
@@ -84,7 +85,7 @@ func TestFaults(t *testing.T) {
 	} {
 		t.Run(firstOf(tc.fault, "none"), func(t *testing.T) {
 			t.Parallel()
-			params, err := json.Marshal(map[string]string{"fault": tc.fault})
+			params, err := json.Marshal(map[string]any{"fault": tc.fault, "venue": map[string]string{"api_key": "the-venue-key"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -340,6 +341,8 @@ func (w *worker) init(p *mdctlv1.InitPayload) error {
 		fmt.Fprintln(os.Stderr, "connecting with", p.GetNats().GetSeed())
 	case "leak_stdout":
 		fmt.Println("connecting with", p.GetNats().GetSeed())
+	case "leak_key":
+		fmt.Fprintln(os.Stderr, "params", string(p.GetParams()))
 	}
 	var err error
 	w.nc, err = nats.Connect(os.Getenv("MFTIKO_NATS_URL"), nats.UserJWTAndSeed(p.GetNats().GetUserJwt(), p.GetNats().GetSeed()),

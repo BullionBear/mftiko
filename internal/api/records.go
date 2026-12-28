@@ -95,43 +95,21 @@ func apiIDsOfSpec(b []byte) ([]int64, error) {
 	if err := proto.Unmarshal(b, spec); err != nil {
 		return nil, fmt.Errorf("api: session spec: %w", err)
 	}
-	return specAPIIDs(spec), nil
-}
-
-// specAPIIDs are the accounts a spec names, those of its sources included (E24-D006): ascending, without
-// duplicates, and never nil.
-func specAPIIDs(spec *sessionv1.SessionSpec) []int64 {
-	ids := []int64{}
+	seen := map[int64]struct{}{}
+	ids := make([]int64, 0, len(spec.GetAccounts()))
 	for _, acct := range spec.GetAccounts() {
-		ids = append(ids, acct.GetApiId())
-	}
-	for _, src := range spec.GetSources() {
-		ids = append(ids, src.GetApiId())
+		id := acct.GetApiId()
+		if id == 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	return slices.DeleteFunc(slices.Compact(ids), func(id int64) bool { return id == 0 })
-}
-
-// specReplicas are the instances a spec needs an account's credentials on: the TD instance of each account, and
-// every MD instance that runs a source which names one (E21-D005, E24-D006). In spec order, without duplicates.
-func specReplicas(spec *sessionv1.SessionSpec) []replicaKey {
-	var out []replicaKey
-	add := func(inst string, id int64) {
-		if k := (replicaKey{inst: inst, id: id}); id > 0 && inst != "" && !slices.Contains(out, k) {
-			out = append(out, k)
-		}
-	}
-	for _, a := range spec.GetAccounts() {
-		add(a.GetTdInstance(), a.GetApiId())
-	}
-	for _, src := range spec.GetSources() {
-		for _, f := range spec.GetFeeds() {
-			if f.GetSource() == src.GetName() {
-				add(f.GetMdInstance(), src.GetApiId())
-			}
-		}
-	}
-	return out
+	return ids, nil
 }
 
 func newRecordID() (string, error) {

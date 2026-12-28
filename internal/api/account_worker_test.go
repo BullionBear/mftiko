@@ -89,7 +89,7 @@ func TestAccountWorker(t *testing.T) {
 			t.Fatalf("%s: etcd has %v", how, w)
 		}
 	}
-	key := state.AccountKey(state.PlaneTD, inst, a.ApiId)
+	key := state.AccountKey(inst, a.ApiId)
 	f.project(t, a.ApiId, inst)
 	check("session create", f.v1, params)
 
@@ -104,7 +104,7 @@ func TestAccountWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := f.stored(t, inst, a.ApiId).GetSealedCredentials()
-	if _, err := f.env.servers["jp"].Client(t).Put(t.Context(), state.PubkeyKey(state.PlaneTD, inst), k.Public().String()); err != nil {
+	if _, err := f.env.servers["jp"].Client(t).Put(t.Context(), state.PubkeyKey(inst), k.Public().String()); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 15*time.Second, "the credentials sealed to the new key", func() error {

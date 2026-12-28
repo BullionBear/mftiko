@@ -25,7 +25,6 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	mdctlv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/mdctl/v1"
 	tdctlv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/tdctl/v1"
 	"github.com/BullionBear/mftiko/contract/symbol"
 	mdconformance "github.com/BullionBear/mftiko/internal/md/conformance"
@@ -70,7 +69,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.feeds, "feeds", strings.Join(mdconformance.DefaultFeeds, ","), "md: the feeds to ask for, separated by commas; each has to publish within -wait")
 	fs.StringVar(&o.refused, "refused", "", "md: a feed the worker has to refuse; empty is a topic that does not exist")
 	fs.StringVar(&o.params, "params", "", "md, td: the JSON object the worker gets as its params")
-	fs.StringVar(&o.creds, "credentials", "", `md, td: a file with the venue credentials, {"key_type","key","secret","passphrase"}`)
+	fs.StringVar(&o.creds, "credentials", "", `td: a file with the venue credentials, {"key_type","key","secret","passphrase"}`)
 	fs.StringVar(&o.disrupt, "disrupt", "", "md, td: a shell command that breaks the worker's connection to its venue (td: its private events), with the worker's pid in $WORKER_PID; empty skips the reconnect check")
 	fs.DurationVar(&o.wait, "wait", 30*time.Second, "how long the venue may take. md: until a feed publishes. td: for each step of an order")
 	fs.Func("env", "md, td: K=V for the worker's environment, repeatable", func(s string) error {
@@ -166,10 +165,7 @@ func mdConfig(o options, argv []string) (mdconformance.Config, error) {
 		return cfg, err
 	}
 	if o.creds != "" {
-		cfg.Credentials = &mdctlv1.Credentials{}
-		if err := credentialsOf(o, cfg.Credentials); err != nil {
-			return cfg, err
-		}
+		return cfg, errors.New("conformance: -credentials is for -plane td: an MD worker finds its API key in -params")
 	}
 	if h := hook(o.disrupt); h != nil {
 		cfg.Disrupt = func(ctx context.Context, pid int) error { return h(ctx, pid, "") }

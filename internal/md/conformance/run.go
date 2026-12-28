@@ -4,8 +4,10 @@ package conformance
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -67,9 +69,9 @@ type Config struct {
 	// checks run, and with a trade, aggtrade or liquidation feed the tape checks.
 	Feeds []string
 	// Refused is a feed the worker must answer REJECTED. Empty is a topic that does not exist on the first ticker.
-	Refused     string
-	Params      []byte
-	Credentials *mdctlv1.Credentials
+	Refused string
+	// Params are the worker's own. A string in them whose name says key, secret, token or pass must not be logged.
+	Params []byte
 	// Symbols are SYM's rows. A ticker of Feeds that has none gets a plain row.
 	Symbols []symbol.Info
 	// Wait is how long the worker may take to subscribe, and each feed to publish. Zero is 30 seconds.
@@ -209,7 +211,7 @@ func (s *suite) spawn() (*conform.Proc, []byte, error) {
 			return nil, nil, err
 		}
 		s.seeds = append(s.seeds, seed, token)
-		init.Params, init.Credentials = s.cfg.Params, s.cfg.Credentials
+		init.Params = s.cfg.Params
 		init.FeedPrefix, init.ViewPrefix = "md.v1.f."+s.root, "md.v1.view."+s.root
 		init.Nats = &mdctlv1.NatsCredentials{UserJwt: token, Seed: seed, InboxPrefix: inbox}
 	}
@@ -408,9 +410,28 @@ func (s *suite) ends() {
 }
 
 func (s *suite) leaks(p *conform.Proc) string {
-	secrets := slices.Clone(s.seeds)
-	if c := s.cfg.Credentials; c != nil {
-		secrets = append(secrets, c.GetSecret(), c.GetPassphrase())
+	var params any
+	json.Unmarshal(s.cfg.Params, &params) //nolint:errcheck // it was given as an object
+	return p.Leaks(append(slices.Clone(s.seeds), secretsIn(params, false)...))
+}
+
+var secretName = regexp.MustCompile(`(?i)key|secret|token|pass`)
+
+// secretsIn are the strings of v that are called a credential, at any depth.
+func secretsIn(v any, named bool) (out []string) {
+	switch v := v.(type) {
+	case string:
+		if named {
+			return []string{v}
+		}
+	case []any:
+		for _, x := range v {
+			out = append(out, secretsIn(x, named)...)
+		}
+	case map[string]any:
+		for k, x := range v {
+			out = append(out, secretsIn(x, named || secretName.MatchString(k))...)
+		}
 	}
-	return p.Leaks(secrets)
+	return out
 }

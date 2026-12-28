@@ -537,12 +537,11 @@ func (x *FeedDecl) GetSource() string {
 // topic（E24-D003）。同一個 MD instance 上 id 相同的宣告共用一個 worker。
 type SourceDecl struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`                 // spec 內唯一，^[a-z0-9][a-z0-9_-]{0,63}$；FeedDecl.source 引用它
-	Id            string                 `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`                     // source_id，16 個小寫 hex。API 建立 session 時算，其他元件只抄（E24-D003）
-	Code          string                 `protobuf:"bytes,3,opt,name=code,proto3" json:"code,omitempty"`                 // OCI image digest（"sha256:…"）
-	Repository    string                 `protobuf:"bytes,4,opt,name=repository,proto3" json:"repository,omitempty"`     // 拉取用的 OCI repository，含 host
-	Params        []byte                 `protobuf:"bytes,5,opt,name=params,proto3" json:"params,omitempty"`             // 作者自己的設定，平台不解讀
-	ApiId         int64                  `protobuf:"varint,6,opt,name=api_id,json=apiId,proto3" json:"api_id,omitempty"` // 這個實作要用的交易所憑證（E24-D006）；0 = 不需要
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`             // spec 內唯一，^[a-z0-9][a-z0-9_-]{0,63}$；FeedDecl.source 引用它
+	Id            string                 `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`                 // source_id，16 個小寫 hex。API 建立 session 時算，其他元件只抄（E24-D003）
+	Code          string                 `protobuf:"bytes,3,opt,name=code,proto3" json:"code,omitempty"`             // OCI image digest（"sha256:…"）
+	Repository    string                 `protobuf:"bytes,4,opt,name=repository,proto3" json:"repository,omitempty"` // 拉取用的 OCI repository，含 host
+	Params        []byte                 `protobuf:"bytes,5,opt,name=params,proto3" json:"params,omitempty"`         // 作者自己的設定，平台不解讀
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -610,13 +609,6 @@ func (x *SourceDecl) GetParams() []byte {
 		return x.Params
 	}
 	return nil
-}
-
-func (x *SourceDecl) GetApiId() int64 {
-	if x != nil {
-		return x.ApiId
-	}
-	return 0
 }
 
 type AccountDecl struct {
@@ -863,7 +855,7 @@ const file_mftiko_session_v1_session_proto_rawDesc = "" +
 	"\x04feed\x18\x01 \x01(\tR\x04feed\x12\x1f\n" +
 	"\vmd_instance\x18\x02 \x01(\tR\n" +
 	"mdInstance\x12\x16\n" +
-	"\x06source\x18\x03 \x01(\tR\x06source\"\x93\x01\n" +
+	"\x06source\x18\x03 \x01(\tR\x06source\"|\n" +
 	"\n" +
 	"SourceDecl\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x0e\n" +
@@ -872,8 +864,7 @@ const file_mftiko_session_v1_session_proto_rawDesc = "" +
 	"\n" +
 	"repository\x18\x04 \x01(\tR\n" +
 	"repository\x12\x16\n" +
-	"\x06params\x18\x05 \x01(\fR\x06params\x12\x15\n" +
-	"\x06api_id\x18\x06 \x01(\x03R\x05apiId\"t\n" +
+	"\x06params\x18\x05 \x01(\fR\x06params\"t\n" +
 	"\vAccountDecl\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x15\n" +
 	"\x06api_id\x18\x02 \x01(\x03R\x05apiId\x12\x1f\n" +

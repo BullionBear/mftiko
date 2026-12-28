@@ -33,7 +33,6 @@ message InitPayload {
   string feed_prefix = 17;  // md.v1.f.{inst}.{source_id}。行情發到 {feed_prefix}.{topic}.{ticker}
   string view_prefix = 18;  // md.v1.view.{inst}.{source_id}
   NatsCredentials nats = 19; // 這個 worker 自己的 NATS 憑證（E24-D005）
-  Credentials credentials = 20; // SourceDecl.api_id 指到的交易所憑證（E24-D006）；沒有宣告就不設
 }
 
 // 一份 NATS user。只在進程記憶體裡，不落檔、不寫 log。
@@ -41,14 +40,6 @@ message NatsCredentials {
   string user_jwt = 1;
   string seed = 2;         // NKey seed
   string inbox_prefix = 3; // reply inbox 的前綴；這份憑證只訂得到它底下的 subject
-}
-
-// 一份交易所憑證，同帳號資源的四個欄位（E21-D002）。
-message Credentials {
-  string key_type = 1; // hmac | ed25519
-  string key = 2;
-  string secret = 3;
-  string passphrase = 4;
 }
 
 // Start 沒有 payload：連上 websocket，等第一份 Desired。

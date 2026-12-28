@@ -144,9 +144,6 @@ func sourcesView(decls []*sessionv1.SourceDecl) []apiv1.SourceDecl {
 			p := json.RawMessage(d.GetParams())
 			v.Params = &p
 		}
-		if id := d.GetApiId(); id != 0 {
-			v.ApiId = &id
-		}
 		out = append(out, v)
 	}
 	return out

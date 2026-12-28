@@ -76,7 +76,7 @@ func TestDeclaredWorkerLife(t *testing.T) {
 		if code != "" {
 			a.Worker = &statev1.AccountWorker{Repository: reg.Addr() + "/desk/td", Code: code}
 		}
-		e.put(state.AccountKey(state.PlaneTD, testInst, 42), a)
+		e.put(state.AccountKey(testInst, 42), a)
 	}
 	const ready, rejected = statev1.EntryState_ENTRY_STATE_READY, statev1.EntryState_ENTRY_STATE_REJECTED
 

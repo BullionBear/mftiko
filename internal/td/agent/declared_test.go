@@ -207,7 +207,7 @@ func TestDecodeWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := decoder{inst: "td-1"}.Decode(state.AccountKey(state.PlaneTD, "td-1", 42), b)
+	e, err := decoder{inst: "td-1"}.Decode(state.AccountKey("td-1", 42), b)
 	if err != nil || e.Account.Worker == nil || e.Account.Worker.Code != codeA || string(e.Account.Worker.Params) != "{}" {
 		t.Fatalf("%+v %v", e.Account, err)
 	}

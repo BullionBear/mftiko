@@ -73,6 +73,14 @@ func TestStructuralSources(t *testing.T) {
 	}
 }
 
+// A source takes its API key in params (E24-D033). A file that names an account instead is refused, not ignored.
+func TestSourceNamesNoAccount(t *testing.T) {
+	_, fields := decodeCreate([]byte(`{"sources":[{"name":"x","repository":"r/x","ref":"v1","api_id":7}]}`))
+	if got := reasons(fields); got != "/api_id is not accepted" {
+		t.Fatalf("%q", got)
+	}
+}
+
 func TestFillSources(t *testing.T) {
 	reg := artifacttest.New(t)
 	repo := reg.Addr() + "/desk/sbe"
@@ -108,10 +116,10 @@ func TestFillSources(t *testing.T) {
 	if a.Id != b.Id || a.Id == c.Id {
 		t.Fatalf("ids %s %s %s: the same digest and params are one source", a.Id, b.Id, c.Id)
 	}
-	withAccount := proto.CloneOf(c)
-	withAccount.ApiId = 7
-	if sourceID(withAccount) == c.Id {
-		t.Fatal("api_id is not part of the id")
+	rotated := proto.CloneOf(a)
+	rotated.Params = []byte(`{"streams":["trade"],"b":2}`)
+	if sourceID(rotated) == a.Id {
+		t.Fatal("other params, such as a new API key, are another source")
 	}
 
 	for ref, want := range map[string]apiv1.SourceSelector{

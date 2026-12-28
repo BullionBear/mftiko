@@ -76,7 +76,6 @@ message SourceDecl {
   string code = 3;       // OCI image digest（"sha256:…"）
   string repository = 4; // 拉取用的 OCI repository，含 host
   bytes params = 5;      // 作者自己的設定，平台不解讀
-  int64 api_id = 6;      // 這個實作要用的交易所憑證（E24-D006）；0 = 不需要
 }
 
 message AccountDecl {
