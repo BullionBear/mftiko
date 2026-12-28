@@ -6027,6 +6027,13 @@ type API interface {
 - 匯入讀的是檔案，所以新版不需要連結 etcd 的 client。
 - 更早的版本（E21 之前，帳號還在 etcd）要先升到這一版的前一版，再照這裡做：`mftiko-account-import` 跟著 etcd 一起拿掉。
 
+### E25-D013 事件串流的細節（E25-02，#610）
+
+- **`id` 是單一個 revision，內容不透明。** 以前是 `<region>=<rev>;…`，讀不懂的 id 回 400。現在讀不懂的 id 一律先送 `reset` 再送目前的狀態：升級的時候開著的瀏覽器會帶舊格式的 id 重連，`EventSource` 收到 4xx 就不再重試。
+- **store 不可用不是刪除。** 以前 region 斷線時，那裡的 session 會送 `session_removed`。現在連線留著，把已經送過的資源再送一次，`freshness` 列出每個 region；恢復之後送目前的狀態。
+- **緩衝滿了先等再斷線（修改 E10-D095）。** 連上時一次送出全部狀態，可能比緩衝大。滿了等 10 秒，還是沒有空位才斷線。每條連線照自己的速度讀副本，送的期間發生的變化合成一次。log 的串流不變，滿了就斷。
+- `/readyz` 與 `mftiko_region_available` 仍然每個 region 一筆，值都相同；store 不可用時 `/readyz` 是 503。以前任何一個 region 可用就是 200。
+
 ### E00-D006 專案分三塊，加上獨立的 exchange
 
 | 塊 | 內容 | 位置 | 可見性 |

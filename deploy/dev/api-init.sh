@@ -47,7 +47,7 @@ hash=$(tr -d '\n' <"$out/token" | shasum -a 256 | cut -d' ' -f1)
 
 cat >"$out/deployment.json" <<EOF
 {
-  "regions": {"dev": {"endpoints": ["http://etcd:2379"]}},
+  "endpoints": ["http://etcd:2379"],
   "instances": {"controller": "dev", "md1": "dev", "td1": "dev", "sts1": "dev"},
   "planes": {"md1": "md", "td1": "td", "sts1": "sts"}
 }

@@ -116,10 +116,7 @@ EOF
 deployment() {
 	cat <<EOF
 {
-  "regions": {
-    "jp":  {"endpoints": ["http://$A_IP:2379"]},
-    "jp2": {"endpoints": ["http://$B_IP:2379"]}
-  },
+  "endpoints": ["http://$A_IP:2379"],
   "instances": {"controller": "jp", "md-jp-1": "jp", "td-jp-1": "jp", "sts-jp-1": "jp", "sts-jp2-1": "jp2"},
   "planes": {"md-jp-1": "md", "td-jp-1": "td", "sts-jp-1": "sts", "sts-jp2-1": "sts"}
 }

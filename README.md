@@ -41,15 +41,14 @@ cmd/                      one directory per binary (bin/<name> after `make build
   mftiko-sym              symbol service: NATS always; SymService over gRPC with -grpc-addr and a bearer token file (docs/operations.md, "SYM 的 gRPC")
   mftiko-migrate          applies the PostgreSQL migrations (a deploy step)
   mftiko-pack             packs a strategy binary into an OCI artifact and pushes it
-  mftiko-controller       controller: one leader, derives demands, fences per region
-  mftiko-etcd-roles       prints each region's etcd users and roles, derived from the instance list; -apply applies them
-  mftiko-etcd-backup      saves etcd snapshots of each region; -raise-epochs prepares a restored cluster
+  mftiko-controller       controller: one leader, derives demands
+  mftiko-etcd-roles       prints the etcd users and roles, derived from the instance list; -apply applies them
+  mftiko-etcd-backup      saves etcd snapshots; -raise-epochs prepares a restored store
   mftiko-retire-clean     deletes one retired instance's own etcd keys
   mftiko-nats-dev         generates dev NATS operator, accounts and user creds, and checks them
   mftiko-webhook-dev      the dev Alertmanager's webhook receiver, which writes each alert to a file
   mftiko-alert-smoke      checks the dev strategy log alerts end to end (make dev-alert-smoke)
   mftiko-seal             makes a TD instance's key pair and seals account credentials to it
-  mftiko-account-import   moves pre-E21 etcd accounts into Postgres, keeping api_id (runbook §2.10)
   mftiko-conformance      conformance suites for a strategy SDK, an MD worker and a TD worker (PROTOCOL §9.8, §13.9, §14.10)
   mftiko-eventlog         dumps a Go strategy's event log as JSON lines, offline (PROTOCOL §12)
   mftiko-latency-exporter  Prometheus latency metrics from session event logs (E17-D001–E17-D006)
