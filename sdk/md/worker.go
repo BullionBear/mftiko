@@ -58,7 +58,9 @@ type Init struct {
 }
 
 // String leaves Params out: they can hold an API key, which must not reach a log.
-func (i Init) String() string { return fmt.Sprintf("md.Init(%s, %d bytes of params)", i.Instance, len(i.Params)) }
+func (i Init) String() string {
+	return fmt.Sprintf("md.Init(%s, %d bytes of params)", i.Instance, len(i.Params))
+}
 
 // GoString is String.
 func (i Init) GoString() string { return i.String() }

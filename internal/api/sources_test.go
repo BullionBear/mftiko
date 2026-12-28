@@ -73,6 +73,14 @@ func TestStructuralSources(t *testing.T) {
 	}
 }
 
+// A source takes its API key in params (E24-D033). A file that names an account instead is refused, not ignored.
+func TestSourceNamesNoAccount(t *testing.T) {
+	_, fields := decodeCreate([]byte(`{"sources":[{"name":"x","repository":"r/x","ref":"v1","api_id":7}]}`))
+	if got := reasons(fields); got != "/api_id is not accepted" {
+		t.Fatalf("%q", got)
+	}
+}
+
 func TestFillSources(t *testing.T) {
 	reg := artifacttest.New(t)
 	repo := reg.Addr() + "/desk/sbe"
