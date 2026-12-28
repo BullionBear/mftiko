@@ -493,10 +493,21 @@ func (d *Disp) OnStop(ctx context.Context) error {
 	case <-d.exited:
 		return nil
 	}
+	return d.stopped()
+}
+
+// stopped waits for the result of phase2. The loop puts it in stopRes and then closes exited, so both can be ready at
+// once, and a select picks either one: exited on its own does not mean that there is no result.
+func (d *Disp) stopped() error {
 	select {
 	case err := <-d.stopRes:
 		return err
 	case <-d.exited:
+	}
+	select {
+	case err := <-d.stopRes:
+		return err
+	default: // the loop ended on a hook that hung, before phase2
 		return nil
 	}
 }
