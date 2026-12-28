@@ -12,15 +12,17 @@ import (
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/platform/accountkey"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
+	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
 // minSealedCredentials is the shortest sealbox: 9-byte header plus NaCl's anonymous overhead.
 // migration 0009 checks the same length (E21-D028).
 const minSealedCredentials = 57
 
-// accountCols are the columns scanAccount reads, from accounts under the alias a. Every query that ends in an etcd
-// value goes through it: one that left a column out would quietly take, say, the declared worker off an account.
+// accountCols are the columns scanAccount reads, from accounts under the alias a. Every query that ends in a key of the
+// store goes through it: one that left a column out would quietly take, say, the declared worker off an account.
 const accountCols = `a.api_id, a.kind, a.name, a.settings, a.enabled, a.exch_account_uid, a.created_at, a.updated_at,
        a.deleted_at, a.revision, coalesce(a.exchange, ''),
        coalesce(a.worker_repository, ''), coalesce(a.worker_code, ''), coalesce(a.worker_params, '')`
@@ -83,13 +85,14 @@ type accountCipher struct {
 	Version int64
 }
 
-// accountChange is one committed update. Plain is set only when credentials change,
-// so the transaction can reseal every replica it locks (E21-D047).
+// accountChange is one update. Plain is set only when credentials change, so that the transaction can seal every replica
+// again (E21-D047), and Pubs is then the public key of each TD instance that has one.
 type accountChange struct {
 	Name   string
 	Cancel uint32
 	Creds  *accountCipher
 	Plain  *apiv1.Credentials
+	Pubs   map[string]sealbox.PublicKey
 	Worker *accountWorker // what it is to be, changed or not
 	At     time.Time
 }
@@ -290,183 +293,144 @@ LIMIT $3`, include, after, limit)
 	return out, nil
 }
 
-// mutateAccount applies next when rev still matches. changed is false when the stored
-// account is already in that state: revision stays and the caller must not rewrite etcd (E10-D034, E21-D027).
-// A credential change reseals every replica locked in this transaction (E21-D047).
-func (s *Server) mutateAccount(ctx context.Context, id, rev int64, next accountChange) (accountPublic, []replicaRow, bool, error) {
-	pool, err := s.db()
-	if err != nil {
-		return accountPublic{}, nil, false, err
+// lockAccount locks the row of a live account that is still at rev.
+func lockAccount(ctx context.Context, tx pgx.Tx, id, rev int64) (accountPublic, error) {
+	cur, err := scanAccount(tx.QueryRow(ctx, `SELECT `+accountCols+` FROM accounts a WHERE a.api_id = $1 FOR UPDATE`, id))
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return accountPublic{}, errNotFound
+	case errors.Is(err, errUnreadable):
+		return accountPublic{}, err
+	case err != nil:
+		return accountPublic{}, storageErr(err)
+	case cur.Deleted != nil:
+		return accountPublic{}, errNotFound
+	case cur.Revision != rev:
+		return accountPublic{}, errConflict
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return accountPublic{}, nil, false, storageErr(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	cur, err := scanAccount(tx.QueryRow(ctx, `
-SELECT `+accountCols+`
-FROM accounts a WHERE a.api_id = $1 FOR UPDATE`, id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return accountPublic{}, nil, false, errNotFound
-	}
-	if err != nil {
-		if errors.Is(err, errUnreadable) {
-			return accountPublic{}, nil, false, err
-		}
-		return accountPublic{}, nil, false, storageErr(err)
-	}
-	if cur.Deleted != nil {
-		return accountPublic{}, nil, false, errNotFound
-	}
-	if cur.Revision != rev {
-		return accountPublic{}, nil, false, errConflict
-	}
-	rrows, err := tx.Query(ctx, `
-SELECT td_instance, sealed_credentials, created_at, updated_at
-FROM account_replicas
-WHERE api_id = $1
-ORDER BY td_instance
-FOR UPDATE`, id)
-	if err != nil {
-		return accountPublic{}, nil, false, storageErr(err)
-	}
-	reps, err := collectReplicas(rrows)
-	rrows.Close()
-	if err != nil {
-		return accountPublic{}, nil, false, err
-	}
-	changed := cur.Name != next.Name || cur.Cancel != next.Cancel || !cur.Enabled || next.Creds != nil ||
-		!sameWorker(cur.Worker, next.Worker)
-	if !changed {
-		if err := tx.Commit(ctx); err != nil {
-			return accountPublic{}, nil, false, storageErr(err)
-		}
-		return cur, reps, false, nil
-	}
-	if err := s.replicasReachable(reps); err != nil {
-		return accountPublic{}, nil, false, err
-	}
-	if next.Plain != nil {
-		box := requestCredentials(next.Plain)
-		for i := range reps {
-			pub, perr := s.pubkeyFor(ctx, reps[i].Inst)
-			if perr != nil {
-				return accountPublic{}, nil, false, perr
-			}
-			sealed, serr := sealbox.SealCredentials(pub, id, cur.Kind, box)
-			if serr != nil {
-				return accountPublic{}, nil, false, serr
-			}
-			if len(sealed) < minSealedCredentials {
-				clear(sealed)
-				return accountPublic{}, nil, false, errUnreadable
-			}
-			if _, err := tx.Exec(ctx, `
-UPDATE account_replicas
-SET sealed_credentials = $1, updated_at = $2
-WHERE td_instance = $3 AND api_id = $4`, sealed, next.At, reps[i].Inst, id); err != nil {
-				clear(sealed)
-				return accountPublic{}, nil, false, storageErr(err)
-			}
-			reps[i].Sealed = sealed
-			reps[i].Updated = next.At
-		}
-	}
-	settings, err := settingsJSON(next.Cancel)
-	if err != nil {
-		return accountPublic{}, nil, false, err
-	}
-	var newRev int64
-	repository, code, params := next.Worker.columns()
-	if next.Creds == nil {
-		err = tx.QueryRow(ctx, `
-UPDATE accounts SET
-    name = $1, settings = $2, enabled = true, revision = revision + 1, updated_at = $3,
-    worker_repository = $6, worker_code = $7, worker_params = $8
-WHERE api_id = $4 AND revision = $5 AND deleted_at IS NULL
-RETURNING revision`, next.Name, settings, next.At, id, rev, repository, code, params).Scan(&newRev)
-	} else {
-		err = tx.QueryRow(ctx, `
-UPDATE accounts SET
-    name = $1, settings = $2, enabled = true,
-    credentials = $3, key_version = $4,
-    revision = revision + 1, updated_at = $5,
-    worker_repository = $8, worker_code = $9, worker_params = $10
-WHERE api_id = $6 AND revision = $7 AND deleted_at IS NULL
-RETURNING revision`,
-			next.Name, settings, next.Creds.AEAD, next.Creds.Version,
-			next.At, id, rev, repository, code, params).Scan(&newRev)
-	}
-	if err != nil {
-		if name, ok := pgConstraint(err); ok && name == "accounts_name_live" {
-			return accountPublic{}, nil, false, errNameTaken
-		}
-		if errors.Is(err, pgx.ErrNoRows) {
-			return accountPublic{}, nil, false, errConflict
-		}
-		return accountPublic{}, nil, false, storageErr(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return accountPublic{}, nil, false, storageErr(err)
-	}
-	cur.Name = next.Name
-	cur.Cancel = next.Cancel
-	cur.Worker = next.Worker
-	cur.Enabled = true
-	cur.Revision = newRev
-	cur.Updated = next.At
-	return cur, reps, true, nil
+	return cur, nil
 }
 
-// softDeleteAccount sets deleted_at when rev still matches a live row (E21-D012, E21-D024).
-// Replica rows stay until the etcd delete succeeds. Reconcile then removes them without
-// waiting for td_replica_grace (E21-D060). A failed etcd delete leaves the row for the next pass.
-func (s *Server) softDeleteAccount(ctx context.Context, id, rev int64, at time.Time) (accountPublic, error) {
-	pool, err := s.db()
+// updateAccount applies next to an account that is still at rev, with the key of each of its replicas (E21-D022,
+// E25-D017). An account that is already what next says keeps its revision, and nothing is written (E10-D034, E21-D027).
+func (s *Server) updateAccount(ctx context.Context, id, rev int64, next accountChange) (accountPublic, error) {
+	var out accountPublic
+	err := s.inTx(ctx, func(tx pgx.Tx, w txner) error {
+		cur, err := lockAccount(ctx, tx, id, rev)
+		if err != nil {
+			return err
+		}
+		out = cur
+		if cur.Name == next.Name && cur.Cancel == next.Cancel && cur.Enabled && next.Creds == nil && sameWorker(cur.Worker, next.Worker) {
+			return nil
+		}
+		reps, err := lockReplicas(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if next.Plain != nil {
+			if err := resealReplicas(ctx, tx, cur, reps, next); err != nil {
+				return err
+			}
+		}
+		if out, err = writeAccount(ctx, tx, cur, next); err != nil {
+			return err
+		}
+		ops := make([]kv.Op, 0, len(reps))
+		for _, rep := range reps {
+			val, err := projectionBytes(out, rep.Sealed)
+			if err != nil {
+				return err
+			}
+			ops = append(ops, kv.OpPut(state.AccountKey(rep.Inst, id), string(val)))
+		}
+		if len(ops) == 0 {
+			return nil
+		}
+		_, err = txn(ctx, w, nil, ops, nil)
+		return err
+	})
+	return out, err
+}
+
+// resealReplicas seals the new credentials for every replica, in reps too.
+func resealReplicas(ctx context.Context, tx pgx.Tx, acct accountPublic, reps []replicaRow, next accountChange) error {
+	box := requestCredentials(next.Plain)
+	for i := range reps {
+		rep := &reps[i]
+		pub, ok := next.Pubs[rep.Inst]
+		if !ok { // placed there since the caller looked
+			return errConflict
+		}
+		sealed, err := sealbox.SealCredentials(pub, acct.ID, acct.Kind, box)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+UPDATE account_replicas
+SET sealed_credentials = $1, updated_at = $2
+WHERE td_instance = $3 AND api_id = $4`, sealed, next.At, rep.Inst, acct.ID); err != nil {
+			return storageErr(err)
+		}
+		rep.Sealed, rep.Updated = sealed, next.At
+	}
+	return nil
+}
+
+// writeAccount writes next over cur, whose row tx has locked.
+func writeAccount(ctx context.Context, tx pgx.Tx, cur accountPublic, next accountChange) (accountPublic, error) {
+	settings, err := settingsJSON(next.Cancel)
 	if err != nil {
 		return accountPublic{}, err
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return accountPublic{}, storageErr(err)
+	repository, code, params := next.Worker.columns()
+	var creds []byte
+	var version *int64
+	if next.Creds != nil {
+		creds, version = next.Creds.AEAD, &next.Creds.Version
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	cur, err := scanAccount(tx.QueryRow(ctx, `
-SELECT `+accountCols+`
-FROM accounts a WHERE a.api_id = $1 FOR UPDATE`, id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return accountPublic{}, errNotFound
-	}
-	if err != nil {
-		if errors.Is(err, errUnreadable) {
-			return accountPublic{}, err
-		}
-		return accountPublic{}, storageErr(err)
-	}
-	if cur.Deleted != nil {
-		return accountPublic{}, errNotFound
-	}
-	if cur.Revision != rev {
-		return accountPublic{}, errConflict
-	}
-	var newRev int64
 	err = tx.QueryRow(ctx, `
-UPDATE accounts SET deleted_at = $1, updated_at = $1, revision = revision + 1
-WHERE api_id = $2 AND revision = $3 AND deleted_at IS NULL
-RETURNING revision`, at, id, rev).Scan(&newRev)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return accountPublic{}, errConflict
+UPDATE accounts SET
+    name = $2, settings = $3, enabled = true, revision = revision + 1, updated_at = $4,
+    worker_repository = $5, worker_code = $6, worker_params = $7,
+    credentials = COALESCE($8, credentials), key_version = COALESCE($9, key_version)
+WHERE api_id = $1
+RETURNING revision`, cur.ID, next.Name, settings, next.At, repository, code, params, creds, version).Scan(&cur.Revision)
+	if name, ok := pgConstraint(err); ok && name == "accounts_name_live" {
+		return accountPublic{}, errNameTaken
 	}
 	if err != nil {
 		return accountPublic{}, storageErr(err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return accountPublic{}, storageErr(err)
-	}
-	cur.Deleted = &at
-	cur.Updated = at
-	cur.Revision = newRev
+	cur.Name, cur.Cancel, cur.Worker = next.Name, next.Cancel, next.Worker
+	cur.Enabled, cur.Updated = true, next.At
 	return cur, nil
+}
+
+// deleteAccount marks an account that is still at rev deleted, and removes its replicas with their keys (E21-D012,
+// E21-D024, E25-D017).
+func (s *Server) deleteAccount(ctx context.Context, id, rev int64) error {
+	return s.inTx(ctx, func(tx pgx.Tx, w txner) error {
+		if _, err := lockAccount(ctx, tx, id, rev); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+UPDATE accounts SET deleted_at = $2, updated_at = $2, revision = revision + 1 WHERE api_id = $1`, id, s.now().UTC()); err != nil {
+			return storageErr(err)
+		}
+		rows, err := tx.Query(ctx, `DELETE FROM account_replicas WHERE api_id = $1 RETURNING td_instance`, id)
+		if err != nil {
+			return storageErr(err)
+		}
+		insts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || len(insts) == 0 {
+			return storageErr(err)
+		}
+		ops := make([]kv.Op, len(insts))
+		for i, inst := range insts {
+			ops[i] = kv.OpDelete(state.AccountKey(inst, id))
+		}
+		_, err = txn(ctx, w, nil, ops, nil)
+		return err
+	})
 }

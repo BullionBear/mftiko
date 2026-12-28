@@ -13,7 +13,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
-	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/state"
@@ -42,9 +41,7 @@ func TestPubkeyUnavailable(t *testing.T) {
 	if err := json.Unmarshal(body, &created); err != nil {
 		t.Fatal(err)
 	}
-	err := f.srv.ensureSessionReplicas(t.Context(), &sessionv1.SessionSpec{
-		Accounts: []*sessionv1.AccountDecl{{Name: "a", ApiId: created.ApiId, TdInstance: "td-tw-1"}},
-	})
+	err := f.place(t.Context(), created.ApiId, "td-tw-1")
 	var missing *pubkeyUnavailable
 	if !errors.As(err, &missing) || missing.inst != "td-tw-1" {
 		t.Fatalf("project: %v", err)
@@ -53,7 +50,7 @@ func TestPubkeyUnavailable(t *testing.T) {
 		t.Fatalf("replica rows %d", n)
 	}
 	if f.env.get(t, state.AccountKey("td-tw-1", created.ApiId)) != nil {
-		t.Fatal("missing pubkey wrote etcd")
+		t.Fatal("a missing pubkey wrote the key")
 	}
 	code, _, body = f.call(t, http.MethodPost, "/api/v1/accounts", withField(accountBody("n2", "Binance", "td-tw-1", "hmac", "k", "s", "", nil), "td_instance", "td-tw-1"))
 	if code != http.StatusBadRequest || fieldReason(t, body, "/td_instance") != "is not accepted" {
@@ -92,9 +89,7 @@ func TestPubkeyUnreadable(t *testing.T) {
 	if err := json.Unmarshal(body, &second); err != nil {
 		t.Fatal(err)
 	}
-	err := f.srv.ensureSessionReplicas(t.Context(), &sessionv1.SessionSpec{
-		Accounts: []*sessionv1.AccountDecl{{Name: "a", ApiId: second.ApiId, TdInstance: "td-tw-1"}},
-	})
+	err := f.place(t.Context(), second.ApiId, "td-tw-1")
 	var missing *pubkeyUnavailable
 	if !errors.As(err, &missing) || missing.inst != "td-tw-1" {
 		t.Fatalf("project: %v", err)

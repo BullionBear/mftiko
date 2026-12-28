@@ -17,6 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
+
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 )
 
 // Audit queue (E10-D049). The bound is a code constant: the decision says the queue has a limit and
@@ -93,6 +95,9 @@ func openAudit(dsn string, log zerolog.Logger) (*auditor, error) {
 	cfg.MinConns = 0
 	cfg.MaxConns = 2
 	cfg.ConnConfig.ConnectTimeout = auditWriteTimeout
+	// A transaction of inTx may hold the lock every writer of the store waits for. One whose client stopped is ended by
+	// Postgres, as an agent's is (E25-D014).
+	cfg.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(kv.CallTimeout.Milliseconds(), 10)
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		return nil, errors.New("postgres pool")

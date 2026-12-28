@@ -158,7 +158,7 @@ type configUser struct {
 }
 
 // Load reads the deployment JSON and the API JSON, applies in, and checks the whole configuration (E10-D024).
-// It does not dial etcd, Postgres or a registry. deployment and config are each one JSON value; an unknown
+// It does not dial Postgres or a registry. deployment and config are each one JSON value; an unknown
 // field is an error.
 func Load(deployment, config io.Reader, in Input) (Config, error) {
 	dep, err := decodeDeployment(deployment)

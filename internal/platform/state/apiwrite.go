@@ -19,10 +19,18 @@ import (
 //   - delete: specs, accounts, and the session statuses of STS instances (W5). The retirement key is not deleted.
 //
 // The scope is all that does: the API server connects as the store's owner, whom the store does not check (E25-D009).
-type APIWriter struct{ st *Store }
+type APIWriter struct {
+	st *Store
+	q  kv.Querier // the caller's transaction, or nil for one of its own
+}
 
 // APIWriter is s's write path for the API server.
 func (s *Store) APIWriter() *APIWriter { return &APIWriter{st: s} }
+
+// In is the same write path inside q, a transaction of the caller's: what Txn writes is there when that commits, with the
+// caller's own rows (E25-D017). From the first Txn on, every other writer of the store waits for it, so the rows come
+// first and the commit right after.
+func (w *APIWriter) In(q kv.Querier) *APIWriter { return &APIWriter{st: w.st, q: q} }
 
 // Txn runs If(cmps) Then(then) Else(els): Succeeded says whether cmps held. A key outside the API's scope is
 // ErrNotWriter, an unknown instance is ErrUnknownInstance; both before any I/O. Otherwise the error is the store's,
@@ -31,7 +39,14 @@ func (w *APIWriter) Txn(ctx context.Context, cmps []kv.Cmp, then, els []kv.Op) (
 	if err := checkTxn(w.st.topo, apiScope{}, cmps, then, els); err != nil {
 		return nil, err
 	}
-	resp, err := w.st.c.Txn(ctx, kv.Txn{If: cmps, Then: then, Else: els})
+	t := kv.Txn{If: cmps, Then: then, Else: els}
+	var resp *kv.TxnResponse
+	var err error
+	if w.q != nil {
+		resp, err = t.In(ctx, w.q)
+	} else {
+		resp, err = w.st.c.Txn(ctx, t)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("state: %w", err)
 	}

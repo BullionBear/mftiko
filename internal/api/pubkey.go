@@ -10,15 +10,13 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"google.golang.org/protobuf/proto"
 
-	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
 // A TD public key in the process cache. unknown is "not looked up yet" and is the only
-// state that causes a direct etcd read (E21-D037). missing and bad are not keys:
+// state that causes a direct read of the store (E21-D037). missing and bad are not keys:
 // there is no configured fallback (E21-D040, E21-D064).
 const (
 	pubUnknown = iota
@@ -27,7 +25,7 @@ const (
 	pubOK
 )
 
-// pubkeySlot is one TD instance's cached etcd value. recorded is the fingerprint this
+// pubkeySlot is one TD instance's cached value. recorded is the fingerprint this
 // process has already written, so a later watch of the same key does not take the SQL lock.
 type pubkeySlot struct {
 	state    int
@@ -54,7 +52,7 @@ func (s *Server) slotLocked(inst string) *pubkeySlot {
 }
 
 // adopted is the key this process would seal to, from the cache only.
-// Only a parsed etcd value is adopted (E21-D064).
+// Only a value that parses is adopted (E21-D064).
 func (s *Server) adopted(inst string) (sealbox.PublicKey, bool) {
 	s.pubMu.Lock()
 	defer s.pubMu.Unlock()
@@ -203,7 +201,7 @@ func (s *Server) recordFingerprint(ctx context.Context, inst string, pub sealbox
 	}
 	s.pubMu.Unlock()
 	if inserted || changed {
-		s.resealInstance(ctx, inst, pub)
+		s.kickReconcile() // what is sealed for the instance no longer fits
 	}
 	return nil
 }
@@ -249,160 +247,6 @@ func (s *Server) recordAdopted(ctx context.Context) {
 			s.log.Error().Err(err).Str("td_instance", inst).Msg("record td pubkey")
 		}
 	}
-}
-
-// resealInstance rewrites live sealboxes for inst onto pub and projects the winners.
-// A put that fails is left for reconcile. Soft-deleted rows are skipped.
-func (s *Server) resealInstance(ctx context.Context, inst string, pub sealbox.PublicKey) {
-	pool, err := s.db()
-	if err != nil {
-		if !s.quiet(err) {
-			s.log.Error().Err(err).Str("td_instance", inst).Msg("record td pubkey")
-		}
-		return
-	}
-	rows, err := pool.Query(ctx, `
-SELECT r.api_id FROM account_replicas r
-JOIN accounts a ON a.api_id = r.api_id
-WHERE r.td_instance = $1 AND a.deleted_at IS NULL
-ORDER BY r.api_id`, inst)
-	if err != nil {
-		if !s.quiet(err) {
-			s.log.Error().Err(storageErr(err)).Str("td_instance", inst).Msg("record td pubkey")
-		}
-		return
-	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			if !s.quiet(err) {
-				s.log.Error().Err(storageErr(err)).Str("td_instance", inst).Msg("record td pubkey")
-			}
-			return
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		if !s.quiet(err) {
-			s.log.Error().Err(storageErr(err)).Str("td_instance", inst).Msg("record td pubkey")
-		}
-		return
-	}
-	for _, id := range ids {
-		sealed, publish, rerr := s.resealAccount(ctx, id, inst, pub)
-		if rerr != nil {
-			if !s.quiet(rerr) {
-				s.log.Error().Err(rerr).Int64("api_id", id).Str("td_instance", inst).Msg("account was not resealed")
-			}
-			s.kickReconcile()
-			continue
-		}
-		if !publish {
-			continue
-		}
-		row, got, lerr := s.loadReplicaSealed(ctx, id, inst)
-		if lerr != nil || row.Deleted != nil || !bytes.Equal(got, sealed) {
-			s.kickReconcile()
-			continue
-		}
-		val, merr := projectionBytes(row, got)
-		if merr != nil {
-			s.log.Error().Int64("api_id", id).Str("td_instance", inst).Msg("account projection is unreadable")
-			continue
-		}
-		if perr := s.putProjection(ctx, inst, id, val); perr != nil {
-			if !s.quiet(perr) {
-				s.log.Error().Err(perr).Int64("api_id", id).Str("td_instance", inst).Msg("project account")
-			}
-			s.kickReconcile()
-		}
-	}
-}
-
-// resealAccount copies one live row's sealbox onto pub. revision, updated_at, credentials,
-// and key_version stay put (E21-D041). publish is false when the header already matches,
-// the CAS lost, or the credentials do not open. Open failures are logged without the error
-// text and return the stored blob so a caller can still project it.
-func (s *Server) resealAccount(ctx context.Context, id int64, inst string, pub sealbox.PublicKey) (sealed []byte, publish bool, err error) {
-	pool, err := s.db()
-	if err != nil {
-		return nil, false, err
-	}
-	var kind string
-	var cred, cur []byte
-	err = pool.QueryRow(ctx, `
-SELECT a.kind, a.credentials, r.sealed_credentials
-FROM account_replicas r
-JOIN accounts a ON a.api_id = r.api_id
-WHERE r.api_id = $1 AND r.td_instance = $2 AND a.deleted_at IS NULL`, id, inst).Scan(&kind, &cred, &cur)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, storageErr(err)
-	}
-	defer clear(cred)
-	cur = append([]byte(nil), cur...)
-	if sealbox.SealedTo(pub, cur) {
-		return cur, false, nil
-	}
-	plain, oerr := s.cfg.AccountKeys.Open(id, kind, cred)
-	if oerr != nil {
-		s.log.Error().Int64("api_id", id).Str("td_instance", inst).Msg("account was not resealed")
-		return cur, false, nil
-	}
-	defer clear(plain)
-	var msg statev1.AccountCredentials
-	if uerr := proto.Unmarshal(plain, &msg); uerr != nil {
-		s.log.Error().Int64("api_id", id).Str("td_instance", inst).Msg("account was not resealed")
-		return cur, false, nil
-	}
-	next, serr := sealbox.SealCredentials(pub, id, kind, sealbox.Credentials{
-		KeyType: msg.KeyType, Key: msg.Key, Secret: msg.Secret, Passphrase: msg.Passphrase,
-	})
-	if serr != nil {
-		return nil, false, serr
-	}
-	tag, err := pool.Exec(ctx, `
-UPDATE account_replicas SET sealed_credentials = $1
-WHERE api_id = $2 AND td_instance = $3 AND sealed_credentials = $4`,
-		next, id, inst, cur)
-	if err != nil {
-		return nil, false, storageErr(err)
-	}
-	if tag.RowsAffected() == 0 {
-		got, rerr := s.currentSealed(ctx, id, inst)
-		return got, false, rerr
-	}
-	got, rerr := s.currentSealed(ctx, id, inst)
-	if rerr != nil {
-		return nil, false, rerr
-	}
-	if !bytes.Equal(got, next) {
-		return got, false, nil
-	}
-	return next, true, nil
-}
-
-func (s *Server) currentSealed(ctx context.Context, id int64, inst string) ([]byte, error) {
-	pool, err := s.db()
-	if err != nil {
-		return nil, err
-	}
-	var cur []byte
-	err = pool.QueryRow(ctx, `
-SELECT r.sealed_credentials FROM account_replicas r
-JOIN accounts a ON a.api_id = r.api_id
-WHERE r.api_id = $1 AND r.td_instance = $2 AND a.deleted_at IS NULL`, id, inst).Scan(&cur)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, storageErr(err)
-	}
-	return append([]byte(nil), cur...), nil
 }
 
 // applyPubkeys keeps the cache of the TD instances' public keys, from each change of the mirror.

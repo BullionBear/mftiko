@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -343,7 +344,7 @@ func TestSessionCreateRoundTrip(t *testing.T) {
 	}
 	kv := se.e.get(t, state.SessionSpecKey("sts-tw-1", minimal.Id))
 	if kv == nil || kv.CreateRevision != minimal.Revision || kv.ModRevision != minimal.Revision {
-		t.Fatalf("etcd revision %+v response %d", kv, minimal.Revision)
+		t.Fatalf("the spec %+v, response %d", kv, minimal.Revision)
 	}
 	var stored sessionv1.SessionSpec
 	if err := proto.Unmarshal(kv.Value, &stored); err != nil {
@@ -792,37 +793,15 @@ func TestSessionIdempotency(t *testing.T) {
 		hasPath(t, raw, "Idempotency-Key")
 	}
 
-	se.s.hook = func(step string) error {
-		if step == "before-etcd" {
-			return errors.New("stop")
-		}
-		return nil
-	}
-	code, _, raw = se.post(t, body, keyHeader("pend"))
+	// A create that did not commit did not use its key.
+	se.s.halt(true)
+	code, _, raw = se.post(t, body, keyHeader("lost"))
 	if code != http.StatusInternalServerError {
-		t.Fatalf("pending hook %d %s", code, raw)
+		t.Fatalf("halted %d %s", code, raw)
 	}
-	pend := se.rows(t)
-	var pendingID string
-	for _, row := range pend {
-		if row.IdempotencyKey != nil && *row.IdempotencyKey == "pend" {
-			pendingID = row.SessionID
-			if row.State != recPending || se.spec(t, "sts-tw-1", row.SessionID) != nil {
-				t.Fatalf("pending row %+v", row)
-			}
-		}
-	}
-	if pendingID == "" {
-		t.Fatal("no pending row")
-	}
-	se.s.hook = nil
-	code, hdr, raw = se.post(t, body, keyHeader("pend"))
-	if mustSession(t, code, hdr, raw).Id != pendingID {
-		t.Fatalf("finish replay body %s", raw)
-	}
-	if se.spec(t, "sts-tw-1", pendingID) == nil {
-		t.Fatal("replay did not write the spec")
-	}
+	se.s.halt(false)
+	code, hdr, raw = se.post(t, body, keyHeader("lost"))
+	mustSession(t, code, hdr, raw)
 
 	code, _, raw = se.call(t, http.MethodPost, "/api/v1/sessions/"+first.Id+"/end", `{}`, nil)
 	if code != http.StatusOK {
@@ -913,114 +892,58 @@ func TestSessionIdempotency(t *testing.T) {
 	}
 }
 
+// A create that fails leaves nothing: no record, no spec, no account on the TD instance (E25-D017).
 func TestSessionCreateFailures(t *testing.T) {
 	se := newSessionEnv(t, sessionOpt{})
-	se.s.reconcileMu.Lock()
-	se.s.hook = func(step string) error {
-		if step == "before-etcd" {
-			return errors.New("stop")
+	body := `{"name":"n","sts_instance":"sts-tw-1","strategy":{"repository":"registry.example/mftiko/strategies","ref":"v1"},` +
+		`"accounts":[{"name":"a","api_id":42,"td_instance":"td-tw-1","algo_ids":[1]}]}`
+	account := state.AccountKey("td-tw-1", 42)
+	nothing := func(when string) {
+		t.Helper()
+		var replicas int
+		if err := se.s.audit.pool.QueryRow(t.Context(), `SELECT count(*) FROM account_replicas`).Scan(&replicas); err != nil {
+			t.Fatal(err)
 		}
-		return nil
+		if rows := se.rows(t); len(rows) != 0 || replicas != 0 || se.specCount(t, "sts-tw-1") != 0 || se.e.get(t, account) != nil {
+			t.Fatalf("%s left %d records, %d replicas, %d specs, account %v", when, len(rows), replicas, se.specCount(t, "sts-tw-1"), se.e.get(t, account) != nil)
+		}
 	}
-	code, _, body := se.post(t, minBody("sts-tw-1"), nil)
-	se.s.reconcileMu.Unlock()
+	se.s.halt(true)
+	code, _, raw := se.post(t, body, nil)
 	if code != http.StatusInternalServerError {
-		t.Fatalf("before %d %s", code, body)
+		t.Fatalf("halted %d %s", code, raw)
 	}
+	nothing("a create that did not commit")
+	se.s.halt(false)
+
+	code, hdr, raw := se.post(t, body, nil)
+	sess := mustSession(t, code, hdr, raw)
+	spec := se.e.get(t, state.SessionSpecKey("sts-tw-1", sess.Id))
 	rows := se.rows(t)
-	if len(rows) != 1 || rows[0].State != recPending || se.spec(t, "sts-tw-1", rows[0].SessionID) != nil {
-		t.Fatalf("before row %+v", rows)
+	if len(rows) != 1 || rows[0].State != recCreated || rows[0].CreateRevision == nil || *rows[0].CreateRevision != spec.CreateRevision {
+		t.Fatalf("created %+v, spec at %d", rows, spec.CreateRevision)
 	}
-
-	se.s.reconcileMu.Lock()
-	se.s.hook = func(step string) error {
-		if step == "after-etcd" {
-			return errors.New("stop")
-		}
-		return nil
+	if acct := se.e.get(t, account); acct == nil || acct.ModRevision != spec.ModRevision {
+		t.Fatalf("account %+v is not in the spec's transaction, at %d", acct, spec.ModRevision)
 	}
-	code, _, body = se.post(t, minBody("sts-tw-1"), nil)
-	rows = se.rows(t)
-	var held string
-	for _, row := range rows {
-		if row.State == recPending && se.spec(t, "sts-tw-1", row.SessionID) != nil {
-			held = row.SessionID
-		}
-	}
-	if code != http.StatusInternalServerError || held == "" || se.spec(t, "sts-tw-1", held) == nil {
-		se.s.reconcileMu.Unlock()
-		t.Fatalf("after %d %s held %s", code, body, held)
-	}
-	se.s.hook = nil
-	se.s.reconcileMu.Unlock()
-	seen(t, se.s, state.SessionSpecKey("sts-tw-1", held))
-	se.s.reconcileOnce(t.Context())
-	var promoted sessionRecord
-	for _, row := range se.rows(t) {
-		if row.SessionID == held {
-			promoted = row
-		}
-	}
-	if promoted.State != recCreated || promoted.CreateRevision == nil {
-		t.Fatalf("promoted %+v", promoted)
-	}
-
-	se.s.hook = func(step string) error {
-		if step == "before-etcd" {
-			return errRegionUnavailable
-		}
-		return nil
-	}
-	code, _, body = se.post(t, minBody("sts-tw-1"), nil)
-	if code != http.StatusServiceUnavailable {
-		t.Fatalf("hook 503 %d %s", code, body)
-	}
-	mustProblem(t, body, http.StatusServiceUnavailable, "region_unavailable")
-	se.s.hook = nil
-
-	se.s.hook = func(step string) error {
-		if step == "before-etcd" {
-			se.e.proxy.Cut()
-		}
-		return nil
-	}
-	code, _, body = se.post(t, minBody("sts-jp-1"), nil)
-	if code != http.StatusServiceUnavailable {
-		t.Fatalf("cut during create %d %s", code, body)
-	}
-	mustProblem(t, body, http.StatusServiceUnavailable, "region_unavailable")
-	var jpPending bool
-	for _, row := range se.rows(t) {
-		if row.STS == "sts-jp-1" {
-			jpPending = true
-			if se.spec(t, "sts-jp-1", row.SessionID) != nil {
-				t.Fatal("cut wrote a spec")
-			}
-		}
-	}
-	if !jpPending {
-		t.Fatal("cut dropped the pending row")
-	}
-	se.s.hook = nil
-	se.e.restore(t, se.s)
 
 	se.e.cut(t, se.s)
 	before := len(se.rows(t))
-	code, _, body = se.post(t, minBody("sts-jp-1"), nil)
+	code, _, raw = se.post(t, minBody("sts-jp-1"), nil)
 	if code != http.StatusServiceUnavailable {
-		t.Fatalf("down before create %d %s", code, body)
+		t.Fatalf("down before create %d %s", code, raw)
 	}
-	mustProblem(t, body, http.StatusServiceUnavailable, "region_unavailable")
+	mustProblem(t, raw, http.StatusServiceUnavailable, "region_unavailable")
 	if len(se.rows(t)) != before || se.specCount(t, "sts-jp-1") != 0 {
 		t.Fatal("an unavailable store left a row or a spec")
 	}
 
 	dead := newSessionEnv(t, sessionOpt{dsn: deadDSN})
-	code, _, body = dead.post(t, minBody("sts-tw-1"), nil)
+	code, _, raw = dead.post(t, minBody("sts-tw-1"), nil)
 	if code != http.StatusServiceUnavailable {
-		t.Fatalf("postgres %d %s", code, body)
+		t.Fatalf("postgres %d %s", code, raw)
 	}
-	mustProblem(t, body, http.StatusServiceUnavailable, "storage_unavailable")
+	mustProblem(t, raw, http.StatusServiceUnavailable, "storage_unavailable")
 	if dead.specCount(t, "sts-tw-1") != 0 {
 		t.Fatal("a spec was written without its record")
 	}
@@ -1056,7 +979,7 @@ func TestSessionEnd(t *testing.T) {
 	}
 	var stored sessionv1.SessionSpec
 	if err := proto.Unmarshal(se.spec(t, "sts-tw-1", sess.Id), &stored); err != nil || stored.GetDesiredState() != sessionv1.DesiredState_DESIRED_STATE_ENDED {
-		t.Fatalf("etcd %+v %v", stored.GetDesiredState(), err)
+		t.Fatalf("spec %+v %v", stored.GetDesiredState(), err)
 	}
 
 	code, _, body = se.call(t, http.MethodPost, "/api/v1/sessions/abc123/end", `{}`, nil)
@@ -1065,21 +988,17 @@ func TestSessionEnd(t *testing.T) {
 	}
 
 	direct := &sessionv1.SessionSpec{Name: "direct", DesiredState: sessionv1.DesiredState_DESIRED_STATE_RUNNING}
-	// Hold reconcile so the mirror kick cannot warn before the end path does (E10-D072).
-	se.s.reconcileMu.Lock()
 	se.putSpec(t, "sts-tw-1", "ffffff", direct)
+	seen(t, se.s, state.SessionSpecKey("sts-tw-1", "ffffff"))
 	before := se.s.missingRecord.Load()
 	code, _, body = se.call(t, http.MethodPost, "/api/v1/sessions/ffffff/end", `{}`, nil)
 	if code != http.StatusOK {
-		se.s.reconcileMu.Unlock()
 		t.Fatalf("direct end %d %s", code, body)
 	}
 	if se.s.missingRecord.Load() != before+1 {
-		se.s.reconcileMu.Unlock()
 		t.Fatalf("missing counter %d", se.s.missingRecord.Load())
 	}
-	se.s.reconcileMu.Unlock()
-	if !strings.Contains(se.e.log.String(), "session spec has no session_records row") {
+	if !strings.Contains(se.e.log.String(), "session was ended without a record") {
 		t.Fatalf("log %s", se.e.log.String())
 	}
 	for _, row := range se.rows(t) {
@@ -1115,200 +1034,29 @@ func TestSessionEnd(t *testing.T) {
 	code, hdr, body = se.post(t, minBody("sts-tw-1"), nil)
 	closed := mustSession(t, code, hdr, body)
 	seen(t, se.s, state.SessionSpecKey("sts-tw-1", closed.Id))
-	se.s.audit.pool.Close()
-	code, _, body = se.call(t, http.MethodPost, "/api/v1/sessions/"+closed.Id+"/end", `{}`, nil)
-	if code != http.StatusOK {
-		t.Fatalf("pool closed %d %s", code, body)
-	}
-	if err := proto.Unmarshal(se.spec(t, "sts-tw-1", closed.Id), &stored); err != nil || stored.GetDesiredState() != sessionv1.DesiredState_DESIRED_STATE_ENDED {
-		t.Fatal("pool close blocked the etcd end")
-	}
-}
-
-func TestSessionReconcile(t *testing.T) {
-	clock := &testClock{}
-	clock.Set(time.Now().UTC())
-	se := newSessionEnv(t, sessionOpt{clock: clock, unavailable: 48 * time.Hour})
-
-	direct := &sessionv1.SessionSpec{Name: "only-etcd", DesiredState: sessionv1.DesiredState_DESIRED_STATE_RUNNING}
-	before := se.s.missingRecord.Load()
-	se.afterMirror(t, func() { se.putSpec(t, "sts-tw-1", "eeeeee", direct) })
-	if se.s.missingRecord.Load() <= before || !strings.Contains(se.e.log.String(), "session spec has no session_records row") {
-		t.Fatalf("missing %d log %s", se.s.missingRecord.Load(), se.e.log.String())
-	}
-	for _, row := range se.rows(t) {
-		if row.SessionID == "eeeeee" {
-			t.Fatal("reconcile inserted a row")
+	same := func(when string, desired string, want sessionv1.DesiredState) {
+		t.Helper()
+		if err := proto.Unmarshal(se.spec(t, "sts-tw-1", closed.Id), &stored); err != nil || stored.GetDesiredState() != want {
+			t.Fatalf("%s: spec %v %v, want %v", when, stored.GetDesiredState(), err, want)
 		}
-	}
-	// Every later pass re-counts a spec that is still missing, so drop it before the next delta.
-	se.dropSpec(t, "sts-tw-1", "eeeeee")
-
-	bad := []byte{0x0a, 0x05, 0x01}
-	if proto.Unmarshal(bad, &sessionv1.SessionSpec{}) == nil {
-		t.Fatal("fixture decodes")
-	}
-	miss := se.s.missingRecord.Load()
-	se.afterMirror(t, func() {
-		putKey(t, t.Context(), se.e.server, state.SessionSpecKey("sts-tw-1", "dddddd"), string(bad))
-		se.waitValue(t, state.SessionSpecKey("sts-tw-1", "dddddd"), bad)
-	})
-	if se.s.missingRecord.Load() <= miss || !strings.Contains(se.e.log.String(), "session spec could not be decoded") {
-		t.Fatalf("decode missing %d", se.s.missingRecord.Load())
-	}
-	se.dropSpec(t, "sts-tw-1", "dddddd")
-
-	code, hdr, body := se.post(t, minBody("sts-tw-1"), nil)
-	sess := mustSession(t, code, hdr, body)
-	orig := append([]byte(nil), se.spec(t, "sts-tw-1", sess.Id)...)
-	var spec sessionv1.SessionSpec
-	if err := proto.Unmarshal(orig, &spec); err != nil {
-		t.Fatal(err)
-	}
-	spec.Name = "changed"
-	spec.DesiredState = sessionv1.DesiredState_DESIRED_STATE_ENDED
-	changed, err := proto.Marshal(&spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hash := se.s.hashMismatch.Load()
-	se.afterMirror(t, func() {
-		putKey(t, t.Context(), se.e.server, state.SessionSpecKey("sts-tw-1", sess.Id), string(changed))
-		se.waitValue(t, state.SessionSpecKey("sts-tw-1", sess.Id), changed)
-	})
-	if se.s.hashMismatch.Load() <= hash || !strings.Contains(se.e.log.String(), "session spec hash does not match session_records") {
-		t.Fatalf("hash %d", se.s.hashMismatch.Load())
-	}
-	var row sessionRecord
-	for _, item := range se.rows(t) {
-		if item.SessionID == sess.Id {
-			row = item
-		}
-	}
-	if !bytes.Equal(row.Spec, orig) || row.Desired != desEnded || row.EndReason == nil || *row.EndReason != endReasonSpec {
-		t.Fatalf("mismatch row desired %s bytes changed %v", row.Desired, !bytes.Equal(row.Spec, orig))
-	}
-
-	code, hdr, body = se.post(t, minBody("sts-tw-1"), nil)
-	only := mustSession(t, code, hdr, body)
-	cur := se.spec(t, "sts-tw-1", only.Id)
-	if err := proto.Unmarshal(cur, &spec); err != nil {
-		t.Fatal(err)
-	}
-	spec.DesiredState = sessionv1.DesiredState_DESIRED_STATE_ENDED
-	ended, err := proto.Marshal(&spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	se.dropSpec(t, "sts-tw-1", sess.Id)
-	hash = se.s.hashMismatch.Load()
-	se.afterMirror(t, func() {
-		putKey(t, t.Context(), se.e.server, state.SessionSpecKey("sts-tw-1", only.Id), string(ended))
-		se.waitValue(t, state.SessionSpecKey("sts-tw-1", only.Id), ended)
-	})
-	if se.s.hashMismatch.Load() != hash {
-		t.Fatal("desired_state change counted as a hash mismatch")
-	}
-	for _, item := range se.rows(t) {
-		if item.SessionID == only.Id && (!bytes.Equal(item.Spec, ended) || item.Desired != desEnded) {
-			t.Fatalf("desired sync %+v", item.Desired)
-		}
-	}
-
-	miss = se.s.missingRecord.Load()
-	se.afterMirror(t, func() {
-		putKey(t, t.Context(), se.e.server, state.SessionSpecKey("sts-tw-1", only.Id), string(bad))
-		se.waitValue(t, state.SessionSpecKey("sts-tw-1", only.Id), bad)
-	})
-	if se.s.missingRecord.Load() != miss {
-		t.Fatal("paired undecodable spec incremented the missing counter")
-	}
-
-	se.s.ids = sessionSeq(t, "aaaaaa")
-	se.s.hook = func(step string) error {
-		if step == "before-etcd" {
-			return errors.New("stop")
-		}
-		return nil
-	}
-	code, _, body = se.post(t, minBody("sts-tw-1"), nil)
-	if code != http.StatusInternalServerError {
-		t.Fatalf("hook %d %s", code, body)
-	}
-	var created time.Time
-	if err := se.s.audit.pool.QueryRow(t.Context(), `SELECT created_at FROM session_records WHERE session_id = 'aaaaaa' AND state = 'pending'`).Scan(&created); err != nil {
-		t.Fatal(err)
-	}
-	clock.Set(created.Add(pendingTimeout))
-	se.s.reconcileOnce(t.Context())
-	var got string
-	if err := se.s.audit.pool.QueryRow(t.Context(), `SELECT state FROM session_records WHERE session_id = 'aaaaaa'`).Scan(&got); err != nil {
-		t.Fatal(err)
-	}
-	if got != recPending {
-		t.Fatalf("exactly the timeout abandoned the row: %s", got)
-	}
-	clock.Set(created.Add(pendingTimeout + time.Millisecond))
-	se.s.reconcileOnce(t.Context())
-	if err := se.s.audit.pool.QueryRow(t.Context(), `SELECT state FROM session_records WHERE session_id = 'aaaaaa'`).Scan(&got); err != nil {
-		t.Fatal(err)
-	}
-	if got != recAbandoned {
-		t.Fatalf("state %s", got)
-	}
-	var abandoned sessionRecord
-	for _, item := range se.rows(t) {
-		if item.SessionID == "aaaaaa" {
-			abandoned = item
-		}
-	}
-	var revived sessionv1.SessionSpec
-	if err := proto.Unmarshal(abandoned.Spec, &revived); err != nil {
-		t.Fatal(err)
-	}
-	var raw []byte
-	se.afterMirror(t, func() { raw = se.putSpec(t, "sts-tw-1", "aaaaaa", &revived) })
-	kv := se.e.get(t, state.SessionSpecKey("sts-tw-1", "aaaaaa"))
-	for _, item := range se.rows(t) {
-		if item.ID == abandoned.ID {
-			if item.State != recCreated || item.CreateRevision == nil || *item.CreateRevision != kv.CreateRevision || !bytes.Equal(item.Spec, raw) {
-				t.Fatalf("revived %+v rev %d", item.State, kv.CreateRevision)
+		for _, row := range se.rows(t) {
+			if row.SessionID == closed.Id && (row.Desired != desired || !bytes.Equal(row.Spec, se.spec(t, "sts-tw-1", closed.Id))) {
+				t.Fatalf("%s: the record says %s, or another spec", when, row.Desired)
 			}
 		}
 	}
-
-	se.s.ids = sessionSeq(t, "bbbbbb")
-	code, _, _ = se.post(t, strings.Replace(minBody("sts-tw-1"), `"name":"n"`, `"name":"other"`, 1), nil)
+	se.s.halt(true)
+	code, _, body = se.call(t, http.MethodPost, "/api/v1/sessions/"+closed.Id+"/end", `{}`, nil)
 	if code != http.StatusInternalServerError {
-		t.Fatalf("second pending %d", code)
+		t.Fatalf("an end that did not commit %d %s", code, body)
 	}
-	se.exec(t, `UPDATE session_records SET state = 'abandoned' WHERE session_id = 'bbbbbb'`)
-	code, _, _ = se.post(t, minBody("sts-tw-1"), nil)
-	if code != http.StatusInternalServerError {
-		t.Fatalf("third pending %d", code)
+	same("after an end that did not commit", desRunning, sessionv1.DesiredState_DESIRED_STATE_RUNNING)
+	se.s.halt(false)
+	code, _, body = se.call(t, http.MethodPost, "/api/v1/sessions/"+closed.Id+"/end", `{}`, nil)
+	if code != http.StatusOK {
+		t.Fatalf("end %d %s", code, body)
 	}
-	var older sessionRecord
-	for _, item := range se.rows(t) {
-		if item.SessionID == "bbbbbb" && item.State == recAbandoned {
-			older = item
-		}
-	}
-	if err := proto.Unmarshal(older.Spec, &revived); err != nil {
-		t.Fatal(err)
-	}
-	se.afterMirror(t, func() { se.putSpec(t, "sts-tw-1", "bbbbbb", &revived) })
-	if !strings.Contains(se.e.log.String(), "session record revive collided") {
-		t.Fatalf("log %s", se.e.log.String())
-	}
-	n := 0
-	for _, item := range se.rows(t) {
-		if item.SessionID == "bbbbbb" {
-			n++
-		}
-	}
-	if n != 2 {
-		t.Fatalf("collision rows %d", n)
-	}
+	same("after the end", desEnded, sessionv1.DesiredState_DESIRED_STATE_ENDED)
 }
 
 // As deployed the store and the tables are one Postgres: with it gone every replica says so and stays up, and nothing it
@@ -1329,6 +1077,23 @@ func TestPostgresDown(t *testing.T) {
 	code, hdr, body := one.post(t, minBody("sts-tw-1"), nil)
 	sess := mustSession(t, code, hdr, body)
 	seen(t, r.s, state.SessionSpecKey("sts-tw-1", sess.Id))
+
+	// The connection goes when everything is written and nothing is committed.
+	r.s.setHook(func(step string) error {
+		if step == "commit" {
+			se.e.proxy.Cut()
+		}
+		return nil
+	})
+	specs, rows := se.specCount(t, "sts-jp-1"), len(se.rows(t))
+	code, _, body = one.post(t, minBody("sts-jp-1"), nil)
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("cut before the commit %d %s", code, body)
+	}
+	r.s.setHook(nil)
+	if se.specCount(t, "sts-jp-1") != specs || len(se.rows(t)) != rows {
+		t.Fatal("a create whose connection was cut before the commit left something")
+	}
 
 	se.e.cut(t, r.s)
 	if code, body := getJSON(t, "http://"+r.s.Addr()+"/readyz", nil); code != http.StatusServiceUnavailable {
@@ -1359,44 +1124,89 @@ func TestPostgresDown(t *testing.T) {
 	}
 }
 
-func TestSessionAbandonSkipsWhileStoreIsDown(t *testing.T) {
+// Creates, ends, renames and reconciles at once, on two replicas, with the same accounts named in both orders: none waits
+// for another one's rows forever, and at the end the records, the replicas and the keys say the same.
+func TestConcurrentWritesStayWhole(t *testing.T) {
 	se := newSessionEnv(t, sessionOpt{})
-	se.s.hook = func(step string) error {
-		if step == "before-etcd" {
-			return errors.New("stop")
+	other := &sessionEnv{e: se.e, s: se.e.replica(t), cat: se.cat}
+	other.s.catalog, other.s.cfg.Allow = se.cat, se.s.cfg.Allow
+	const each = 12
+	var wg sync.WaitGroup
+	run := func(f func(i int)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range each {
+				f(i)
+			}
+		}()
+	}
+	for n, on := range []*sessionEnv{se, other, se, other} {
+		ids, tds := []int{42, 43}, []string{"td-tw-1", "td-jp-1"}
+		if n%2 == 1 {
+			slices.Reverse(ids)
 		}
-		return nil
+		run(func(i int) {
+			algo := 1 + n*each + i
+			body := fmt.Sprintf(`{"name":"n","sts_instance":"sts-tw-1","strategy":{"repository":"registry.example/mftiko/strategies","ref":"v1"},"accounts":[`+
+				`{"name":"a","api_id":%d,"td_instance":%q,"algo_ids":[%d]},{"name":"b","api_id":%d,"td_instance":%q,"algo_ids":[%d]}]}`,
+				ids[0], tds[i%2], algo, ids[1], tds[i%2], algo)
+			code, _, raw := on.post(t, body, nil)
+			var sess apiv1.Session
+			if err := json.Unmarshal(raw, &sess); code != http.StatusCreated || err != nil {
+				t.Errorf("create %d %s", code, raw)
+				return
+			}
+			if i%2 == 0 {
+				if code, _, raw := on.call(t, http.MethodPost, "/api/v1/sessions/"+sess.Id+"/end", `{}`, nil); code != http.StatusOK {
+					t.Errorf("end %d %s", code, raw)
+				}
+			}
+		})
 	}
-	code, _, body := se.post(t, minBody("sts-jp-1"), nil)
-	if code != http.StatusInternalServerError {
-		t.Fatalf("%d %s", code, body)
+	run(func(i int) {
+		acct, err := se.s.getAccount(t.Context(), 42)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if code, _, raw := se.call(t, http.MethodPut, "/api/v1/accounts/42", fmt.Sprintf(`{"revision":%d,"name":"name-%d"}`, acct.Revision, i), nil); code != http.StatusOK {
+			t.Errorf("rename %d %s", code, raw)
+		}
+	})
+	run(func(int) { se.s.reconcileOnce(t.Context()) })
+	wg.Wait()
+
+	rows := se.rows(t)
+	if len(rows) != 4*each || se.specCount(t, "sts-tw-1") != 4*each {
+		t.Fatalf("%d records, %d specs, want %d", len(rows), se.specCount(t, "sts-tw-1"), 4*each)
 	}
-	se.s.hook = nil
-	se.exec(t, `UPDATE session_records SET created_at = now() - interval '3 minutes' WHERE sts_instance = 'sts-jp-1' AND state = 'pending'`)
-	se.e.cut(t, se.s)
-	se.s.reconcileOnce(t.Context())
-	var got string
-	if err := se.s.audit.pool.QueryRow(t.Context(), `SELECT state FROM session_records WHERE sts_instance = 'sts-jp-1'`).Scan(&got); err != nil {
+	for _, row := range rows {
+		kv := se.e.get(t, state.SessionSpecKey("sts-tw-1", row.SessionID))
+		if kv == nil || row.CreateRevision == nil || kv.CreateRevision != *row.CreateRevision || !bytes.Equal(kv.Value, row.Spec) {
+			t.Errorf("session %s: its record and its spec differ", row.SessionID)
+		}
+	}
+	replicas, err := se.s.loadReplicaViews(t.Context())
+	if err != nil || len(replicas) != 4 {
+		t.Fatalf("%d replicas, %v", len(replicas), err)
+	}
+	for _, r := range replicas {
+		want, err := projectionBytes(r.accountPublic, r.sealed)
+		if kv := se.e.get(t, state.AccountKey(r.Inst, r.ID)); err != nil || kv == nil || !bytes.Equal(kv.Value, want) {
+			t.Errorf("account %d on %s: its row and its key differ", r.ID, r.Inst)
+		}
+	}
+	var deadlocks int
+	if err := se.s.audit.pool.QueryRow(t.Context(), `SELECT pg_stat_force_next_flush(), deadlocks FROM pg_stat_database WHERE datname = current_database()`).Scan(nil, &deadlocks); err != nil {
 		t.Fatal(err)
 	}
-	if got != recPending {
-		t.Fatalf("the row was abandoned while the store was down: %s", got)
+	if strings.Contains(se.e.log.String(), "deadlock") || deadlocks != 0 {
+		t.Fatalf("%d deadlocks", deadlocks)
 	}
-}
-
-func TestSessionReconcileReplicas(t *testing.T) {
-	se := newSessionEnv(t, sessionOpt{})
-	other := se.e.replica(t)
-	other.catalog = se.cat
-	code, hdr, body := se.post(t, minBody("sts-tw-1"), nil)
-	sess := mustSession(t, code, hdr, body)
-	seen(t, other, state.SessionSpecKey("sts-tw-1", sess.Id))
-	se.s.reconcileOnce(t.Context())
-	other.reconcileOnce(t.Context())
-	if n := len(se.rows(t)); n != 1 {
-		t.Fatalf("rows %d", n)
-	}
-	if se.s.hashMismatch.Load() != 0 || se.s.missingRecord.Load() != 0 || other.missingRecord.Load() != 0 || other.hashMismatch.Load() != 0 {
-		t.Fatalf("counters missing %d/%d hash %d/%d", se.s.missingRecord.Load(), other.missingRecord.Load(), se.s.hashMismatch.Load(), other.hashMismatch.Load())
+	// What ends a transaction whose client stopped while every other writer of the store waits for it.
+	var idle string
+	if err := se.s.audit.pool.QueryRow(t.Context(), `SHOW idle_in_transaction_session_timeout`).Scan(&idle); err != nil || idle != "5s" {
+		t.Fatalf("idle_in_transaction_session_timeout %q %v", idle, err)
 	}
 }

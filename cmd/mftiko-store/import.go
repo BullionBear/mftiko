@@ -73,6 +73,14 @@ func runImport(ctx context.Context, e env, args []string) error {
 	if err != nil {
 		return err
 	}
+	var pending int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM session_records WHERE state = 'pending'`).Scan(&pending); err != nil {
+		return err
+	}
+	if pending > 0 {
+		return fmt.Errorf("%d rows of session_records are pending: the release before this one wrote a session's record before its spec, "+
+			"and only its API server can say what became of these. Start that again, wait until none is left (two minutes at most), stop it and dump again", pending)
+	}
 	if err := kv.Load(ctx, conn, c.revision, c.kvs, c.epochs); err != nil {
 		if errors.Is(err, kv.ErrNotEmpty) {
 			return fmt.Errorf("%w: something has written to it already, or it was imported before", err)

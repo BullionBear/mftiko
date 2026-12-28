@@ -358,7 +358,7 @@ func (c *sseConn) build(ctx context.Context, rd reading) []sseItem {
 				continue
 			}
 			spec := append([]byte(nil), e.Value...)
-			rec := c.recordFor(ctx, id, e.CreateRevision, spec)
+			rec := c.recordFor(ctx, id, e.CreateRevision)
 			sess, err := c.s.sessionIn(rd, inst, id, spec, e.ModRevision, rec)
 			if err != nil {
 				continue
@@ -387,12 +387,12 @@ func (c *sseConn) build(ctx context.Context, rd reading) []sseItem {
 	return items
 }
 
-func (c *sseConn) recordFor(ctx context.Context, id string, createRev int64, spec []byte) *sessionRecord {
+func (c *sseConn) recordFor(ctx context.Context, id string, createRev int64) *sessionRecord {
 	key := id + "\x00" + strconv.FormatInt(createRev, 10)
 	if rec, ok := c.recs[key]; ok {
 		return rec
 	}
-	rec, err := c.s.rowForView(ctx, id, createRev, spec)
+	rec, err := c.s.recordOf(ctx, id, createRev)
 	if err != nil || rec == nil {
 		return nil
 	}

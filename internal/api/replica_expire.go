@@ -2,7 +2,7 @@ package api
 
 import (
 	"context"
-	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
@@ -40,10 +41,13 @@ type replicaUse struct {
 	hasEnded bool
 }
 
-// replicaDue is true when the replica is not referenced and the last session end
-// is strictly past td_replica_grace (E21-D056, E21-D062). Exactly the grace is
+// replicaDue is true when the account is deleted, or when the replica is not referenced and the last session end
+// is strictly past td_replica_grace (E21-D056, E21-D060, E21-D062). Exactly the grace is
 // not yet past. With no ended session, the replica row's created_at is the clock.
 func (s *Server) replicaDue(row replicaView, uses map[replicaKey]replicaUse) bool {
+	if row.Deleted != nil {
+		return true
+	}
 	u := uses[replicaKey{inst: row.Inst, id: row.ID}]
 	if u.live {
 		return false
@@ -106,7 +110,7 @@ FROM session_records`)
 	if err := rows.Err(); err != nil {
 		return nil, storageErr(err)
 	}
-	for k := range liveEtcdReplicas(rd.view) {
+	for k := range liveReplicas(rd.view) {
 		u := uses[k]
 		u.live = true
 		uses[k] = u
@@ -115,21 +119,11 @@ FROM session_records`)
 }
 
 // blocksReplica reports a session_records row that still references its accounts (E21-D062).
-// pending always does. created with no ended_at does, so the clock cannot fall back to an
-// older replica created_at before this pass writes ended_at. created with ended_at does only
-// while the spec is still running or the store cannot be read. abandoned and closed do not.
+// A created row with no ended_at does: its end is not known, and the clock must not fall back to an
+// older replica created_at. With ended_at it does only while the spec is still running or the store
+// cannot be read. A closed one does not.
 func blocksReplica(state string, ended *time.Time, running bool) bool {
-	switch state {
-	case recPending:
-		return true
-	case recCreated:
-		if ended == nil {
-			return true
-		}
-		return running
-	default:
-		return false
-	}
+	return state == recCreated && (ended == nil || running)
 }
 
 // sessionRunning is true when this pass cannot show that the spec is terminal (E21-D062).
@@ -145,10 +139,10 @@ func (s *Server) sessionRunning(rd reading, sts, sessionID string) bool {
 	return !terminalStatus(rd.view, sts, sessionID)
 }
 
-// liveEtcdReplicas is the (td_instance, api_id) pairs named by a non-terminal spec
+// liveReplicas is the (td_instance, api_id) pairs named by a non-terminal spec
 // (E21-D062). An unreadable spec is skipped. A missing or
 // unreadable status counts as non-terminal.
-func liveEtcdReplicas(view state.View) map[replicaKey]struct{} {
+func liveReplicas(view state.View) map[replicaKey]struct{} {
 	out := map[replicaKey]struct{}{}
 	for key, e := range view.Entries {
 		inst, id, ok := specOf(key)
@@ -172,93 +166,29 @@ func liveEtcdReplicas(view state.View) map[replicaKey]struct{} {
 	return out
 }
 
-// removeReplica locks the account row, then the replica row, in one transaction
-// (E21-D063). A missing replica row returns. A live account whose updated_at is
-// still inside td_replica_grace is left alone, so a session that reused the replica
-// after this pass read the in-use set is not deleted. Otherwise the etcd account
-// is deleted and then the row (E21-D057). The test hook "replica-after-etcd-delete"
-// runs between those two. A failure leaves the row so the next reconcile retries.
-// There is no compensating write. Exclusion is the database row locks.
+// removeReplica deletes one replica, its row and its key, under the locks of the account's row and the replica's
+// (E21-D063, E25-D017). A replica that is gone already is left. So is one of a live account whose updated_at is inside
+// td_replica_grace: a session that began to use it since this pass read the in-use set has set that.
 func (s *Server) removeReplica(ctx context.Context, inst string, id int64) error {
-	pool, err := s.db()
-	if err != nil {
-		return err
-	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return storageErr(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var deleted *time.Time
-	err = tx.QueryRow(ctx, `
-SELECT deleted_at FROM accounts WHERE api_id = $1 FOR UPDATE`, id).Scan(&deleted)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return storageErr(err)
-	}
-	var touched time.Time
-	err = tx.QueryRow(ctx, `
-SELECT updated_at FROM account_replicas
-WHERE td_instance = $1 AND api_id = $2
-FOR UPDATE`, inst, id).Scan(&touched)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return storageErr(err)
-	}
-	// Exactly the grace is still inside it, matching replicaDue (E21-D062, E21-D063).
-	if deleted == nil && !touched.UTC().Before(s.now().UTC().Add(-s.cfg.replicaGrace())) {
-		return nil
-	}
-	if err := s.deleteProjection(ctx, inst, id); err != nil {
-		return err
-	}
-	if err := s.fireHook("replica-after-etcd-delete"); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `
+	return s.inTx(ctx, func(tx pgx.Tx, w txner) error {
+		var deleted *time.Time
+		if err := tx.QueryRow(ctx, `SELECT deleted_at FROM accounts WHERE api_id = $1 FOR UPDATE`, id).Scan(&deleted); err != nil {
+			return storageErr(err)
+		}
+		// Exactly the grace is still inside it, matching replicaDue (E21-D062, E21-D063).
+		tag, err := tx.Exec(ctx, `
 DELETE FROM account_replicas
-WHERE td_instance = $1 AND api_id = $2`, inst, id); err != nil {
-		return storageErr(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return storageErr(err)
-	}
-	return nil
-}
-
-// expireWillDelete reports whether this pass will try to remove a replica.
-// The before-expire test hook runs only then, after the in-use read.
-func (s *Server) expireWillDelete(rows []replicaView, uses map[replicaKey]replicaUse, usesErr error) bool {
-	for i := range rows {
-		row := rows[i]
-		if row.Deleted == nil && (usesErr != nil || !s.replicaDue(row, uses)) {
-			continue
+WHERE td_instance = $1 AND api_id = $2 AND ($3 OR updated_at < $4)`,
+			inst, id, deleted != nil, s.now().UTC().Add(-s.cfg.replicaGrace()))
+		if err != nil || tag.RowsAffected() == 0 {
+			return storageErr(err)
 		}
-		if !s.reachable(row.Inst) {
-			continue
-		}
-		return true
-	}
-	return false
+		_, err = txn(ctx, w, nil, []kv.Op{kv.OpDelete(state.AccountKey(inst, id))}, nil)
+		return err
+	})
 }
 
-// tryRemoveReplica deletes one replica when the store can be written.
-// An unavailable store or an unknown instance leaves the row for a later pass and does not log.
-func (s *Server) tryRemoveReplica(ctx context.Context, inst string, id int64) {
-	if !s.reachable(inst) {
-		return
-	}
-	if err := s.removeReplica(ctx, inst, id); err != nil && !s.quiet(err) {
-		s.log.Error().Err(err).Int64("api_id", id).Str("td_instance", inst).Msg("delete account replica")
-	}
-}
-
-// expireReplicas drops replicas that are no longer referenced and are past grace,
-// and retries a soft-deleted account without waiting for grace (E21-D056, E21-D060).
-// It runs after this pass has written session_records.ended_at. A failure to read
-// sessions deletes nothing that still depends on grace. Soft-deleted rows are still removed.
+// expireReplicas drops the replicas that are due (E21-D056). When the sessions cannot be read nothing is deleted.
 func (s *Server) expireReplicas(ctx context.Context) {
 	if err := ctx.Err(); err != nil || s.stopped() {
 		return
@@ -270,31 +200,26 @@ func (s *Server) expireReplicas(ctx context.Context) {
 		}
 		return
 	}
-	uses, usesErr := s.replicaUses(ctx)
-	if usesErr != nil && !s.quiet(usesErr) {
-		s.log.Error().Err(usesErr).Msg("load replica sessions")
+	uses, err := s.replicaUses(ctx)
+	if err != nil {
+		if !s.quiet(err) {
+			s.log.Error().Err(err).Msg("load replica sessions")
+		}
+		return
 	}
-	// After the in-use read and before any delete, so a test can create a session
-	// in that window (E21-D063). A pass that will not delete does not call the hook.
-	if s.expireWillDelete(rows, uses, usesErr) {
-		if err := s.fireHook("replica-before-expire"); err != nil {
-			if !s.quiet(err) {
-				s.log.Error().Err(err).Msg("replica expire hook")
-			}
-			return
-		}
+	rows = slices.DeleteFunc(rows, func(row replicaView) bool {
+		return !s.replicaDue(row, uses) || !s.reachable(row.Inst)
+	})
+	if len(rows) == 0 {
+		return
 	}
-	for i := range rows {
-		row := rows[i]
-		if row.Deleted != nil {
-			s.tryRemoveReplica(ctx, row.Inst, row.ID)
-			continue
-		}
-		if usesErr != nil {
-			continue
-		}
-		if s.replicaDue(row, uses) {
-			s.tryRemoveReplica(ctx, row.Inst, row.ID)
+	// After the in-use read and before any delete, so a test can create a session in that window (E21-D063).
+	if err := s.fireHook("replica-before-expire"); err != nil {
+		return
+	}
+	for _, row := range rows {
+		if err := s.removeReplica(ctx, row.Inst, row.ID); err != nil && !s.quiet(err) {
+			s.log.Error().Err(err).Int64("api_id", row.ID).Str("td_instance", row.Inst).Msg("delete account replica")
 		}
 	}
 }

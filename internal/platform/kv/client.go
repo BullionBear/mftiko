@@ -225,8 +225,8 @@ func (c *Client) Txn(ctx context.Context, t Txn) (*TxnResponse, error) {
 	return out, nil
 }
 
-// In runs t on q, a transaction of the caller's that it then commits with its own rows. Make it the last statement:
-// every other writer of the store waits from here until the commit. The isolation level must be READ COMMITTED.
+// In runs t on q, a transaction of the caller's that it then commits with its own rows. Make it the last statement that
+// can wait: every other writer of the store waits from here until the commit. The isolation level must be READ COMMITTED.
 func (t Txn) In(ctx context.Context, q Querier) (*TxnResponse, error) {
 	var (
 		inst               *string
