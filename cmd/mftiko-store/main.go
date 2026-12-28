@@ -4,6 +4,7 @@
 //	mftiko-store [-database URL] status
 //	mftiko-store [-database URL] get [-keys] KEY|PREFIX/
 //	mftiko-store [-database URL] roles -in deploy.json [-apply -secrets DIR]
+//	mftiko-store [-database URL] passwd -secrets DIR ROLE...
 //	mftiko-store [-database URL] clean -in deploy.json INSTANCE
 //	mftiko-store [-database URL] import [-apply] DUMP...
 //	mftiko-store [-database URL] restored [-by N]
@@ -20,6 +21,9 @@
 // store's those: a role that is missing is created, with the password in DIR/<role>, which is generated first if there
 // is none; an existing role keeps its password. Permissions that no longer follow are gone. Roles that no longer follow
 // are printed and may do nothing; clean drops them. A retired instance gets no role.
+//
+// passwd gives roles that roles made another password, generated into DIR/<role>. Connections that are open stay; new
+// ones need the new password, so give it to the server and restart that right after.
 //
 // clean deletes what a retired instance (PROTOCOL §3.7) wrote, and drops its role. Specs, demands, accounts, scopes and
 // the retirement itself stay.
@@ -53,7 +57,7 @@ import (
 
 const timeout = time.Minute
 
-const usageText = "usage: mftiko-store [-database URL] status|get|roles|clean|import|restored (-h after a command says more)"
+const usageText = "usage: mftiko-store [-database URL] status|get|roles|passwd|clean|import|restored (-h after a command says more)"
 
 type usageError struct{ error }
 
@@ -97,7 +101,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 		return usage("%s", usageText)
 	}
 	commands := map[string]func(context.Context, env, []string) error{
-		"status": runStatus, "get": runGet, "roles": runRoles, "clean": runClean, "import": runImport, "restored": runRestored,
+		"status": runStatus, "get": runGet, "roles": runRoles, "passwd": runPasswd, "clean": runClean, "import": runImport, "restored": runRestored,
 	}
 	cmd, ok := commands[fs.Arg(0)]
 	if !ok {

@@ -44,7 +44,7 @@
 - host binary 在 `/opt/mftiko/releases/<tag>/`，`/opt/mftiko/current` 指到現用的一版。安裝、換版與清理用 tarball 裡的 `bin/mftiko-release`（E12-D022–E12-D026，[release.md](release.md)）。
 - shim 與 worker 沿用 agent 的使用者。TD 的 seal key 只有 `mftiko-td` 讀得到。
 - `/etc/mftiko/<服務>/` 是 `root:<使用者>` 0750；設定檔 0640；祕密檔（NATS creds、signing key（含 md-agent 的 source signing key）、seal key、registry 的 config.json、API 的 `log-token`、SYM 的 `grpc-tokens`）0600，屬服務的使用者。STS 主機上只有 log token 的 SHA-256，放在 env（[session log 端點](#session-log-端點)）。
-- etcd 密碼放在 `/etc/mftiko/<服務>/env`（0600，root），以 `EnvironmentFile=` 帶進 `MFTIKO_ETCD_PASSWORD`。不用 `LoadCredential=`：unit 停下時那個目錄會被刪，agent 停下後還在跑的 worker 就讀不到 creds 了。instance、registry、NATS 也在這份 env，見下方 systemd。
+- Postgres 的 DSN 放在 `/etc/mftiko/<服務>/env`（0600，root），以 `EnvironmentFile=` 帶進 `MFTIKO_POSTGRES_DSN`（[Postgres 的角色與連線](#postgres-的角色與連線)）。不用 `LoadCredential=`：unit 停下時那個目錄會被刪，agent 停下後還在跑的 worker 就讀不到 creds 了。instance、registry、NATS 也在這份 env，見下方 systemd。
 - 改祕密就改檔案，路徑不變，再重啟 unit。
 - 同一個使用者底下，策略讀得到 sts-agent 的祕密檔與 shim 的環境，一期接受（E12-D004）。
 
@@ -61,14 +61,12 @@
 | `mftiko-controller.service` | `mftiko-controller` | 預設 `KillMode=control-group` |
 | `mftiko-api.service` | `mftiko-api` | 預設 `KillMode=control-group`。console 是 `-web /opt/mftiko/current/web`，沒有另一個 unit |
 | `mftiko-sym.service` | `mftiko-sym` | 預設 `KillMode=control-group` |
-| `etcd.service` | `etcd` | 官方 binary `/usr/bin/etcd`，資料在 `/var/lib/etcd` |
 | `nats.service` | `nats` | 官方 binary `/usr/bin/nats-server -c /etc/nats/nats-server.conf` |
-| `mftiko-etcd-backup.service`、`.timer` | root | 只在主機 A。oneshot，timer 每小時啟動一次，見「etcd 備份與還原」 |
 
-- Postgres 用發行版套件的 unit，不在這份清單。md.fetch 沒有 unit：E12-05 的清單沒有它。
-- etcd、NATS 的使用者是各自套件的預設使用者，要先存在。資料目錄 `StateDirectory=etcd` 由 systemd 建立；NATS 的儲存看它自己的設定檔。
-- 不設 `LimitNOFILE=`、`Type=notify`、`PrivateTmp=`、`ExecStop=`。重啟是 `Restart=always`、`RestartSec=1s`、`StartLimitIntervalSec=0`（寫在 `[Unit]`），不照上游 unit 的重啟政策。`mftiko-etcd-backup.service` 例外：`Type=oneshot`，由 timer 啟動，不重啟。
-- etcd 與 NATS 一期不開 TLS（E12-D052），跨主機流量只走私有網路或 VPN。etcd 的認證見下方「etcd 認證」。
+- Postgres 用發行版套件的 unit，不在這份清單。**控制面的狀態在裡面**，所以它停了，agent 就沒有 term（worker 照跑），API 也不能寫。md.fetch 沒有 unit：E12-05 的清單沒有它。
+- NATS 的使用者是套件的預設使用者，要先存在。NATS 的儲存看它自己的設定檔。
+- 不設 `LimitNOFILE=`、`Type=notify`、`PrivateTmp=`、`ExecStop=`。重啟是 `Restart=always`、`RestartSec=1s`、`StartLimitIntervalSec=0`（寫在 `[Unit]`），不照上游 unit 的重啟政策。
+- NATS 一期不開 TLS（E12-D052），跨主機流量只走私有網路或 VPN。Postgres 見「Postgres 的角色與連線」。
 
 **`systemctl kill` 會殺掉整個 cgroup。** `KillMode=process` 管的是 `systemctl stop` 與 `restart`：只對 agent 送訊號，shim 與 worker 留在同一個 cgroup，新的 agent 起來收養。`systemctl kill` 不看 `KillMode=`，預設對 cgroup 裡每一個行程送訊號，worker 會一起死。只停 agent 時用 `stop`、`restart`，或對 MainPID 送訊號。
 
@@ -77,13 +75,13 @@ agent 的 unit 另外：
 - 沒有 `ExecStop=`。systemd 送 SIGTERM；`TimeoutStopSec=30s`，逾時的 SIGKILL 只打到 agent。
 - 不開 `PrivateTmp=`、`ProtectSystem=`，也不用 `RuntimeDirectory=`。狀態目錄是 `StateDirectory=mftiko/<服務>`，即 `/var/lib/mftiko/<服務>`。`-work-dir` 與 `-data` 都是這個目錄。`${WORK_DIR}/log` 的 `mftiko-ops` 與 setgid 仍是安裝時做的，不是 unit 指令。
 - binary 是 `/opt/mftiko/current/bin/…`，`-shim` 是 `/opt/mftiko/current/bin/mftiko-shim`。不帶 `-conn`、`-account`。
-- `After=etcd.service` 與 `After=nats.service` 只排順序，沒有 `Requires=`。etcd 不是這個 unit 時（例如驗收用容器），agent 還是起得來。
+- `After=postgresql.service` 與 `After=nats.service` 只排順序，沒有 `Requires=`。Postgres 在別台主機或是容器時，agent 還是起得來。
 
-同一份 unit 用在兩台主機。部署值放在 `/etc/mftiko/<服務>/env`（0600，root），unit 用 `${VAR}` 展開。沒有寫進 unit 的旗標（etcd 密碼、`NATS_URL`、`DATABASE_URL`、`MFTIKO_MAX_UNPACKED_BYTES`、`MFTIKO_MAX_UNPACKED_FILES`）由行程讀環境變數，變數名就是旗標原本的預設來源。
+同一份 unit 用在兩台主機。部署值放在 `/etc/mftiko/<服務>/env`（0600，root），unit 用 `${VAR}` 展開。沒有寫進 unit 的旗標（`MFTIKO_POSTGRES_DSN`、`NATS_URL`、`DATABASE_URL`、`MFTIKO_MAX_UNPACKED_BYTES`、`MFTIKO_MAX_UNPACKED_FILES`）由行程讀環境變數，變數名就是旗標原本的預設來源。
 
 | 服務 | env 裡要有的 | 正式環境的值 |
 |---|---|---|
-| 三種 agent、controller、API | `MFTIKO_ETCD_PASSWORD` | 該服務 etcd user 的密碼 |
+| 三種 agent、controller | `MFTIKO_POSTGRES_DSN` | 該 instance（或 `controller`）自己的角色，見[Postgres 的角色與連線](#postgres-的角色與連線) |
 | md-agent、td-agent | `MFTIKO_INSTANCE`、`MFTIKO_REGISTRY`、`MFTIKO_PLAIN_HTTP` | 單一 registry 位址。`MFTIKO_PLAIN_HTTP` 是 `true` 或 `false` |
 | sts-agent | `MFTIKO_INSTANCE`、`MFTIKO_PLAIN_HTTP_HOSTS`（可省略） | 逗號分隔的 plain-HTTP host。空的表示沒有。策略與資料的 host 來自路徑 |
 | 三種 agent | `MFTIKO_REGISTRY_CREDS`（可省略） | 空的就是匿名；有帳密時是一份 Docker `config.json`，多個 host 各一筆 `auths`，0600，屬該使用者 |
@@ -99,16 +97,13 @@ agent 的 unit 另外：
 | sts-agent | `MFTIKO_MAX_UNPACKED_BYTES`、`MFTIKO_MAX_UNPACKED_FILES`（可省略） | 一個 rootfs 或一個 input 解開後的大小與 entry 數。省略或 0 是 4 GiB、100,000。負值讓 agent 不啟動。unit 不展開這兩個變數，行程把它們當 `-max-unpacked-bytes`、`-max-unpacked-files` 的預設。要與 `mftiko-pack data` 的同名旗標一起調。rootfs 與每個 input 各自比 |
 | sts-agent | `MFTIKO_LOG_TOKEN_SHA256`；`MFTIKO_LOG_LISTEN`、`MFTIKO_LOG_ADVERTISE`、`MFTIKO_LOG_MAX_STREAMS`、`MFTIKO_LOG_MAX_RATE`、`MFTIKO_LOG_MAX_BYTES`、`MFTIKO_LOG_KEEP`（可省略，unit 有預設） | log token 的 SHA-256，64 個小寫 hex。其餘見 [session log 端點](#session-log-端點) |
 | mftiko-latency-exporter | `MFTIKO_LATENCY_ADDR` | 私有的 `host:port`。見[延遲 exporter](#延遲-exporter) |
-| API | `MFTIKO_COOKIE_KEY`、`MFTIKO_ACCOUNT_KEYS`、`MFTIKO_POSTGRES_DSN` | cookie 的 HMAC 金鑰、帳號憑證的 AEAD 金鑰（E21-D020）、Postgres DSN。log token 不在 env，是檔案 `/etc/mftiko/api/log-token` |
+| API | `MFTIKO_COOKIE_KEY`、`MFTIKO_ACCOUNT_KEYS`、`MFTIKO_POSTGRES_DSN` | cookie 的 HMAC 金鑰、帳號憑證的 AEAD 金鑰（E21-D020）、資料庫擁有者的 DSN。log token 不在 env，是檔案 `/etc/mftiko/api/log-token` |
 | SYM | `DATABASE_URL`、`NATS_URL` | `-nats-creds` 固定 `/etc/mftiko/sym/nats.creds`，即 `mftiko-nats-dev` 的 `creds/sym-{inst}.creds`（E12-D079）。`MFTIKO_SYM_FEEDS` 可省略，省略就是全部 feed |
 | SYM | `MFTIKO_SYM_GRPC_ADDR`、`MFTIKO_SYM_GRPC_TOKEN_FILE`（可省略） | 對外的 gRPC（契約 S）。兩個都省略就不開，SYM 只走 NATS。開的時候是私有的 `host:7450` 與 `/etc/mftiko/sym/grpc-tokens`；只給位址不給 token 檔，SYM 起不來（E22-D007）。見 [SYM 的 gRPC](#sym-的-grpc) |
-| etcd | `/etc/etcd/etcd.env` 的 `ETCD_NAME`、`ETCD_LISTEN_CLIENT_URLS`、`ETCD_ADVERTISE_CLIENT_URLS`、`ETCD_LISTEN_PEER_URLS`、`ETCD_INITIAL_ADVERTISE_PEER_URLS`、`ETCD_INITIAL_CLUSTER`、`ETCD_INITIAL_CLUSTER_STATE`、`ETCD_AUTH_TOKEN` | 資料目錄由 unit 設成 `/var/lib/etcd`，env 不要改 `ETCD_DATA_DIR` |
 
 MD、TD 的 `MFTIKO_PLAIN_HTTP` 一定要是 `true` 或 `false`。unit 把它展開成 `-plain-http=${MFTIKO_PLAIN_HTTP}`，空字串這個旗標不收。STS 的 `MFTIKO_PLAIN_HTTP_HOSTS` 可以是空的（E10-D124）。
 
-controller 連每個 region 時，密碼先讀 `MFTIKO_ETCD_PASSWORD_<region>`，沒有再用 `MFTIKO_ETCD_PASSWORD`。見 [controller](#controller)。
-
-`MFTIKO_ACCOUNT_KEYS` 是所有 API replica 共用的一把（E21-D020），不進 Postgres、也不進 etcd。格式是 `v<版本>:<32 bytes 的 standard base64>`，逗號分隔，第一把用來加密，其餘只解密，版本號不可重複。少了或格式不對，API 起不來，錯誤不會印出金鑰。產生一把：
+`MFTIKO_ACCOUNT_KEYS` 是所有 API replica 共用的一把（E21-D020），不進 Postgres。格式是 `v<版本>:<32 bytes 的 standard base64>`，逗號分隔，第一把用來加密，其餘只解密，版本號不可重複。少了或格式不對，API 起不來，錯誤不會印出金鑰。產生一把：
 
 ```sh
 printf 'v1:%s\n' "$(openssl rand -base64 32 | tr -d '\n')"
@@ -122,213 +117,202 @@ API 的 JSON 沒有 TD 公鑰。`/td/{inst}/pubkey` 由該 TD agent 在當選後
 
 依 [DECISIONS.md](DECISIONS.md) E12-D044–E12-D048（E12-08，#381）。
 
-一期在 home region 的主機跑一個 `mftiko-controller`。Unix 使用者是 `mftiko-controller`，unit 是 `mftiko-controller.service`（`Restart=always`，E12-D019、E12-D044）。設定是 `/etc/mftiko/controller/deployment.json`，祕密在 `/etc/mftiko/controller/env`。沒有熱備援，也不在每個 region 各放一個。行程退出後由 systemd 拉回。
+一期在主機 A 跑一個 `mftiko-controller`。Unix 使用者是 `mftiko-controller`，unit 是 `mftiko-controller.service`（`Restart=always`，E12-D019、E12-D044）。設定是 `/etc/mftiko/controller/deployment.json`，祕密在 `/etc/mftiko/controller/env`。沒有熱備援。行程退出後由 systemd 拉回。
 
-每個 region 的 etcd 使用者都是 `controller`，角色由 `mftiko-etcd-roles` 產生。密碼可以不同：先讀 `MFTIKO_ETCD_PASSWORD_<region>`，region 名稱原樣接在後面（例如 `MFTIKO_ETCD_PASSWORD_tw`）。沒有或是空字串就用 `MFTIKO_ETCD_PASSWORD`。`-etcd-password` 只覆寫這個 fallback。每個 region 都要能得到非空密碼。
+它讀 `/etc/mftiko/controller/deployment.json`，以角色 `controller` 連 Postgres。部署 JSON 只有兩個欄位：`instances`（instance 到 region）與 `planes`（instance 到平面）。不認得的欄位會被拒絕，留著 `regions` 或 `endpoints` 的舊檔起不來。
 
-deployment JSON 的每個 region 可以加三個 Go duration 字串。沒寫、空字串或 `0s` 用預設。不另加命令列旗標。
+副本超過 15 秒沒有更新就算過舊（W9），controller 不再做刪除類的決定。API 的 `unavailable_after`（`mftiko_region_available`、`/readyz`）是另一個設定，預設也是 15 秒。
 
-| 欄位 | 預設 | 用途 |
+換版：`mftiko-release switch` 會重啟本機已啟用的 controller（順序見 [release.md](release.md)）。需求留在 store，session worker 在 agent 的 cgroup。controller 重啟不停止它們。testnet 上的重啟、換版與斷線恢復留給 #385。
+
+換主機：先在舊主機 `systemctl disable --now mftiko-controller`（否則 `Restart=always` 會再拉起來），再在新主機啟動。兩個同時跑時只有一個拿得到租約，另一個一直重試，不會寫壞東西，但那是設定錯誤。
+
+連不上 Postgres 時維持現狀：不刪需求，也不另外寫斷線邏輯。告警用既有的 `mftiko_region_available`，見下方監控。
+
+## Postgres 的角色與連線
+
+依 [DECISIONS.md](DECISIONS.md) E25-D002、E25-D003、E25-D009、E25-D014（#608）。整個部署只有一個 Postgres。API 自己的表、SYM 的表，以及控制面的 store（schema `cp`）都在裡面。
+
+| 角色 | 誰用 | 能做什麼 |
 |---|---|---|
-| `dial_timeout` | 5 秒 | etcd client 的 `DialTimeout`：建立連線時取 auth token 與版本檢查的上限 |
-| `request_timeout` | 不加額外期限 | unary RPC 的上限，含撥號時的認證。watch 與 lease keepalive 不受這欄限制。逾時的 unary 不會用全新的預算再試 |
-| `stale_after` | 15 秒 | W9 看該 region `LastContact` 的門檻。嚴格舊過才算過舊 |
+| 資料庫的擁有者（例如 `mftiko`） | API、`mftiko-migrate`、`mftiko-store` | 全部。要有 `CREATEROLE`，不必是 superuser |
+| `controller`，以及每個 instance 一個同名角色 | controller 與該 agent | 只有 `cp` 的五個函數；讀寫哪些 key 由函數依角色檢查（PROTOCOL §3.2 W1） |
 
-controller 等一個 region 撥號完成的上限，是最長 `dial_timeout` 的兩倍，至少 10 秒。比 5 秒短的 dial 仍在 dial 自己的期限內失敗。
+SYM 照舊用自己的 `DATABASE_URL`。
 
-agent、API、MD、TD 讀同一份 JSON 會收下這三欄，不改自己的 dial，也不改 W8 的過舊門檻。API 的 `unavailable_after`（`mftiko_region_available`、`/readyz`）是另一個設定，預設也是 15 秒。
+**主本。** 角色的密碼在主機 A 的 `/etc/mftiko/pg/`（`root:root` 0700），每個角色一個同名檔案（0600）。服務讀的是 `/etc/mftiko/<服務>/env` 裡的 `MFTIKO_POSTGRES_DSN`。以下命令都在主機 A 以 root 執行，`DATABASE_URL` 是擁有者的 URL，不要印出來。
 
-換版：`mftiko-release switch` 會重啟本機已啟用的 controller（順序見 [release.md](release.md)）。需求留在 etcd，session worker 在 agent 的 cgroup。controller 重啟不停止它們。testnet 上的重啟、換版與斷線恢復留給 #385。
+### 建立角色
 
-搬 home region（E13-D038）：兩個 `instances.controller` 不同的 controller 會各自只寫自己的 home cluster，另一個在那邊寫入時被取代。一期把重疊當成設定錯誤。先停掉舊的（`systemctl disable --now mftiko-controller`，否則 `Restart=always` 會再拉起來），把部署 JSON 的 `instances.controller` 改成同一個 region，再在新的 home 主機啟動。不要讓兩個同時跑。
-
-和遠端 region 斷線時維持現狀（E13-D006、E12-D047）：不刪那裡的需求，也不另外寫斷線邏輯。告警用既有的 `mftiko_region_available`，見下方監控。只斷 controller、API 仍看得到該 region 時，這個 gauge 維持 1。
-
-## etcd 認證
-
-依 [DECISIONS.md](DECISIONS.md) E12-D049–E12-D053（E12-06，#379）。每個 region 的 etcd 都開 auth、用 jwt，每個服務只用自己的 user（PROTOCOL §3.2 W1）。etcd 一期不開 TLS（E12-D052），跨主機流量只走私有網路或 VPN。
-
-密碼的主本在主機 A 的 `/etc/mftiko/etcd/`（`root:root` 0700，檔案 0600）：`root` 與每個 user 一個同名檔案。服務讀的是 `/etc/mftiko/<服務>/env` 裡的副本（見上方「主機上的使用者與檔案」）。`-apply` 每個 user 讀一個檔案，所以 `api`、`controller`、`root` 在每個 region 預設是同一個密碼。controller 每個 region 的密碼也可以不同（`MFTIKO_ETCD_PASSWORD_<region>`，E12-D045），見 [controller](#controller)。以下命令都在主機 A 以 root 執行，`R` 是 region 的 client URL。
-
-### jwt 金鑰
-
-每個 region 一對，放到該 region 的每個 member：
+新部署、部署 JSON 增減 instance、還原到新的 cluster 之後都做同一件事：
 
 ```sh
-umask 077
-openssl ecparam -name prime256v1 -genkey -noout -out jwt.key
-openssl ec -in jwt.key -pubout -out jwt.pub
-install -o etcd -g etcd -m 0600 jwt.key /etc/etcd/jwt.key
-install -o root -g root -m 0644 jwt.pub /etc/etcd/jwt.pub
+mftiko-migrate up                               # 第一次；mftiko-release switch 會做
+install -d -o root -g root -m 0700 /etc/mftiko/pg
+mftiko-store roles -in /etc/mftiko/controller/deployment.json -apply -secrets /etc/mftiko/pg
 ```
 
-`/etc/etcd/etcd.env` 加上：
+- 缺的角色會建立，每個印一行 `created <角色>, password generated into …`；檔案已經在就用它，不另外產生。已有的角色不改密碼。
+- 權限整份換成部署 JSON 推導出來的。離開部署的 instance 立刻什麼都不能做，會印出來，角色本身留著。
+- 不加 `-apply` 只印出角色與權限，不連資料庫。
+
+再把 DSN 寫進該服務的 env（密碼只有英數、`-` 與 `_`，不用跳脫），啟動 unit：
 
 ```sh
-ETCD_AUTH_TOKEN=jwt,pub-key=/etc/etcd/jwt.pub,priv-key=/etc/etcd/jwt.key,sign-method=ES256,ttl=5m
+MFTIKO_POSTGRES_DSN=postgres://<角色>:<密碼>@<主機 A 的私有位址>:5432/mftiko
 ```
 
-### 新 cluster：開 auth、套角色表
+### 連線
 
-1. 每個 member 照上一節放好金鑰與 `ETCD_AUTH_TOKEN`，啟動 etcd。
-2. 建 root、開 auth（`/etc/mftiko/etcd/root` 已有就沿用，所有 region 同一個）：
+- **直接連 Postgres，不要經過 PgBouncer 之類的連線池。** store 靠 `LISTEN` 收通知，也靠連線參數設定逾時。
+- `pg_hba.conf` 只對部署的主機開放，用 `scram-sha-256`。跨主機只走私有網路或 VPN。要 TLS 就用 `hostssl`，並在 DSN 加上 `?sslmode=verify-full&sslrootcert=<CA>`。
+- **連線數：** 每個 agent 與 controller 平常約 3 到 6 條，換版時新舊會重疊，每個角色最多 12 條。API 每個副本約 8 條。`max_connections` 要放得下全部，再留給 SYM 與維運。
+- agent 的角色有 5 秒的 `statement_timeout` 與 `idle_in_transaction_session_timeout`，由 `roles -apply` 設定。
+- **Postgres 的位置決定控制面的延遲，也決定它在不在。** 遠端 region 的 agent 每一次寫入都要跨 region 來回；斷線超過租約的時間（15 秒），那個 agent 就沒有 term，等連回來再參選。worker 與行情、下單都不經過它，照跑。
 
-   ```sh
-   install -d -o root -g root -m 0700 /etc/mftiko/etcd
-   test -s /etc/mftiko/etcd/root || (umask 077; openssl rand -base64 32 | tr -d '\n=+/' >/etc/mftiko/etcd/root; echo >>/etc/mftiko/etcd/root)
-   export ETCDCTL_ENDPOINTS=R
-   etcdctl user add root --interactive=false </etc/mftiko/etcd/root
-   etcdctl user grant-role root root
-   etcdctl auth enable
-   ```
-
-3. 套角色表。`-region` 省略就是部署 JSON 裡的每個 region：
-
-   ```sh
-   mftiko-etcd-roles -in <部署 JSON> -apply -secrets /etc/mftiko/etcd -region <region>
-   ```
-
-   新建的每個 user 印一行 `add user <u>, password generated into /etc/mftiko/etcd/<u>`。把該檔案的內容寫進對應服務的 env（`MFTIKO_ETCD_PASSWORD=…`），再啟動服務。
-
-4. 檢查：`ETCDCTL_USER=root ETCDCTL_PASSWORD="$(cat /etc/mftiko/etcd/root)" etcdctl auth status` 是 `true`；以某個 agent 的 user 寫另一個 instance 的 key（例如 `etcdctl --user "<inst>:$(cat /etc/mftiko/etcd/<inst>)" put /mftiko/v1/md/<別的 inst>/epoch x`）要回 `permission denied`。
-
-### instance 增減
-
-- **新增：** 部署 JSON 加上 instance，再跑一次第 3 步。已有的 user 不動、不改密碼，auth revision 不變；只新增缺的 role、permission 與 user。
-- **輸出裡的 `is not in the table`：** cluster 有、角色表沒有的東西。`-apply` 不刪。退役的 instance 照「永久退役一個 instance」用 `-drop`；其他的確認之後用 etcdctl 手動移除。
-- **移除：** 只有退役（上一節）。
-
-### 輪換服務的密碼
-
-etcd 一個 user 只有一個密碼，所以服務要停一下（E12-D050）。**先停服務，再改密碼，再啟動。** 舊進程停下時要以自己的密碼 resign、revoke 選主的 session；先改密碼的話它認證不了，session 留到 TTL（15 秒）過期，新進程要等那麼久才選得上。testnet 實測：先停再改，controller 中斷約 0.5 秒；先改再重啟約 14.5 秒。agent 停的時候 worker 不中斷，新 agent 收養；controller 重新選主；API 在停著的時候不回應。四步連著做：
+### 看 store
 
 ```sh
-u=<user>   # instance 名稱、controller 或 api
-(umask 077; openssl rand -base64 32 | tr -d '\n=+/' >/etc/mftiko/etcd/$u.new; echo >>/etc/mftiko/etcd/$u.new)
-# 1. 新密碼寫進服務的 env（主機 B 的服務就改主機 B 上的檔案）。跑著的進程不受影響。
-#    controller 若有 MFTIKO_ETCD_PASSWORD_<region>，改的是那個 region 的變數，第 3 步也只改那個 region。
-sed -i "s|^MFTIKO_ETCD_PASSWORD=.*|MFTIKO_ETCD_PASSWORD=$(cat /etc/mftiko/etcd/$u.new)|" /etc/mftiko/<服務>/env
-# 2. 停服務（API 是每個副本；主機 B 的服務在主機 B 上停）。
-systemctl stop <unit>
-# 3. 該 user 所在的每個 region 改密碼（api、controller 是每個 region）。
-for R in <該 user 所在 region 的 client URL>; do
-  ETCDCTL_ENDPOINTS=$R ETCDCTL_USER=root ETCDCTL_PASSWORD="$(cat /etc/mftiko/etcd/root)" \
-    etcdctl user passwd "$u" --interactive=false </etc/mftiko/etcd/$u.new
-done
-mv /etc/mftiko/etcd/$u.new /etc/mftiko/etcd/$u
-# 4. 啟動。
-systemctl start <unit>
+mftiko-store status                             # revision、每個 instance 的 epoch 與誰持有
+mftiko-store get /mftiko/v1/sts/<inst>/         # 一個前綴底下的 key，一行一個 JSON；封起來的憑證不印
 ```
 
-第 3 步失敗時，env 已經是新密碼，服務起不來：改好密碼再 start，或把 env 改回舊的（`/etc/mftiko/etcd/$u`）再 start。
+不要用 SQL 改 `cp` 底下的表。
 
-輪換 root：`etcdctl user passwd root`，再更新 `/etc/mftiko/etcd/root`。不用重啟任何服務。
+### 輪換密碼
 
-### 輪換 jwt 金鑰
+```sh
+mftiko-store passwd -secrets /etc/mftiko/pg <角色>
+```
 
-服務不用重啟：舊金鑰簽的 token 被拒之後，client 自己重新認證（E12-D051）。
+它產生新密碼、改 Postgres，再換掉 `/etc/mftiko/pg/<角色>`。已經開著的連線不受影響，**新的連線馬上要用新密碼**，所以接著就改該服務的 env 並 `systemctl restart`。agent 停著的時候 worker 照跑。
 
-1. 照「jwt 金鑰」產生新的一對，複製到該 region 每個 member，在每台上以 rename 換掉：`install … /etc/etcd/jwt.key.new` 再 `mv /etc/etcd/jwt.key.new /etc/etcd/jwt.key`，`jwt.pub` 同樣。
-2. 逐台 `systemctl restart etcd`，等健康再換下一台。auth 開了之後 `endpoint health` 要帶 root：`ETCDCTL_USER=root ETCDCTL_PASSWORD="$(cat /etc/mftiko/etcd/root)" etcdctl endpoint health`，不帶會一直失敗。
-3. 每台的重啟要在 10 秒內完成，否則連著這台的服務會因 keepalive 期限結束 term 再重新參選（agent 的 worker 不受影響）。testnet 實測約 7 秒：有 client 連著時 etcd 停下要 7 秒，啟動不到 1 秒。
-4. 檢查：服務沒有重啟（`systemctl show -p NRestarts <unit>` 不變），log 有幾次 `invalid auth token` 之後恢復；舊的 token（換之前用 `curl -X POST R/v3/auth/authenticate` 拿到的）現在回 `invalid auth token`。
+改到一半失敗時，新密碼留在 `/etc/mftiko/pg/<角色>.new`。先看哪一個連得上，再決定留哪一個。擁有者的密碼用 `psql` 的 `\password` 改，然後更新 API、SYM 與 `mftiko-release` 的 env。
 
-## etcd 備份與還原
+## Postgres 備份與還原
 
-依 [DECISIONS.md](DECISIONS.md) E12-D054–E12-D058（E12-07，#380）。
+依 [DECISIONS.md](DECISIONS.md) E25-D011（#608）。控制面的狀態在 Postgres，**備份是必要的**。沒有備份就只能重新建立每一個 session。
 
 ### 備份
 
-主機 A 每小時以 root 存每個 region 的快照（E12-D054）：
+備份的排程由部署端安排，至少每小時一份，並複製到另一台主機。整個資料庫一起備份，不要只備份幾張表：
 
 ```sh
-systemctl enable --now mftiko-etcd-backup.timer
-systemctl start mftiko-etcd-backup.service   # 立刻存一次，確認能用
-ls -l /var/backups/mftiko/etcd/*/
+pg_dump -Fc -f /var/backups/mftiko/pg/$(date -u +%Y%m%dT%H%M%SZ).dump "$DATABASE_URL"
 ```
 
-- 檔案是 `/var/backups/mftiko/etcd/<region>/<UTC 時間>.db`（例如 `20261026T030000Z.db`），目錄 0700、檔案 0600。快照裡有所有 key 與 user 的密碼雜湊。
-- 每個 region 留最新 72 份（三天）。目錄裡別的檔案不刪。
-- 部署 JSON 是 `/etc/mftiko/controller/deployment.json`，root 的密碼是 `/etc/mftiko/etcd/root`。手動執行：`mftiko-etcd-backup -in /etc/mftiko/controller/deployment.json -secrets /etc/mftiko/etcd -dir /var/backups/mftiko/etcd [-region <r>] [-keep 72]`。
-- home region 的快照跟它的 etcd 在同一台。把 `/var/backups/mftiko/etcd/` 複製到另一台（例如主機 B）由部署端安排。
-- 失敗時 `mftiko-etcd-backup.service` 是 failed（`systemctl list-units --failed`），log 在 `journalctl -u mftiko-etcd-backup`。告警由部署端設，例如最新一份 `.db` 超過兩小時。
-- 看一份快照：`etcdutl snapshot status <檔案> -w table`，`REVISION` 是快照的 revision。
+- `pg_dump` 不含角色。角色的密碼在 `/etc/mftiko/pg/`，另外備份。
+- 帳號金鑰與 TD 私鑰**不能**跟它放在一起，見[祕密的備份與還原](#祕密的備份與還原)。
+- 要更小的損失，就用 Postgres 的 WAL 歸檔（PITR）或串流複製。還原或切換到非同步的 standby 之後，一樣要做下面第 3 步起的每一步：少掉幾秒的寫入，也是倒退。
 
 ### 還原
 
-一次還原一個 region。`r` 是 region，`R` 是它的 client URL。第 3 步與 `systemctl start etcd` 在該 region 的 etcd 主機上做，其他都在主機 A 以 root 做（root 的密碼只在主機 A）。兩台都要有 `etcdutl`：跟 etcd 在同一個官方 tarball，裝在 `/usr/bin/etcdutl`。testnet 的實測見 E12-D058。
+還原之後，資料庫回到備份那一刻，主機上的 worker 沒有。下面的順序在 `deploy/open` 的 `TestRestore` 裡每次 CI 都跑。
 
-1. **選快照、算 bump**（主機 A）。用最新的一份：快照之後的變更都會沒有（E12-D057）。bump 一律計算，不用固定值：一次還原過的 region 已經在 10 億以上（E12-D055）。
-
-   ```sh
-   export ETCDCTL_ENDPOINTS=$R ETCDCTL_USER=root ETCDCTL_PASSWORD="$(cat /etc/mftiko/etcd/root)"
-   snap=/var/backups/mftiko/etcd/$r/<時間>.db
-   newest=$(ls -1 /var/backups/mftiko/etcd/$r/*.db | tail -1)
-   rev() { grep -o '"revision":[0-9]*' | head -1 | cut -d: -f2; }
-   R_s=$(etcdutl snapshot status "$snap" -w json | rev)
-   R_old=$(etcdctl get /mftiko/v1/ --limit=1 -w json | rev)                     # cluster 不回應時是空的
-   R_old=${R_old:-$(etcdutl snapshot status "$newest" -w json | rev)}
-   bump=$(( R_old - R_s + 1000000000 )); echo "R_s=$R_s R_old=$R_old bump=$bump"
-   ```
-
-   之後每一步都用這個 `$bump`。把快照複製到該 region 的 etcd 主機。
-
-2. **停寫入者。** 停 controller（主機 A），以及該 region 主機上的 agent。worker 不停（`KillMode=process`），稍後由新 agent 收養。API 不用停。
+1. **停掉所有寫入的服務**，每台主機：`systemctl stop mftiko-sts-agent mftiko-md-agent mftiko-td-agent mftiko-controller mftiko-api mftiko-sym mftiko-mdfetch`，以及其他連這個資料庫的服務。worker 照跑。
+2. **還原資料庫**，在主機 A：
 
    ```sh
-   systemctl stop mftiko-controller                                              # 主機 A
-   systemctl stop mftiko-md-agent mftiko-td-agent mftiko-sts-agent              # 該 region 的主機，有哪些停哪些
+   sudo -u postgres psql -c 'ALTER DATABASE mftiko RENAME TO mftiko_before_restore' -c 'CREATE DATABASE mftiko OWNER mftiko'
+   pg_restore --exit-on-error -d "$DATABASE_URL" <備份檔>
    ```
 
-3. **還原 data dir**（該 region 的 etcd 主機）。`--name` 等四個值照 `/etc/etcd/etcd.env`，member 與 cluster ID 才不變；沒設 `ETCD_INITIAL_CLUSTER_TOKEN` 時是 etcd 的預設 `etcd-cluster`。`<bump>` 是第 1 步的值：
+   改名時說有人連著，就是還有服務沒停。
+
+3. **往前跳：** `mftiko-store restored`。它把 revision 與每個 epoch 加上 10 億，並換掉 store 的 id。**沒做這一步，agent 會被 shim 以 `stale_epoch` 拒絕。** 只做一次，在任何服務啟動之前。
+4. **角色：** `mftiko-store roles -in /etc/mftiko/controller/deployment.json -apply -secrets /etc/mftiko/pg`。新的 cluster 上沒有角色，這裡會用原本的密碼建回來；備份之後才加的 instance 也在這裡補上。
+5. **先結束備份之後已經結束的 session。** 備份說它們還在跑，agent 看到主機上沒有 worker，會**重新啟動它們並繼續交易**，跟主機重開之後一樣。只啟動 API，找出沒有 worker 的 session：
 
    ```sh
-   systemctl stop etcd
-   mv /var/lib/etcd /var/lib/etcd.before-restore.$(date -u +%Y%m%dT%H%M%SZ)
-   set -a; . /etc/etcd/etcd.env; set +a
-   etcdutl snapshot restore <快照> --data-dir /var/lib/etcd \
-     --name "$ETCD_NAME" --initial-cluster "$ETCD_INITIAL_CLUSTER" \
-     --initial-cluster-token "${ETCD_INITIAL_CLUSTER_TOKEN:-etcd-cluster}" \
-     --initial-advertise-peer-urls "$ETCD_INITIAL_ADVERTISE_PEER_URLS" \
-     --bump-revision <bump> --mark-compacted
-   chown -R etcd:etcd /var/lib/etcd
-   systemctl start etcd
+   systemctl start mftiko-api
+   mftiko session list -active true          # 記下每個 id 與它的 STS instance
+   # 在該 STS 主機上，對每個 id：印出來的就是沒有 worker 的
+   for id in <id> …; do
+     h=$(printf 'sts/%s' "$id" | sha256sum | cut -c1-16)
+     test -S /var/lib/mftiko/sts-agent/run/sts/$h.sock || echo "$id"
+   done
+   mftiko session end <id>                   # 對每個印出來的
    ```
 
-4. **檢查**（主機 A）。`endpoint health` 要帶 root（E12-D051），第 1 步的 export 已經帶了。revision 要大於 R_old：
+   確定要讓它重新啟動的才留著。
+6. **啟動其餘的服務**：主機 A 先 controller 與 SYM，再每台主機的 agent。
+7. **驗證：**
+   - agent 的 log 有 `shims adopted`，沒有 `stale_epoch`；`systemctl show -p NRestarts <unit>` 不再增加；`mftiko-store status` 的每個 instance 都有人持有。
+   - `mftiko_agent_up`、`mftiko_controller_leader`、`mftiko_region_available` 都是 1；API `/readyz` 是 200。
+   - 備份之後才建立的 session 沒有了，對應的 worker 由 agent 停掉。要的話重新建立。
+   - 備份之後改過憑證的帳號，要重新輸入。
+   - 確認之後刪掉 `mftiko_before_restore`。
 
-   ```sh
-   etcdctl endpoint health
-   new=$(etcdctl get /mftiko/v1/ --limit=1 -w json | rev); [ "$new" -gt "$R_old" ] && echo "ok: $new > $R_old"
-   etcdctl auth status                                                         # true
-   ```
+## 從 etcd 換到 Postgres
 
-5. **auth。** 角色表與 user 是快照時的。補上快照之後新增的：`mftiko-etcd-roles -in /etc/mftiko/controller/deployment.json -apply -secrets /etc/mftiko/etcd -region $r`。快照之後輪換過密碼的 user，以服務 env 裡現在的密碼再設一次：`etcdctl user passwd <user> --interactive=false`，stdin 給密碼（「輪換服務的密碼」第 3 步）。要以別的 user 測權限（`etcdctl --user …`），先 `unset ETCDCTL_USER ETCDCTL_PASSWORD`，否則 etcdctl 因為環境變數與旗標衝突而退出。
+依 [DECISIONS.md](DECISIONS.md) E25-D012（#608）。從最後一個有 etcd 的版本升到這一版，只做一次。更早的版本先升到那一版（它的文件在那個 tag 裡），再照這裡做。
 
-6. **加 epoch**（E12-D056），`-by` 是同一個 `$bump`。沒做這步，agent 會被 shim 以 `stale_epoch` 拒絕、一直重啟；controller 在第一次寫別的 region 時被那裡的 writer key 取代、一直重啟：
+控制面會停幾分鐘：這段時間不能建立或結束 session，worker 與交易照跑。`<tag>` 是新版，`$NEW` 是 `/opt/mftiko/releases/<tag>/bin`。命令以 root 執行。
 
-   ```sh
-   mftiko-etcd-backup -in /etc/mftiko/controller/deployment.json -secrets /etc/mftiko/etcd -raise-epochs -region $r -by $bump
-   ```
+**0. 事前準備。** 這一步不動任何行程，舊版照跑。
 
-   每個 epoch key 印一行 `<key>: <舊> -> <新>`。
+1. 每台主機 `mftiko-release fetch <tag> && mftiko-release install`。不要 `switch`。
+2. 主機 A：`$NEW/mftiko-migrate up`。它只多一個 schema `cp`，舊版不受影響。
+3. **新的部署 JSON**，拿掉 `regions`，只留 `instances` 與 `planes`。放在每台主機每一份舊檔旁邊，檔名加 `.pg`：`/etc/mftiko/{md,td,sts}-agent/topology.json`、`/etc/mftiko/{controller,api}/deployment.json`。
+4. **角色與 env**：照[建立角色](#建立角色)，`-in` 用新的 JSON。每個 agent 與 controller 的 env 複製成 `env.pg`，拿掉 `MFTIKO_ETCD_PASSWORD`（與 `MFTIKO_ETCD_PASSWORD_<region>`），加上 `MFTIKO_POSTGRES_DSN`。API 的 env 只要拿掉 etcd 的密碼。
+5. 從每台主機以每個角色試連一次：`psql "<該服務的 DSN>" -c 'SELECT 1'`。連不上就先修 `pg_hba.conf`、`listen_addresses` 與防火牆。
+6. 照舊版的程序存一份 etcd 快照，再 `pg_dump` 一份。
 
-7. **啟動**，先 controller 再 agent：`systemctl start mftiko-controller`，再在該 region 的主機 `systemctl start` 第 2 步停掉的 agent。還原的是 home region 時，快照裡的選主 key 要等它的 lease 過期，controller 約 15 秒後才當選；agent 在自己的 region 也一樣（E12-D057）。
+**1. 停控制面。** 每台主機 `systemctl stop mftiko-sts-agent mftiko-md-agent mftiko-td-agent`，主機 A 再 `systemctl stop mftiko-controller`。要用 `stop`，不要 `kill`。
 
-8. **驗證**，啟動 15 秒之後：
-   - agent 的 log 有 `shims adopted`，沒有 `stale_epoch`；controller 的 log 沒有 `superseded`；`systemctl show -p NRestarts <unit>` 不再增加。
-   - `mftiko instance show <inst>` 的 agent 在；`mftiko_agent_up`、`mftiko_controller_leader`、`mftiko_region_available` 都是 1；API `/readyz` 是 200。SSE 的 client 收到 `reset`（E10-D094）。
-   - 快照之後才建立的 session 沒有了，對應的 worker 由 agent 停掉（E12-D057）。要的話重新建立。
-   - 確認之後刪掉 `/var/lib/etcd.before-restore.*`。
+**2. 等 API 對完帳，再停它。** 這個數字要是 0，最多等兩分鐘：
+
+```sh
+psql "$DATABASE_URL" -Atc "SELECT count(*) FROM session_records WHERE state = 'pending'"
+systemctl stop mftiko-api
+```
+
+**3. 匯出，每個 region 的 etcd 各一份**（`etcdctl` 的設定照舊版的文件，用 root）：
+
+```sh
+etcdctl get --prefix /mftiko/v1/ -w json > /root/etcd-<region>.json
+```
+
+**4. 匯入**，在主機 A。第一個命令只檢查，看它列出的數量合不合理：
+
+```sh
+$NEW/mftiko-store import /root/etcd-*.json
+$NEW/mftiko-store import -apply /root/etcd-*.json
+$NEW/mftiko-store roles -in /etc/mftiko/controller/deployment.json.pg -apply -secrets /etc/mftiko/pg   # 再一次：退役的 instance 現在才看得出來
+```
+
+- `is running: stop every agent`：還有 agent 沒停，或剛停、租約還沒過期。確認之後從第 3 步再來。
+- `rows of session_records are pending`：API 停得太早。啟動舊的 API，從第 2 步再來。
+- `the store is not empty`：已經匯入過，或有新版的服務啟動過。
+
+**5. 換檔並換版。** 每台主機把 `.pg` 的檔案換上（舊的留成 `.etcd`），先主機 A 再主機 B `mftiko-release switch <tag>`。
+
+**6. 確認**，照 [runbook §2.1](runbook.md#21-換版) 第 3 步。另外：`mftiko-store status` 的每個 epoch 都比匯入時大；session 的 incarnation 沒有增加；結束一個不重要的 session，確認它真的停。
+
+**7. 收掉 etcd。** 確定不回退之後（例如跑滿一週）：每台主機 `systemctl disable --now etcd mftiko-etcd-backup.timer`，刪掉 `/etc/systemd/system/` 裡的 `etcd.service` 與 `mftiko-etcd-backup.*`、`/etc/mftiko/etcd/`、`/var/backups/mftiko/etcd/`、`/var/lib/etcd` 與那些 `.etcd` 檔。快照裡有封起來的帳號憑證，要一起刪。備份改照[上一節](#備份)。
+
+### 回退
+
+**第 4 步之前**：啟動舊版的服務就好，什麼都沒變。
+
+**之後**：etcd 停在匯出的那一刻，所以回退等於還原到那一刻。
+
+1. 每台主機停掉新版的服務（同還原的第 1 步）。
+2. etcd 的 epoch 比 shim 記得的小，要先加大。以**舊版**的 binary，每個 region 一次：`mftiko-etcd-backup -in <舊的部署 JSON> -secrets /etc/mftiko/etcd -raise-epochs -region <region> -by 1000000`。
+3. 把 `.etcd` 的檔案換回來。
+4. 換版之後結束過的 session，etcd 說它還在跑，舊版的 agent 會重新啟動它。所以先只換回並啟動 API（`mftiko-release rollback` 會重啟全部，先 `systemctl disable` 其他 unit），`mftiko session end` 那些 session，再啟用並啟動其他的。沒有結束過任何 session，就直接 `mftiko-release rollback`。
+5. 換版之後建立的 session 沒有了，worker 由 agent 停掉。
+
+**演練。** 2026-12-28 在一台開發機上以真的行程跑過：舊版跑著兩個 session（一個用內建行情，一個用宣告的來源），照上面的順序匯出、匯入、換版，再回退。每個 shim 與 worker 的 PID 都沒變，incarnation 沒增加。沒有在兩台主機或 testnet 上跑過。
 
 ## 祕密的備份與還原
 
-依 [DECISIONS.md](DECISIONS.md) E21-D003、E21-D004、E21-D038、E21-D079–E21-D081（E21-10，#522）。etcd 快照見上一節。Postgres 的備份（`pg_dump`）由部署端安排。這一節講的兩把金鑰不在那兩份備份裡，也**不能跟它們放在一起**：
+依 [DECISIONS.md](DECISIONS.md) E21-D003、E21-D004、E21-D038、E21-D079–E21-D081（E21-10，#522）。這一節講的兩把金鑰不在 Postgres 的備份裡，也**不能跟它放在一起**：
 
 | 祕密 | 在哪裡 | 跟哪一份備份放在一起，就解得開帳號 | 遺失的後果 |
 |---|---|---|---|
 | API 的帳號金鑰 `MFTIKO_ACCOUNT_KEYS` | 每個 API replica 的 `/etc/mftiko/api/env` | Postgres（`accounts.credentials`）：**所有**帳號 | 每個帳號要重新輸入憑證（E21-D003） |
-| TD 私鑰（seal key） | 每台 TD 主機的 `/etc/mftiko/td-agent/seal.key`（0600，`mftiko-td`） | 該 region 的 etcd 快照（`/td/{inst}/account/`）或 Postgres 的 `account_replicas`：該 instance 的帳號 | 換一把新的，API 從 Postgres 重封，不用重新輸入（E21-D038） |
+| TD 私鑰（seal key） | 每台 TD 主機的 `/etc/mftiko/td-agent/seal.key`（0600，`mftiko-td`） | Postgres（`account_replicas` 與 store 的 `/td/{inst}/account/`）：該 instance 的帳號 | 換一把新的，API 從 Postgres 重封，不用重新輸入（E21-D038） |
 
 ### API 的帳號金鑰
 
@@ -342,42 +326,42 @@ ls -l /var/backups/mftiko/etcd/*/
   1. 把備份的整串原樣寫回每個 replica 的 env，重啟 `mftiko-api`。
   2. 資料庫也是從備份還原的話，列上的 `key_version` 都要在盒子裡：`SELECT key_version, count(*) FROM accounts GROUP BY 1`。缺的版本從金鑰備份補回去，放在第一把之後，再重啟。
   3. 確認：`mftiko_account_key_old` 有樣本，而且最後回到 0。log 沒有 `account credentials were not re-encrypted`（[runbook §2.6.1](runbook.md#261-輪換-api-的帳號金鑰)）。要真的解開一次，就建立一個帶帳號的 session：API 從 AEAD 重封給 TD instance，建立成功就表示解得開。
-- **整串遺失：** 產生一把新的（版本號不要沿用），重啟 API，再對每個帳號 `mftiko account update <api_id> -key-file … -secret-file …` 重新輸入憑證。`api_id` 不變，所以 session 紀錄與 PMS 的歷史仍對得上。輸入之前，那個帳號不能建立新 session。已經投影到 etcd 的副本不受影響，正在跑的 session 照跑（E21-D034）。
+- **整串遺失：** 產生一把新的（版本號不要沿用），重啟 API，再對每個帳號 `mftiko account update <api_id> -key-file … -secret-file …` 重新輸入憑證。`api_id` 不變，所以 session 紀錄與 PMS 的歷史仍對得上。輸入之前，那個帳號不能建立新 session。已經封給 TD instance 的副本不受影響，正在跑的 session 照跑（E21-D034）。
 
 ### TD 私鑰
 
-- **產生與交付：** 在該 TD 主機上 `mftiko-seal keygen -key /etc/mftiko/td-agent/seal.key`，再 `chown mftiko-td`。私鑰不離開這台主機。公鑰由 TD agent 當選後寫進 etcd 的 `/td/{inst}/pubkey`（E21-D004），不用交給 API。
-- **備份：** 每個 instance 各存一份，同樣不放在 etcd 快照或 Postgres 備份旁邊。TD 私鑰加上該 region 的 etcd 快照，就解得開那個 instance 上所有帳號的副本。
-- **還原：** 放回同一個檔案（0600，`mftiko-td`），`systemctl restart mftiko-td-agent`。公鑰不變，API 什麼都不做。確認：`mftiko-seal pubkey -key /etc/mftiko/td-agent/seal.key` 與 etcd 的 `/mftiko/v1/td/<inst>/pubkey` 相同。
-- **遺失或外洩：** 產生一把新的、重啟 td-agent。agent 當選後發布新公鑰。API 記 error log `td pubkey changed`、`mftiko_td_pubkey_changed_total{td_instance}` 加一，並從 Postgres 重封該 instance 的每個副本（E21-D038）。worker 在 spawn 時才解開憑證，所以正在跑的 worker 不受影響。重封寫完之前重新 spawn 的 worker 會 `REJECTED`（`credentials_other_key`），重封之後下一次就成功。外洩的話，舊的 etcd 快照仍解得開，該 instance 上的帳號也要到交易所換 key。
+- **產生與交付：** 在該 TD 主機上 `mftiko-seal keygen -key /etc/mftiko/td-agent/seal.key`，再 `chown mftiko-td`。私鑰不離開這台主機。公鑰由 TD agent 當選後寫進 store 的 `/td/{inst}/pubkey`（E21-D004），不用交給 API。
+- **備份：** 每個 instance 各存一份，同樣不放在 Postgres 備份旁邊。TD 私鑰加上 Postgres 的備份，就解得開那個 instance 上所有帳號的副本。
+- **還原：** 放回同一個檔案（0600，`mftiko-td`），`systemctl restart mftiko-td-agent`。公鑰不變，API 什麼都不做。確認：`mftiko-seal pubkey -key /etc/mftiko/td-agent/seal.key` 與 `mftiko-store get /mftiko/v1/td/<inst>/pubkey` 相同。
+- **遺失或外洩：** 產生一把新的、重啟 td-agent。agent 當選後發布新公鑰。API 記 error log `td pubkey changed`、`mftiko_td_pubkey_changed_total{td_instance}` 加一，並從 Postgres 重封該 instance 的每個副本（E21-D038）。worker 在 spawn 時才解開憑證，所以正在跑的 worker 不受影響。重封寫完之前重新 spawn 的 worker 會 `REJECTED`（`credentials_other_key`），重封之後下一次就成功。外洩的話，舊的 Postgres 備份仍解得開，該 instance 上的帳號也要到交易所換 key。
 
 ### 公鑰第一次被採信（TOFU）
 
-API 第一次看到某個 instance 的 `/td/{inst}/pubkey` 就採信，把 SHA-256 指紋記進 `td_pubkeys`，不告警（E21-D004、E21-D041）。第一次採信可不可靠，靠的是 etcd RBAC：除了 root，只有該 instance 的 etcd 使用者能寫這把 key。新增 TD instance，或第一次換到 E21 的版本時，在**建立第一個用它的 session 之前**，於主機 A 檢查：
+API 第一次看到某個 instance 的 `/td/{inst}/pubkey` 就採信，把 SHA-256 指紋記進 `td_pubkeys`，不告警（E21-D004、E21-D041）。第一次採信可不可靠，靠的是 store 的權限：除了資料庫的擁有者，只有該 instance 的角色能寫這把 key。新增 TD instance，或第一次換到 E21 的版本時，在**建立第一個用它的 session 之前**，於主機 A 檢查：
 
-1. **只有該 instance 的角色能寫。** 以 root 列出每個角色的權限，寫到這把 key 的只能是同名角色（`mftiko-etcd-roles` 產生的，角色名就是 instance 名）：
+1. **只有該 instance 的角色能寫。** 在主機 A 列出寫得到這把 key 的角色，只能印出 `<inst>`：
 
    ```sh
-   export ETCDCTL_ENDPOINTS=<region 的 client URL> ETCDCTL_USER=root ETCDCTL_PASSWORD="$(cat /etc/mftiko/etcd/root)"
-   for r in $(etcdctl role list); do echo "== $r"; etcdctl role get "$r"; done
+   psql "$DATABASE_URL" -Atc "SELECT role FROM cp.perm WHERE write AND '/mftiko/v1/td/<inst>/pubkey' = key
+     OR write AND range_end <> '' AND '/mftiko/v1/td/<inst>/pubkey' >= key AND '/mftiko/v1/td/<inst>/pubkey' < range_end"
    ```
 
-   `/mftiko/v1/td/<inst>/pubkey` 出現在 `KV Write:` 底下的，只能是 `<inst>` 那個角色。任何角色有寫入整個 `/mftiko/v1/` 或 `/mftiko/v1/td/` 的 range，都要先查清楚是誰加的。`etcdctl user get <inst>` 只有角色 `<inst>`。這個角色的密碼只在該 TD 主機的 `/etc/mftiko/td-agent/env`。
-2. **etcd 上的值就是那台主機的私鑰推出來的。** 在 TD 主機上算，與主機 A 讀到的比對：
+   印出別的，就是有人改過 `cp.perm`。重跑 `mftiko-store roles -apply` 會整份換回來；先查清楚是誰改的。這個角色的密碼只在該 TD 主機的 `/etc/mftiko/td-agent/env` 與主機 A 的 `/etc/mftiko/pg/<inst>`。
+2. **store 上的值就是那台主機的私鑰推出來的。** 在 TD 主機上算，與主機 A 讀到的比對：
 
    ```sh
    # TD 主機
    /opt/mftiko/current/bin/mftiko-seal pubkey -key /etc/mftiko/td-agent/seal.key
    # 主機 A
-   etcdctl get --print-value-only /mftiko/v1/td/<inst>/pubkey
+   mftiko-store get /mftiko/v1/td/<inst>/pubkey
    ```
 
 3. **API 記下的指紋就是這把。** 指紋是公鑰 32 bytes 的 SHA-256：
 
    ```sh
-   # 主機 A；DSN 用 /etc/mftiko/api/env 的 MFTIKO_POSTGRES_DSN，不要印出來
-   psql "$MFTIKO_POSTGRES_DSN" -Atc "SELECT encode(fingerprint, 'hex') FROM td_pubkeys WHERE td_instance = '<inst>'"
-   etcdctl get --print-value-only /mftiko/v1/td/<inst>/pubkey | base64 -d | sha256sum
+   # 主機 A；兩行要相同
+   psql "$DATABASE_URL" -Atc "SELECT encode(fingerprint, 'hex') FROM td_pubkeys WHERE td_instance = '<inst>'"
+   echo '<上一步的公鑰>' | base64 -d | sha256sum
    ```
 
 三項都對才建立 session。任一項不對，就是有別人寫了這把 key：查清楚是誰、收回多出來的寫入權，再 `systemctl restart mftiko-td-agent`。agent 當選時發現值不同，會寫回自己的公鑰（E21-D004）；API 視為指紋改變，重封該 instance 的副本（E21-D038）。在這之前 API 已經封給錯的公鑰的帳號（`account_replicas` 有那個 instance 的列），都當成外洩，到交易所換 key。之後每次指紋改變都有 error log `td pubkey changed` 與 `mftiko_td_pubkey_changed_total`。沒有換 TD 私鑰時它增加了，照第 1 步查。
@@ -400,7 +384,7 @@ API 第一次看到某個 instance 的 `/td/{inst}/pubkey` 就採信，把 SHA-2
 ### port 與防火牆
 
 - STS agent 聽 `MFTIKO_LOG_LISTEN`（unit 預設 `:7442`）。`log_addr` 是 `MFTIKO_LOG_ADVERTISE`；空的就是主機名加實際的 port（E14-D019）。API 主機要解析得到這個名字，名字不對就給 `MFTIKO_LOG_ADVERTISE=<私有 IP>:7442`。
-- **只開給 API 主機。** 這條是明文 HTTP，一期不開 TLS（E14-D001），與 etcd、NATS 一樣只走私有網路或 VPN（E12-D052）。主機 B 的 7442 只允許主機 A（API 所在）連入。
+- **只開給 API 主機。** 這條是明文 HTTP，一期不開 TLS（E14-D001），與 NATS 一樣只走私有網路或 VPN（E12-D052）。主機 B 的 7442 只允許主機 A（API 所在）連入。
 - 聽不起來（port 被占用）時，agent 照常選主、跑 session，每 5 秒重試，log 有 `log listen`。聽上之後才寫 `log_addr`（E14-D021）。
 - MD、TD、controller 沒有這個端點。
 
@@ -461,7 +445,7 @@ MFTIKO_SYM_GRPC_TOKEN_FILE=/etc/mftiko/sym/grpc-tokens
 
 ### gRPC 的 port 與防火牆
 
-- **7450/tcp，只開給要讀的客戶端主機**，走私有網路或 VPN，與 etcd、NATS、session log 一樣（E12-D052）。h2c 是明文，token 在線上看得到。
+- **7450/tcp，只開給要讀的客戶端主機**，走私有網路或 VPN，與 NATS、session log 一樣（E12-D052）。h2c 是明文，token 在線上看得到。
 - `MFTIKO_SYM_GRPC_ADDR` 寫私有 IP，不寫 `:7450`：`:7450` 會聽到每張網卡，包括公網那張。
 - 每個 RPC 一行 access log（`"message":"grpc"`，帶 `rpc`、`name`、`peer`、`code`、`took`），`name` 是 token 檔裡那一行的名字，查是誰在呼叫。health 不寫（E22-D014）。
 - 多個 SYM replica 時，每個都可以開，客戶端連哪一個都一樣：任一 replica 的 `WatchChanges` 都收得到每張表的變更（E22-D009）。gRPC 的負載平衡不在一期（E22-D013）。
@@ -580,7 +564,7 @@ Prometheus 與 Loki 的 ruler 送同一個 Alertmanager（E16-D008）。策略 l
 | 輪換 md、td、sts 與 controller，含換版。worker 不斷，新 agent 收養 | 空窗時 `mftiko_agent_up` 或 `mftiko_controller_leader` 變 0，回來變 1。worker 的 phase 維持 `RUNNING` | `MftikoAgentDown`、`MftikoControllerNoLeader`（空窗長過 `for` 才響） |
 | 殺 worker。照平面規則重啟，策略端的影響見 §9.5 | phase 離開 `RUNNING`。重啟退避是 `BACKOFF`（需求 `PENDING`）；政策放棄是 `EXITED`（需求 `DEAD`）；shim 不在、最後狀態留著是 `LOST` | `MftikoWorkerBackoff`、`MftikoWorkerExited`、`MftikoWorkerLost` |
 | 重啟 agent 的 systemd unit。shim 與 worker 還在，新 agent 收養 | `WorkerStatus` 不綁 lease，phase 維持 `RUNNING`。`AgentRecord` 隨 term 消失，`mftiko_agent_up` 在空窗是 0 | `MftikoAgentDown` |
-| 拔掉 agent 與 etcd | API 仍看得到該 region 時，lease 到期後 `mftiko_agent_up` 變 0，`mftiko_region_available` 維持 1。API 也看不見時，`mftiko_region_available` 變 0，agent 的 0 不另外叫 | `MftikoAgentDown` 或 `MftikoRegionUnavailable` |
+| 拔掉 agent 與 Postgres 之間 | API 仍連得到 Postgres 時，租約到期後 `mftiko_agent_up` 變 0，`mftiko_region_available` 維持 1。Postgres 停了，或 API 也連不到時，**每個** region 的 `mftiko_region_available` 一起變 0，agent 的 0 不另外叫 | `MftikoAgentDown` 或 `MftikoRegionUnavailable` |
 | 拔掉 md conn worker 與 NATS | `mftiko_agent_up` 維持 1，phase 維持 `RUNNING`，feed ack 維持 `READY`。`mftiko_worker_bus_up` 變 0，恢復後回到 1。TD、STS 沒有這個系列。重連當下 gauge 就是 1，訂單簿要幾秒才追上 | `MftikoWorkerBusDown` |
 | 拔掉交易所連線 | `mftiko_agent_up` 維持 1，phase 維持 `RUNNING`。行程內重連不改 `WorkerStatus` 的 phase，不是 `DEAD` | 不響 |
 | 拔掉 controller 與遠端 region | controller 的 `AgentRecord` 在 home，`mftiko_controller_leader` 維持 1。API 到該 region 的 mirror 一起過期時 `mftiko_region_available` 變 0。只斷 controller、API 仍連得上時，這個 gauge 維持 1（W9：controller 維持現狀、不寫該 region） | `MftikoRegionUnavailable`（API 也看不到時）。只斷 controller 時不響 |
@@ -659,7 +643,7 @@ systemctl enable --now mftiko-latency-exporter
 
 `10.0.0.12` 換成這台主機上、Prometheus 走得到的私有位址。port 自定；dev 用 9095。
 
-聽的 port 只放行跑 Prometheus 的主機。明文 HTTP，一期不開 TLS，與 etcd、NATS 一樣只走私有網路或 VPN（E12-D052、E17-D006）。
+聽的 port 只放行跑 Prometheus 的主機。明文 HTTP，一期不開 TLS，與 NATS 一樣只走私有網路或 VPN（E12-D052、E17-D006）。
 
 Prometheus 在 API 那個 job 之外再加一個，不帶 bearer。每台 STS 主機一個 target。
 
@@ -763,7 +747,7 @@ stream label 是 `host`、`region`、`plane`（`sts`）、`instance`（STS insta
   ```
 
   開頭兩行讓同一個檔可以重複載入：`nft -f` 在一個交易裡換掉整個 table。加一台 Alloy 主機就改 `elements` 再 `nft -f` 一次。
-- 一期不開 TLS，與 etcd、NATS、session log 端點相同（E12-D052、E14-D001）。
+- 一期不開 TLS，與 NATS、session log 端點相同（E12-D052、E14-D001）。
 
 ### Alloy 的權限
 
@@ -1063,12 +1047,12 @@ mftiko-migrate up
 
 步驟見 PROTOCOL §3.7（E12-D033–E12-D037）。這一節不在 testnet 上演練；演練是 #385。
 
-1. 先把新的 etcd 角色表套上去。`mftiko-etcd-roles -format etcdctl` 印出的表裡，該 instance 的使用者要能讀自己的 `/mftiko/v1/retired/{inst}`，`api` 要能寫這把精確 key。`EnsureAuth` 只加不收回。角色表還沒重套時，agent 讀這把 key 會 permission denied，當成還沒退役、照常參選，避免升級之後全部起不來。
+1. 確認角色是現在這份部署的：`mftiko-store roles -in <部署 JSON> -apply -secrets /etc/mftiko/pg`。重跑是安全的，權限整份換成現在的。agent 讀不到 `/mftiko/v1/retired/{inst}` 就不參選（E25-D016）。
 2. 停掉並取消開機啟動，讓 `AgentRecord` 消失：`systemctl disable --now <unit>`。unit 仍是 `Restart=always`；只 `stop` 的話 systemd 會把它拉起來。等 `mftiko instance show <inst>` 的 agent 不在。
 3. `mftiko instance retire <inst>`。確認之後才送。`AgentRecord` 還在是 exit 13，`agent record is present`，什麼都沒寫。agent 不在時再執行一次仍成功。
 4. controller 看到 `/retired/{inst}` 之後：STS 上還沒結束的 session，`SessionDemand.end_reason` 寫成 `instance_retired`，再依 N4 的順序刪 MD、TD 需求與指派，`algo_id` 放開。MD、TD 不再接受新指派；已經指派出去的 session 不因此改判 `invalid_spec`。
-5. `mftiko-retire-clean -in <部署 JSON> -instance <inst>`，密碼是該 instance 的 etcd 密碼（`-etcd-password` 或 `$MFTIKO_ETCD_PASSWORD`）。它以該使用者刪 W1 屬於它的 key。spec、demand、account、scope 與 `/retired/{inst}` 留著。條件不滿足就停，不刪。
-6. `mftiko-etcd-roles -drop <inst>` 只印命令。以 root 在該 region 執行印出的 `user revoke-role`、`user delete`、`role delete`。
+5. `mftiko-store clean -in <部署 JSON> <inst>`。它刪掉這個 instance 自己寫的 key，並刪掉它的 Postgres 角色。spec、demand、account、scope 與 `/retired/{inst}` 留著。沒有退役，或 agent 還在，就停下來，什麼都不刪。
+6. 刪掉 `/etc/mftiko/pg/<inst>` 與該主機的 `/etc/mftiko/<服務>/env`。這個名字留在部署 JSON 裡，`roles -apply` 看到它已退役，不會再給它角色。
 7. 這個名字不能再用。同名 agent 看到 marker 就退出，不參選。
 
 ## 開啟自訂 MD

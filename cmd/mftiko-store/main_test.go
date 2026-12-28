@@ -226,6 +226,32 @@ func TestRolesAndClean(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Another password: who is connected stays, and who connects needs the new one.
+	fails(t, s, "", "no role that roles -apply made", "passwd", "-secrets", secrets, "nobody")
+	if out := ok(t, s, "", "passwd", "-secrets", secrets, "md-tw-1"); strings.Contains(out, strings.TrimSpace(string(pw))) || !strings.HasPrefix(out, "md-tw-1 has a new password") {
+		t.Errorf("passwd:\n%s", out)
+	}
+	next, err := os.ReadFile(filepath.Join(secrets, "md-tw-1"))
+	if err != nil || bytes.Equal(next, pw) {
+		t.Fatalf("the file has the old password, %v", err)
+	}
+	if _, err := md.Get(ctx, record); err != nil {
+		t.Errorf("connected before: %v", err)
+	}
+	for _, try := range []struct {
+		pw string
+		ok bool
+	}{{string(pw), false}, {string(next), true}} {
+		c, err := kv.Open(s.DSNWith("md-tw-1", strings.TrimSpace(try.pw)), kv.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Get(ctx, record); (err == nil) != try.ok {
+			t.Errorf("a new connection: %v, want ok %v", err, try.ok)
+		}
+		c.Close()
+	}
+
 	owner := s.Client(t)
 	demand := state.MDDemandKey("md-tw-1", "a1b2c3", "feed/x")
 	if _, err := owner.Put(ctx, demand, ""); err != nil {

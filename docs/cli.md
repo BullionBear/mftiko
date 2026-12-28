@@ -1,6 +1,6 @@
 # mftiko CLI
 
-`mftiko` 是平台的命令列客戶端，只對 API（`contract/openapi/api/v1.yaml`）說話，不連 etcd、NATS 或 Postgres（DECISIONS E11-D001）。這份文件講安裝、設定與認證、session 檔，以及 exit code。每個命令的細節看 `mftiko help <命令>`。
+`mftiko` 是平台的命令列客戶端，只對 API（`contract/openapi/api/v1.yaml`）說話，不連 NATS 或 Postgres（DECISIONS E11-D001）。這份文件講安裝、設定與認證、session 檔，以及 exit code。每個命令的細節看 `mftiko help <命令>`。
 
 ## 安裝
 
@@ -229,7 +229,7 @@ mftiko account update 4711 -worker none                                         
 | 14 | `not_terminal` | 刪除尚未結束的 session；先執行 `session end` |
 | 15 | `referenced` | 帳號仍被尚未結束的 session 引用 |
 | 16 | `algo_overlap` | `algo_ids` 與同帳號上未結束的 session 重疊 |
-| 17 | `region_unavailable` | 該 region 的 etcd 暫時讀不到 |
+| 17 | `region_unavailable` | 控制面的 store（Postgres）暫時讀不到 |
 | 18 | `storage_unavailable` | Postgres 不可用 |
 | 19 | `registry_unavailable` | 連不上策略 registry |
 | 20 | `internal` | API 內部錯誤；回報時附上 `X-Request-Id` |
