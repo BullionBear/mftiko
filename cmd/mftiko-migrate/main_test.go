@@ -45,7 +45,7 @@ func TestUpStatusAndChanged(t *testing.T) {
 	if err := run(append(args, "status"), &status); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(status.String(), " pending\n") != 14 {
+	if strings.Count(status.String(), " pending\n") != 15 {
 		t.Fatalf("status before up:\n%s", status.String())
 	}
 
@@ -68,6 +68,7 @@ func TestUpStatusAndChanged(t *testing.T) {
 		"applied 0012_session_record_api_ids\n",
 		"applied 0013_symbol_changed\n",
 		"applied 0014_account_worker\n",
+		"applied 0015_control_plane\n",
 	} {
 		if !strings.Contains(up.String(), line) {
 			t.Fatalf("up missing %q\n%s", line, up.String())
