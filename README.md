@@ -40,6 +40,7 @@ cmd/                      one directory per binary (bin/<name> after `make build
   mftiko-mdfetch          stateless md.fetch service
   mftiko-sym              symbol service: NATS always; SymService over gRPC with -grpc-addr and a bearer token file (docs/operations.md, "SYM 的 gRPC")
   mftiko-migrate          applies the PostgreSQL migrations (a deploy step)
+  mftiko-store            the control plane store: its roles, its state, an import from etcd, and what a restore needs
   mftiko-pack             packs a strategy binary into an OCI artifact and pushes it
   mftiko-controller       controller: one leader, derives demands
   mftiko-etcd-roles       prints the etcd users and roles, derived from the instance list; -apply applies them
