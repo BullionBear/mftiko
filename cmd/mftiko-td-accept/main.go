@@ -2,9 +2,9 @@
 // E6-13, E6-14; epic #8): an account and its demand written by hand, orders sent on td.order as a
 // session would, td.evt watched for seq per incarnation, td.view read, the private stream cut from
 // outside the account worker, and the venue account switched to hedge mode. deploy/accept/README.md
-// is the runbook. It is a dev tool: it reuses the observer's all-subjects NATS user and etcd root.
+// is the runbook. It is a dev tool: it reuses the observer's all-subjects NATS user and writes to the store
+// as its owner.
 //
-//	mftiko-td-accept setup   [-topology FILE]                etcd role and user for -instance (TD), auth on
 //	mftiko-td-accept account -api-id N -kind K -seal-key F   seal credentials JSON from stdin, write the account
 //	mftiko-td-accept demand  put|del SESSION API_ID          write or delete one TD demand entry
 //	mftiko-td-accept acks                                    print the instance's acks
@@ -36,15 +36,14 @@ import (
 )
 
 var (
-	etcdURL  = flag.String("etcd", envOr("MFTIKO_ETCD", "http://127.0.0.1:2379"), "etcd endpoint (default $MFTIKO_ETCD)")
-	password = flag.String("etcd-password", os.Getenv("MFTIKO_ETCD_PASSWORD"), "password of root and of the user setup creates (default $MFTIKO_ETCD_PASSWORD)")
+	database = flag.String("database", os.Getenv("DATABASE_URL"), "PostgreSQL URL of the store's owner (default $DATABASE_URL)")
 	natsURL  = flag.String("nats", envOr("NATS_URL", "nats://127.0.0.1:4222"), "NATS URL (default $NATS_URL)")
 	creds    = flag.String("nats-creds", os.Getenv("MFTIKO_NATS_CREDS"), "NATS credentials of the observer (default $MFTIKO_NATS_CREDS)")
 	instance = flag.String("instance", "td1", "TD instance")
 )
 
 var commands = map[string]func() error{
-	"setup": setup, "account": account, "demand": demand, "acks": acks,
+	"account": account, "demand": demand, "acks": acks,
 	"submit": submit, "cancel": cancel, "batch": batch, "view": view, "watch": watch,
 	"conns": conns, "cut": cut, "mode": mode,
 }
@@ -70,7 +69,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: mftiko-td-accept setup|account|demand|acks|submit|cancel|batch|view|watch|conns|cut|mode [flags]")
+	fmt.Fprintln(os.Stderr, "usage: mftiko-td-accept account|demand|acks|submit|cancel|batch|view|watch|conns|cut|mode [flags]")
 	os.Exit(2)
 }
 

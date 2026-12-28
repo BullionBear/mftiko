@@ -47,7 +47,7 @@ var (
 //
 // feedInst maps a feed key, topic.UniversalTicker, to the MD instance that
 // holds it. The caller resolves that instance. This function does not read
-// FeedDecl.md_instance and does not dial etcd or NATS (E08-D020).
+// FeedDecl.md_instance and does not dial Postgres or NATS (E08-D020).
 //
 // Each declared feed adds one publish subject, md.v1.view.{inst}.{topic}.{ticker},
 // and one subscribe subject, md.v1.f.{inst}.{topic}.{ticker}. md.v1.fetch.> is

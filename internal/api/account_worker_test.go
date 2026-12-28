@@ -28,7 +28,7 @@ type workerFix struct {
 func newWorkerFix(t *testing.T) *workerFix {
 	t.Helper()
 	reg := artifacttest.New(t)
-	f := &workerFix{accountFix: newAccountFix(t, startAccountsDB(t)), repo: reg.Addr() + "/desk/td"}
+	f := &workerFix{accountFix: newAccountFix(t), repo: reg.Addr() + "/desk/td"}
 	f.v1 = reg.Push(t, "desk/td", "v1", artifact.KindTDAccount, tinyELF(), nil)
 	f.v2 = reg.Push(t, "desk/td", "v2", artifact.KindTDAccount, append(tinyELF(), 0), nil)
 	reg.Push(t, "desk/md", "v1", artifact.KindMDConn, tinyELF(), nil)

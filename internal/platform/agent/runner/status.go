@@ -6,12 +6,12 @@ import (
 	"maps"
 	"slices"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/platform/agent"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
@@ -27,13 +27,13 @@ const (
 
 // Lister reads the agent's own worker/ prefix: a state.Reader.
 type Lister interface {
-	Get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error)
+	Get(ctx context.Context, key string, opts ...kv.OpOption) (*kv.GetResponse, error)
 }
 
 // writer is the term's fenced writes.
 type writer interface {
-	Put(ctx context.Context, key, val string, opts ...clientv3.OpOption) error
-	Delete(ctx context.Context, key string, opts ...clientv3.OpOption) error
+	Put(ctx context.Context, key, val string) error
+	Delete(ctx context.Context, key string, opts ...kv.OpOption) error
 }
 
 // statuses writes the WorkerStatus of each worker, only when it changes (PROTOCOL §3.2 W7.2): it remembers what
@@ -42,7 +42,7 @@ type statuses struct {
 	w     writer
 	plane state.Plane
 	inst  string
-	held  map[string]string // etcd key -> the value it holds
+	held  map[string]string // key -> the value it holds
 }
 
 func newStatuses(w writer, p state.Plane, inst string) *statuses {
@@ -51,7 +51,7 @@ func newStatuses(w writer, p state.Plane, inst string) *statuses {
 
 // load lists what the worker/ prefix holds now (W7.3).
 func (s *statuses) load(ctx context.Context, r Lister) error {
-	resp, err := r.Get(ctx, state.WorkerStatusPrefix(s.plane, s.inst), clientv3.WithPrefix())
+	resp, err := r.Get(ctx, state.WorkerStatusPrefix(s.plane, s.inst), kv.WithPrefix())
 	if err != nil {
 		return fmt.Errorf("agent: list worker statuses: %w", err)
 	}
@@ -66,7 +66,7 @@ func (s *statuses) key(k agent.WorkerKey) string {
 	return state.WorkerStatusKey(s.plane, s.inst, state.WorkerHash(string(k)))
 }
 
-// sync makes etcd hold want, one key at a time, writing only what differs: a key it holds that want lacks is
+// sync makes the store hold want, one key at a time, writing only what differs: a key it holds that want lacks is
 // deleted unless keep says to leave it. The first failure stops it; what was not written is tried at the next sync.
 func (s *statuses) sync(ctx context.Context, want map[string]string, keep func(key string) bool) error {
 	for _, k := range slices.Sorted(maps.Keys(want)) {

@@ -3,6 +3,6 @@
 // bindings, start and the end of a session (N2, N3), and plans the deletes of
 // a session that has ended and of demands whose session is gone (N4, N5).
 // Input is the global view (E13-D020); output is the keys to write and to delete.
-// Nothing here dials the store, so the package tests without etcd. The wiring
+// Nothing here dials the store, so the package tests without Postgres. The wiring
 // is internal/controller/daemon.
 package controller

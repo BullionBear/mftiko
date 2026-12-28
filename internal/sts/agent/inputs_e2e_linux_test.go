@@ -22,7 +22,6 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
 	"github.com/BullionBear/mftiko/internal/platform/natsdev"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 	"github.com/BullionBear/mftiko/internal/sts"
 	"github.com/BullionBear/mftiko/internal/sts/issuer"
 )
@@ -30,7 +29,7 @@ import (
 // TestE2EInputs is E15-05: a directory pushed with mftiko-pack data reaches a Go strategy
 // read-only through the API, the controller, STS, and the shim. The strategy is
 // examples/strategies/inputs, packed with mftiko-pack, and the registry is registry:2
-// (E10-D061). Nothing writes etcd directly.
+// (E10-D061). Nothing writes the store directly.
 func TestE2EInputs(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes through 0444 and 0555; the strategy checks for EACCES")
@@ -235,7 +234,7 @@ func inputTree(t *testing.T, size int) (dir string, files map[string]string) {
 // in-process NATS, as setupHello does against the in-process registry.
 func setupInputsSTS(t *testing.T, reg, dataRepo string) *env {
 	t.Helper()
-	inst, topo, root := openCluster(t)
+	e, topo := openStore(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -253,9 +252,9 @@ func setupInputsSTS(t *testing.T, reg, dataRepo string) *env {
 	t.Cleanup(func() { os.RemoveAll(wd) })
 	buf := &syncBuf{}
 	log := zerolog.New(buf).Level(zerolog.InfoLevel)
-	e := &env{t: t, root: root, log: buf}
+	e.log = buf
 	e.cfg = Config{
-		Topology: topo, Instance: inst, Dial: state.AuthDial(inst, etcdtest.Password(inst)),
+		Topology: topo, Instance: testInst, DSN: e.s.DSNAs(testInst),
 		Term:           state.TermOptions{ID: t.Name()},
 		WorkDir:        wd,
 		DataDir:        t.TempDir(),
@@ -270,7 +269,7 @@ func setupInputsSTS(t *testing.T, reg, dataRepo string) *env {
 		Grace:      DefaultGrace,
 		Resync:     50 * time.Millisecond,
 		StaleAfter: 5 * time.Second,
-		Mirror:     state.MirrorOptions{ProbeInterval: 50 * time.Millisecond, Log: &log},
+		Mirror:     state.MirrorOptions{Poll: 50 * time.Millisecond, Log: &log},
 		Release:    "test",
 		Log:        log,
 	}

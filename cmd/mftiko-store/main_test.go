@@ -28,7 +28,7 @@ func TestMain(m *testing.M) {
 const etcdDump = "testdata/etcd.json"
 
 const deploy = `{
-	"endpoints": ["http://127.0.0.1:1"],
+
 	"instances": {"controller": "tw", "md-tw-1": "tw", "td-tw-1": "tw", "sts-tw-1": "jp"},
 	"planes": {"md-tw-1": "md", "td-tw-1": "td", "sts-tw-1": "sts"}
 }`

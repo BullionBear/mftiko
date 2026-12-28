@@ -16,14 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog"
-	"go.etcd.io/etcd/api/v3/mvccpb"
-	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
+	"github.com/BullionBear/mftiko/internal/platform/kv"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 // sessionSeq is an id source that draws ids, in order, on every allocation: every replica and every request
@@ -138,14 +136,10 @@ func TestAllocate(t *testing.T) {
 
 func TestClassify(t *testing.T) {
 	unavail := []error{
-		rpctypes.ErrNoLeader,
-		rpctypes.ErrTimeout,
-		rpctypes.ErrTooManyRequests,
-		status.Error(codes.Unavailable, "connection refused"),
-		status.Error(codes.DeadlineExceeded, "deadline"),
+		&pgconn.PgError{Code: "57P01", Message: "terminating connection due to administrator command"},
+		&pgconn.PgError{Code: "53300", Message: "too many connections"},
 		context.DeadlineExceeded,
-		fmt.Errorf("state: txn in tw: %w", rpctypes.ErrTimeoutDueToLeaderFail),
-		fmt.Errorf("state: waiting for the dial of jp: %w", context.DeadlineExceeded),
+		fmt.Errorf("kv: %w", io.ErrUnexpectedEOF),
 		state.ErrStoreClosed,
 	}
 	for _, err := range unavail {
@@ -158,8 +152,8 @@ func TestClassify(t *testing.T) {
 		}
 	}
 	other := []error{
-		rpctypes.ErrPermissionDenied,
-		status.Error(codes.InvalidArgument, "bad"),
+		kv.ErrDenied,
+		&pgconn.PgError{Code: "42601", Message: "syntax error"},
 		fmt.Errorf("%w: api may not write", state.ErrNotWriter),
 		state.ErrBadRange,
 		state.ErrBadKey,
@@ -186,18 +180,17 @@ func TestClassify(t *testing.T) {
 // writeEnv is the store under RBAC, behind a proxy that a test can cut, and a deployment of two regions. Replicas of the
 // API run as the api user.
 type writeEnv struct {
-	server *etcdtest.Server
-	proxy  *etcdtest.Proxy
+	server *kvtest.Server
+	proxy  *kvtest.Proxy
 	cfg    Config
 	log    *lockedBuf
 }
 
 func newWriteEnv(t *testing.T) *writeEnv {
 	t.Helper()
-	server := etcdtest.Start(t)
-	proxy := etcdtest.NewProxy(t, server)
+	server := shared.Take(t)
+	proxy := kvtest.NewProxy(t, server)
 	topo := state.Topology{
-		Endpoints: proxy.Endpoints(),
 		Instances: map[string]string{
 			state.ControllerInstance: "tw",
 			"sts-tw-1":               "tw",
@@ -227,14 +220,13 @@ func newWriteEnv(t *testing.T) *writeEnv {
 	}
 	buf := &lockedBuf{}
 	cfg, err := Load(bytes.NewReader(dep), bytes.NewReader(conf), Input{
-		EtcdPassword: etcdtest.Password(state.UserAPI),
-		CookieKey:    "cookie-key",
-		AccountKeys:  testAccountKeys,
-		PostgresDSN:  "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
+		CookieKey:   "cookie-key",
+		AccountKeys: testAccountKeys,
+		PostgresDSN: server.DSN(),
 		Mirror: state.MirrorOptions{
-			ProbeInterval: 100 * time.Millisecond,
-			MinBackoff:    20 * time.Millisecond,
-			MaxBackoff:    200 * time.Millisecond,
+			Poll:       100 * time.Millisecond,
+			MinBackoff: 20 * time.Millisecond,
+			MaxBackoff: 200 * time.Millisecond,
 		},
 		Log: zerolog.New(buf).Level(zerolog.InfoLevel),
 	})
@@ -242,9 +234,10 @@ func newWriteEnv(t *testing.T) *writeEnv {
 		t.Fatal(err)
 	}
 	// Replicas with no ended session are deleted after td_replica_grace (E21-D056).
-	// These tests project a replica and then keep using etcd. A mirror kick after the
+	// These tests project a replica and then keep using it. A mirror kick after the
 	// 10s default would remove it. The grace test sets its own clock and grace.
 	cfg.TDReplicaGrace = time.Hour
+	cfg.storeDSN = proxy.DSN(server)
 	return &writeEnv{server: server, proxy: proxy, cfg: cfg, log: buf}
 }
 
@@ -309,8 +302,8 @@ func hasKey(v state.View, key string) bool {
 	return ok
 }
 
-// get reads key as root, nil if absent.
-func (e *writeEnv) get(t *testing.T, key string) *mvccpb.KeyValue {
+// get reads key as the owner, nil if absent.
+func (e *writeEnv) get(t *testing.T, key string) *kv.KeyValue {
 	t.Helper()
 	resp, err := e.server.Client(t).Get(t.Context(), key)
 	if err != nil {
@@ -473,7 +466,7 @@ func TestConditionalWrites(t *testing.T) {
 	// update: another write lands between the read and the CAS, so the txn fails and update runs f again on what that
 	// failed txn read back.
 	var saw []string
-	rev3, err := update(ctx, w, key, 3, func(cur *mvccpb.KeyValue) ([]byte, bool, error) {
+	rev3, err := update(ctx, w, key, 3, func(cur *kv.KeyValue) ([]byte, bool, error) {
 		saw = append(saw, string(cur.Value))
 		if len(saw) == 1 {
 			putKey(t, ctx, e.server, key, "v2 by someone else")
@@ -487,12 +480,12 @@ func TestConditionalWrites(t *testing.T) {
 		t.Fatalf("after update: %+v", kv)
 	}
 	// No change: nothing written, the revision read is returned.
-	if r, err := update(ctx, w, key, 3, func(*mvccpb.KeyValue) ([]byte, bool, error) { return nil, false, nil }); err != nil || r != rev3 {
+	if r, err := update(ctx, w, key, 3, func(*kv.KeyValue) ([]byte, bool, error) { return nil, false, nil }); err != nil || r != rev3 {
 		t.Fatalf("no change: %d, %v; want %d", r, err, rev3)
 	}
 	// Changed on every attempt: errConflict after them.
 	n := 0
-	_, err = update(ctx, w, key, 3, func(cur *mvccpb.KeyValue) ([]byte, bool, error) {
+	_, err = update(ctx, w, key, 3, func(cur *kv.KeyValue) ([]byte, bool, error) {
 		n++
 		putKey(t, ctx, e.server, key, fmt.Sprintf("bump %d", n))
 		return []byte("lost"), true, nil
@@ -500,7 +493,7 @@ func TestConditionalWrites(t *testing.T) {
 	if !errors.Is(err, errConflict) || n != 3 {
 		t.Fatalf("always raced: %v after %d", err, n)
 	}
-	_, err = update(ctx, w, state.SessionSpecKey("sts-tw-1", "000000"), 3, func(cur *mvccpb.KeyValue) ([]byte, bool, error) {
+	_, err = update(ctx, w, state.SessionSpecKey("sts-tw-1", "000000"), 3, func(cur *kv.KeyValue) ([]byte, bool, error) {
 		if cur == nil {
 			return nil, false, errNotFound
 		}

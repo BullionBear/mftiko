@@ -10,12 +10,12 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 // pollInterval is how often a condition is sampled. It is not the bound: a
@@ -66,27 +66,24 @@ func testLog(t *testing.T) zerolog.Logger {
 	return zerolog.New(buf)
 }
 
-func topology(srv *etcdtest.Server) state.Topology {
+func topology() state.Topology {
 	return state.Topology{
-		Endpoints: srv.Endpoints(),
 		Instances: map[string]string{state.ControllerInstance: "tw", "md-tw-1": "tw", "md-jp-1": "jp"},
 	}
 }
 
-func applyAuth(t *testing.T, ctx context.Context, topo state.Topology, srv *etcdtest.Server) {
+func applyAuth(t *testing.T, topo state.Topology, srv *kvtest.Server) {
 	t.Helper()
-	applyPlanes(t, ctx, topo, mdPlanes(topo), srv)
+	applyPlanes(t, topo, mdPlanes(topo), srv)
 }
 
-func applyPlanes(t *testing.T, ctx context.Context, topo state.Topology, planes map[string]state.Plane, srv *etcdtest.Server) {
+func applyPlanes(t *testing.T, topo state.Topology, planes map[string]state.Plane, srv *kvtest.Server) {
 	t.Helper()
-	roles, err := state.AuthRoles(topo, planes)
+	roles, err := state.StoreRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := state.EnsureAuth(ctx, srv.Client(t), roles, etcdtest.Password); err != nil {
-		t.Fatal(err)
-	}
+	srv.Apply(t, roles)
 }
 
 func mdPlanes(topo state.Topology) map[string]state.Plane {
@@ -100,11 +97,11 @@ func mdPlanes(topo state.Topology) map[string]state.Plane {
 	return planes
 }
 
-func config(topo state.Topology, id string, log zerolog.Logger) Config {
+func config(srv *kvtest.Server, topo state.Topology, id string, log zerolog.Logger) Config {
 	return Config{
 		Topology: topo,
 		Planes:   mdPlanes(topo),
-		Dial:     state.AuthDial(state.ControllerInstance, etcdtest.Password(state.ControllerInstance)),
+		DSN:      srv.DSNAs(state.ControllerInstance),
 		Term:     state.TermOptions{ID: id},
 		Release:  "test",
 		Log:      log,
@@ -237,11 +234,11 @@ func demand(region string) string {
 
 var (
 	clientMu sync.Mutex
-	clients  = map[*etcdtest.Server]*clientv3.Client{}
+	clients  = map[*kvtest.Server]*kv.Client{}
 )
 
-// client is the server's root client, one per server for the life of the test.
-func client(t *testing.T, srv *etcdtest.Server) *clientv3.Client {
+// client is the owner's client, one per server for the life of the test.
+func client(t *testing.T, srv *kvtest.Server) *kv.Client {
 	t.Helper()
 	clientMu.Lock()
 	defer clientMu.Unlock()
@@ -258,23 +255,23 @@ func client(t *testing.T, srv *etcdtest.Server) *clientv3.Client {
 	return c
 }
 
-func recordOf(t *testing.T, ctx context.Context, srv *etcdtest.Server) (*statev1.AgentRecord, int64, bool) {
+func recordOf(t *testing.T, ctx context.Context, srv *kvtest.Server) (*statev1.AgentRecord, bool) {
 	t.Helper()
 	resp, err := client(t, srv).Get(ctx, state.AgentKey(state.PlaneCtl, state.ControllerInstance))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(resp.Kvs) == 0 {
-		return nil, 0, false
+		return nil, false
 	}
 	rec := &statev1.AgentRecord{}
 	if err := proto.Unmarshal(resp.Kvs[0].Value, rec); err != nil {
 		t.Fatal(err)
 	}
-	return rec, resp.Kvs[0].Lease, true
+	return rec, true
 }
 
-func valueOf(t *testing.T, ctx context.Context, srv *etcdtest.Server, key string) (string, bool) {
+func valueOf(t *testing.T, ctx context.Context, srv *kvtest.Server, key string) (string, bool) {
 	t.Helper()
 	resp, err := client(t, srv).Get(ctx, key)
 	if err != nil {
@@ -286,30 +283,18 @@ func valueOf(t *testing.T, ctx context.Context, srv *etcdtest.Server, key string
 	return string(resp.Kvs[0].Value), true
 }
 
-func electionCount(t *testing.T, ctx context.Context, srv *etcdtest.Server) int {
-	t.Helper()
-	resp, err := client(t, srv).Get(ctx, state.ElectionPrefix(state.PlaneCtl, state.ControllerInstance)+"/",
-		clientv3.WithPrefix())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(resp.Kvs)
-}
-
-func epochString(e int64) string { return fmt.Sprintf("%020d", e) }
-
 func TestStartRejects(t *testing.T) {
 	ctx := t.Context()
+	const nowhere = "postgres://x@127.0.0.1:1/x"
 	bare := state.Topology{
-		Endpoints: []string{"http://127.0.0.1:1"},
 		Instances: map[string]string{"md-tw-1": "tw"},
 	}
 	withCtl := bare
 	withCtl.Instances = map[string]string{state.ControllerInstance: "tw", "md-tw-1": "tw"}
 	planes := map[string]state.Plane{"md-tw-1": state.PlaneMD}
-	ready := Config{Topology: withCtl, Planes: planes, Dial: state.DefaultDial, Term: state.TermOptions{ID: "a"}}
-	noDial := ready
-	noDial.Dial = nil
+	ready := Config{Topology: withCtl, Planes: planes, DSN: nowhere, Term: state.TermOptions{ID: "a"}}
+	noDSN := ready
+	noDSN.DSN = ""
 	noID := ready
 	noID.Term.ID = ""
 	negTTL := ready
@@ -320,13 +305,13 @@ func TestStartRejects(t *testing.T) {
 	missingPlane.Planes = nil
 	for name, cfg := range map[string]Config{
 		"empty":          {},
-		"no controller":  {Topology: bare, Dial: state.DefaultDial, Term: state.TermOptions{ID: "a"}},
-		"no dial":        noDial,
+		"no controller":  {Topology: bare, DSN: nowhere, Term: state.TermOptions{ID: "a"}},
+		"no store":       noDSN,
 		"no id":          noID,
 		"negative ttl":   negTTL,
 		"negative stale": negStale,
 		"missing plane":  missingPlane,
-		"empty topology": {Dial: state.DefaultDial, Term: state.TermOptions{ID: "a"}},
+		"empty topology": {DSN: nowhere, Term: state.TermOptions{ID: "a"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Start(ctx, cfg); err == nil {
@@ -345,26 +330,28 @@ func TestStartRejects(t *testing.T) {
 func TestOnlyLeaderWrites(t *testing.T) {
 	ctx := t.Context()
 	log := testLog(t)
-	srv := etcdtest.Start(t)
-	topo := topology(srv)
-	applyAuth(t, ctx, topo, srv)
+	srv := shared.Take(t)
+	topo := topology()
+	applyAuth(t, topo, srv)
 	key := demand("tw")
 
-	a := startAsync(t, ctx, config(topo, "a", log))
+	a := startAsync(t, ctx, config(srv, topo, "a", log))
 	ac := a.ready(30 * time.Second)
-	rec, _, ok := recordOf(t, ctx, srv)
+	rec, ok := recordOf(t, ctx, srv)
 	if !ok || rec.GetEpoch() != 1 {
 		t.Fatalf("leader record %+v present %v", &rec, ok)
 	}
-	b := startAsync(t, ctx, config(topo, "b", log))
+	bcfg := config(srv, topo, "b", log)
+	bcfg.DSN = kvtest.Named(bcfg.DSN, "b")
+	b := startAsync(t, ctx, bcfg)
 	until(t, 20*time.Second, "the follower is waiting in Campaign", func() error {
 		if !b.waiting() {
 			return errors.New("follower returned from Start")
 		}
-		if n := electionCount(t, ctx, srv); n != 2 {
-			return fmt.Errorf("%d election keys", n)
+		if !srv.Connected(t, "b") {
+			return errors.New("the follower is not connected")
 		}
-		got, _, ok := recordOf(t, ctx, srv)
+		got, ok := recordOf(t, ctx, srv)
 		if !ok || got.GetEpoch() != 1 || got.GetStartedAtNs() != rec.GetStartedAtNs() {
 			return fmt.Errorf("record changed: %+v present %v", &got, ok)
 		}
@@ -384,7 +371,7 @@ func TestOnlyLeaderWrites(t *testing.T) {
 	}
 	bc := b.ready(30 * time.Second)
 	until(t, 20*time.Second, "the follower's record is in place", func() error {
-		got, _, ok := recordOf(t, ctx, srv)
+		got, ok := recordOf(t, ctx, srv)
 		if !ok || got.GetEpoch() != rec.GetEpoch()+1 {
 			return fmt.Errorf("record %+v present %v", &got, ok)
 		}
@@ -399,34 +386,23 @@ func TestOnlyLeaderWrites(t *testing.T) {
 	}
 }
 
-// A newer writer epoch ends the term. Later writes fail and change nothing, and Wait returns ErrSuperseded.
+// A newer term ends this one. Later writes fail and change nothing, and Wait returns ErrSuperseded.
 func TestSupersededExits(t *testing.T) {
 	ctx := t.Context()
 	log := testLog(t)
-	srv := etcdtest.Start(t)
-	topo := topology(srv)
-	applyAuth(t, ctx, topo, srv)
-	p := startAsync(t, ctx, config(topo, t.Name(), log))
+	srv := shared.Take(t)
+	topo := topology()
+	applyAuth(t, topo, srv)
+	p := startAsync(t, ctx, config(srv, topo, t.Name(), log))
 	c := p.ready(30 * time.Second)
-	rec, _, ok := recordOf(t, ctx, srv)
-	if !ok {
-		t.Fatal("no record")
-	}
 	waitFresh(t, c)
 	twKey := demand("tw")
 	if err := c.Put(ctx, twKey, "orig"); err != nil {
 		t.Fatal(err)
 	}
-	newer := epochString(rec.GetEpoch() + 1)
-	jpWriter := state.WriterKey(state.PlaneCtl, state.ControllerInstance)
-	if _, err := client(t, srv).Put(ctx, jpWriter, newer); err != nil {
-		t.Fatal(err)
-	}
+	srv.TakeOver(t, state.ControllerInstance)
 	if err := c.Put(ctx, demand("jp"), "nope"); !errors.Is(err, state.ErrSuperseded) {
 		t.Fatalf("jp write: %v", err)
-	}
-	if v, ok := valueOf(t, ctx, srv, jpWriter); !ok || v != newer {
-		t.Fatalf("jp writer %q present %v", v, ok)
 	}
 	if _, ok := valueOf(t, ctx, srv, demand("jp")); ok {
 		t.Fatal("superseded term wrote jp")
@@ -440,30 +416,18 @@ func TestSupersededExits(t *testing.T) {
 	if err := c.Wait(); !errors.Is(err, state.ErrSuperseded) {
 		t.Fatalf("exit: %v", err)
 	}
-	until(t, 10*time.Second, "the record is revoked", func() error {
-		if _, _, ok := recordOf(t, ctx, srv); ok {
-			return errors.New("record still there")
-		}
-		return nil
-	})
 }
 
-// A lost election session ends the term with ErrSessionLost, and writes stop.
+// A lost lease ends the term with ErrSessionLost, and writes stop.
 func TestSessionLostExits(t *testing.T) {
 	ctx := t.Context()
 	log := testLog(t)
-	srv := etcdtest.Start(t)
-	topo := topology(srv)
-	applyAuth(t, ctx, topo, srv)
-	p := startAsync(t, ctx, config(topo, t.Name(), log))
+	srv := shared.Take(t)
+	topo := topology()
+	applyAuth(t, topo, srv)
+	p := startAsync(t, ctx, config(srv, topo, t.Name(), log))
 	c := p.ready(30 * time.Second)
-	_, lease, ok := recordOf(t, ctx, srv)
-	if !ok || lease == 0 {
-		t.Fatal("no record")
-	}
-	if _, err := client(t, srv).Revoke(ctx, clientv3.LeaseID(lease)); err != nil {
-		t.Fatal(err)
-	}
+	srv.RunOut(t, state.ControllerInstance)
 	done := make(chan error, 1)
 	go func() { done <- c.Wait() }()
 	select {
@@ -472,7 +436,7 @@ func TestSessionLostExits(t *testing.T) {
 			t.Fatalf("exit: %v", err)
 		}
 	case <-time.After(20 * time.Second):
-		t.Fatal("still running after the session was revoked")
+		t.Fatal("still running after its lease ran out")
 	}
 	if err := c.Put(ctx, demand("tw"), "x"); !errors.Is(err, state.ErrSessionLost) {
 		t.Fatalf("write after session loss: %v", err)

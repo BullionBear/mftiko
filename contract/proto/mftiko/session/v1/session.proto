@@ -7,7 +7,7 @@ import "mftiko/session/v1/selector.proto";
 
 option go_package = "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1;sessionv1";
 
-// session 的宣告：使用者經 API server 寫進 etcd（§3.1）；controller 依它推導需求，STS agent 依它起 worker，策略在
+// session 的宣告：使用者經 API server 寫進 store（§3.1）；controller 依它推導需求，STS agent 依它起 worker，策略在
 // InitPayload 拿到自己宣告的那一份（§6.1）。歸 STS 擁有；state.v1、stsctl.v1 與 API 的契約都 import 它（DECISIONS E00-D007）。
 // 商品在這裡寫 UniversalTicker，不寫 UID（E02-D003）。ticker 解成 UID 發生在這份 spec 載入時，不在這份宣告裡。
 

@@ -55,7 +55,7 @@ func planeOf(path string) string {
 }
 
 // agentPlanes are the planes whose root package holds the agent's decisions: the Planner, the Policy and the
-// domain types (DECISIONS E01-D010). The wiring to etcd, NATS and the shims is in their daemon subpackage.
+// domain types (DECISIONS E01-D010). The wiring to the store, NATS and the shims is in their daemon subpackage.
 var agentPlanes = []string{"internal/sts", "internal/md", "internal/td"}
 
 // pureAgent reports whether a package must link no I/O: an agent plane's root package, the controller's decisions
@@ -72,14 +72,14 @@ func forbiddenInController(importPath string) bool {
 	return own && (under(r, "exchange") || under(r, "contract/gen/mftiko/sym"))
 }
 
-// forbiddenInPureAgent reports whether a pure agent package must not link the package: etcd, NATS, or the platform
+// forbiddenInPureAgent reports whether a pure agent package must not link the package: Postgres, NATS, or the platform
 // packages that reach them or the shims.
 func forbiddenInPureAgent(importPath string) bool {
-	if under(importPath, "go.etcd.io", "github.com/nats-io") {
+	if under(importPath, "github.com/jackc", "github.com/nats-io") {
 		return true
 	}
 	r, own := rel(importPath)
-	return own && under(r, "internal/platform/state", "internal/platform/natsx", "internal/platform/shim",
+	return own && under(r, "internal/platform/kv", "internal/platform/state", "internal/platform/natsx", "internal/platform/shim",
 		"internal/platform/agent/c3", "internal/platform/agent/runner", "internal/platform/agent/fleet",
 		"internal/platform/agent/testplane")
 }
@@ -87,7 +87,7 @@ func forbiddenInPureAgent(importPath string) bool {
 // forbiddenInStrategy reports whether a strategy binary, which links sdk, must not contain the package. That includes
 // contract S's gRPC code: the SDK reaches SYM through sym.v1 on NATS (E22-D005, E22-D006).
 func forbiddenInStrategy(importPath string) bool {
-	if under(importPath, "go.etcd.io", "github.com/jackc", "github.com/lib/pq", "connectrpc.com", "google.golang.org/grpc") {
+	if under(importPath, "github.com/jackc", "github.com/lib/pq", "connectrpc.com", "google.golang.org/grpc") {
 		return true
 	}
 	r, own := rel(importPath)
@@ -200,7 +200,7 @@ func check(pkgs []pkg, std map[string]bool) []string {
 				}
 				plane := planeOf(from)
 				if other := planeOf(to); other != "" && other != plane {
-					bad(imp, "planes do not import each other; they meet through etcd and NATS")
+					bad(imp, "planes do not import each other; they meet through the store and NATS")
 				}
 				switch {
 				case plane == "internal/api" && under(to, "exchange"):
@@ -247,7 +247,7 @@ func check(pkgs []pkg, std map[string]bool) []string {
 		if under(from, "sdk") {
 			for _, d := range p.Deps {
 				if forbiddenInStrategy(d) {
-					out = append(out, fmt.Sprintf("%s links %s: a strategy binary has no etcd, PostgreSQL, exchange, internal or gRPC code", from, d))
+					out = append(out, fmt.Sprintf("%s links %s: a strategy binary has no PostgreSQL, exchange, internal or gRPC code", from, d))
 				}
 			}
 		}
@@ -298,10 +298,10 @@ func check(pkgs []pkg, std map[string]bool) []string {
 }
 
 // cliOutsideAPI reports a dependency the CLI must not link. mftiko talks only to
-// the API (E11-D001): the generated API client and the build identity, not etcd,
+// the API (E11-D001): the generated API client and the build identity, not
 // NATS, Postgres, exchange, or another plane.
 func cliOutsideAPI(importPath string) bool {
-	if under(importPath, "go.etcd.io", "github.com/nats-io", "github.com/jackc", "github.com/lib/pq", "oras.land") {
+	if under(importPath, "github.com/nats-io", "github.com/jackc", "github.com/lib/pq", "oras.land") {
 		return true
 	}
 	r, own := rel(importPath)
@@ -315,11 +315,11 @@ func cliOutsideAPI(importPath string) bool {
 }
 
 // pmsOutsideHandOff reports a dependency the PMS stand-in must not link. A PMS gets the API,
-// SYM over NATS and its own exchange key (E21-D001, E21-D009): no etcd, no Postgres driver, no
+// SYM over NATS and its own exchange key (E21-D001, E21-D009): no Postgres driver, no
 // platform or plane code, no exchange adapter. NATS is allowed for SYM only; its user cannot
 // subscribe td.evt.
 func pmsOutsideHandOff(importPath string) bool {
-	if under(importPath, "go.etcd.io", "github.com/jackc", "github.com/lib/pq", "oras.land") {
+	if under(importPath, "github.com/jackc", "github.com/lib/pq", "oras.land") {
 		return true
 	}
 	r, own := rel(importPath)
@@ -414,7 +414,7 @@ func TestCheckReportsViolations(t *testing.T) {
 			Deps: []string{"github.com/valyala/fasthttp", m("exchange")}}, // the transport: free
 		{ImportPath: m("contract/symbol"), Imports: []string{"context", "google.golang.org/protobuf/proto", "github.com/rs/zerolog", m("exchange")}},
 		{ImportPath: m("sdk"), Imports: []string{m("contract/wire/frame"), m("pkg/logger"), m("internal/platform/natsx")},
-			Deps: []string{"fmt", m("contract/wire/frame"), "go.etcd.io/etcd/client/v3", m("exchange"), m("contract/wire/c4")}},
+			Deps: []string{"fmt", m("contract/wire/frame"), "github.com/jackc/pgx/v5", m("exchange"), m("contract/wire/c4")}},
 		{ImportPath: m("sdk/internal/dispatch"), Deps: []string{"google.golang.org/protobuf/encoding/protojson", m("sdk/eventlog/dump")}},
 		{ImportPath: m("sdk/eventlog/dump"), Deps: []string{"google.golang.org/protobuf/encoding/protojson"}}, // the offline dump: allowed
 		{ImportPath: m("pkg/logger"), Imports: []string{"fmt", "github.com/rs/zerolog", m("internal/platform/buildinfo"), "github.com/nats-io/nats.go"}},
@@ -425,14 +425,14 @@ func TestCheckReportsViolations(t *testing.T) {
 		{ImportPath: m("internal/td"), Imports: []string{m("internal/platform/agent")},
 			Deps: []string{m("internal/platform/agent"), m("internal/platform/agent/runner"), "github.com/nats-io/nats.go"}},
 		{ImportPath: m("internal/td/daemon"), Imports: []string{m("internal/platform/agent/runner")}, // the wiring: free
-			Deps: []string{m("internal/platform/agent/runner"), m("internal/platform/state"), "go.etcd.io/etcd/client/v3"}},
+			Deps: []string{m("internal/platform/agent/runner"), m("internal/platform/state"), "github.com/jackc/pgx/v5"}},
 		{ImportPath: m("internal/platform/agent"), Deps: []string{m("internal/platform/shim")}},
-		{ImportPath: m("internal/controller"), Deps: []string{"go.etcd.io/etcd/client/v3", m("internal/platform/state")}},
+		{ImportPath: m("internal/controller"), Deps: []string{"github.com/jackc/pgx/v5", m("internal/platform/state")}},
 		{ImportPath: m("internal/controller/daemon"), Imports: []string{
 			m("exchange"), m("exchange/binance"), m("contract/gen/mftiko/sym/v1"), m("internal/md"),
 		}},
 		{ImportPath: m("cmd/mftiko-md-agent"), Imports: []string{m("exchange/all"), m("internal/md"), m("internal/td")}},
-		{ImportPath: "go.etcd.io/etcd/client/v3", Imports: []string{m("internal/md")}},                // outside the module: ignored
+		{ImportPath: "github.com/jackc/pgx/v5", Imports: []string{m("internal/md")}},                  // outside the module: ignored
 		{ImportPath: m("internal/platform/artifact"), Imports: []string{"oras.land/oras-go/v2"}},      // E09-D009: allowed
 		{ImportPath: m("cmd/mftiko-pack"), Imports: []string{"oras.land/oras-go/v2/registry/remote"}}, // E09-D009: allowed
 		{ImportPath: m("cmd/mftiko-sts-agent"), Imports: []string{"oras.land/oras-go/v2"}},            // E09-D009
@@ -456,7 +456,7 @@ func TestCheckReportsViolations(t *testing.T) {
 		{ImportPath: m("internal/sym/symhttp/ws"), Imports: []string{m("internal/sym/symhttp"), m("internal/sym/symgrpc")}},
 		{ImportPath: m("internal/sym/symtest"), Imports: []string{m("internal/sym/symnats"), m("internal/sym/symgrpc")}}, // the conformance suite: allowed
 		{ImportPath: m("cmd/mftiko"), Deps: []string{m("internal/cli"), m("internal/md")}},
-		{ImportPath: m("internal/cli"), Deps: []string{m("contract/gen/api/v1"), m("internal/platform/buildinfo"), "go.etcd.io/etcd/client/v3"}},
+		{ImportPath: m("internal/cli"), Deps: []string{m("contract/gen/api/v1"), m("internal/platform/buildinfo"), "github.com/jackc/pgx/v5"}},
 	}
 	std := map[string]bool{"fmt": true, "context": true}
 	got := check(pkgs, std)
@@ -479,7 +479,7 @@ func TestCheckReportsViolations(t *testing.T) {
 		"sdk imports " + m("internal/platform/natsx"),
 		"pkg/logger imports " + m("internal/platform/buildinfo"),
 		"pkg/logger imports github.com/nats-io/nats.go",
-		"sdk links go.etcd.io/etcd/client/v3",
+		"sdk links github.com/jackc/pgx/v5",
 		"sdk links " + m("exchange"),
 		"sdk/internal/dispatch links google.golang.org/protobuf/encoding/protojson",
 		"sdk/internal/dispatch links " + m("sdk/eventlog/dump"),
@@ -490,7 +490,7 @@ func TestCheckReportsViolations(t *testing.T) {
 		"internal/td links " + m("internal/platform/agent/runner"),
 		"internal/td links github.com/nats-io/nats.go",
 		"internal/platform/agent links " + m("internal/platform/shim"),
-		"internal/controller links go.etcd.io/etcd/client/v3",
+		"internal/controller links github.com/jackc/pgx/v5",
 		"internal/controller links " + m("internal/platform/state"),
 		"internal/controller/daemon imports " + m("exchange"),
 		"internal/controller/daemon imports " + m("exchange/binance"),
@@ -513,7 +513,7 @@ func TestCheckReportsViolations(t *testing.T) {
 		"internal/sym/symgrpc imports " + m("internal/sym/symnats"),
 		"internal/sym/symhttp/ws imports " + m("internal/sym/symgrpc"),
 		"cmd/mftiko links " + m("internal/md"),
-		"internal/cli links go.etcd.io/etcd/client/v3",
+		"internal/cli links github.com/jackc/pgx/v5",
 	}
 	if len(got) != len(want) {
 		t.Errorf("%d violations, want %d:\n%s", len(got), len(want), strings.Join(got, "\n"))

@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
@@ -30,20 +29,24 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/agent"
 	"github.com/BullionBear/mftiko/internal/platform/agent/runner"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/shim"
 	"github.com/BullionBear/mftiko/internal/platform/shim/fakeworker"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 	"github.com/BullionBear/mftiko/pkg/logger"
 )
 
-// The test plane end to end: etcd with auth and RBAC, the agent skeleton, real shims (this test binary
+// The test plane end to end: the store with its roles, the agent skeleton, real shims (this test binary
 // re-executed), fake workers under them (E1-15's done criteria).
 
 const (
 	envTestShim  = "MFTIKO_TEST_SHIM"
 	envTestAgent = "MFTIKO_TEST_AGENT" // the JSON of agentArgs: the re-executed test binary is an agent
 )
+
+// shared is the one Postgres of these tests, each of which takes a store of its own on it.
+var shared kvtest.Shared
 
 func TestMain(m *testing.M) {
 	fakeworker.MaybeMain()
@@ -53,14 +56,15 @@ func TestMain(m *testing.M) {
 	if v := os.Getenv(envTestAgent); v != "" {
 		os.Exit(runAgent(v))
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	shared.Close()
+	os.Exit(code)
 }
 
-// agentArgs are what an agent in a process of its own needs: what a Config holds, less what JSON cannot carry. The
-// password is passed in: etcdtest derives it from a secret of each process.
+// agentArgs are what an agent in a process of its own needs: what a Config holds, less what JSON cannot carry.
 type agentArgs struct {
 	Topology   state.Topology
-	Password   string
+	DSN        string
 	WorkDir    string
 	Shim       string
 	ShimEnv    []string
@@ -76,7 +80,7 @@ func runAgent(v string) int {
 		return 2
 	}
 	err := Run(context.Background(), Config{
-		Topology: a.Topology, Plane: plane, Instance: inst, Dial: state.AuthDial(inst, a.Password),
+		Topology: a.Topology, Plane: plane, Instance: inst, DSN: a.DSN,
 		Term: state.TermOptions{ID: "subprocess", SessionTTL: a.SessionTTL}, WorkDir: a.WorkDir, Shim: a.Shim,
 		ShimEnv: a.ShimEnv, Program: a.Program, Resync: a.Resync, Log: zerolog.New(os.Stderr),
 	})
@@ -109,7 +113,8 @@ func (s *syncBuf) String() string {
 
 type env struct {
 	t    *testing.T
-	root *clientv3.Client
+	s    *kvtest.Server
+	root *kv.Client
 	cfg  Config
 	log  *syncBuf
 
@@ -123,20 +128,18 @@ func testCtx(t *testing.T) context.Context {
 	return ctx
 }
 
-// setup starts etcd, applies the roles of a topology with the agent td-tw-1, and configures the
-// agent to dial as its own user.
+// setup takes a store, applies the roles of a topology with the agent td-tw-1, and configures the
+// agent to connect as its own role.
 func setup(t *testing.T) *env {
 	t.Helper()
-	s := etcdtest.Start(t)
-	topo := state.Topology{Endpoints: s.Endpoints(), Instances: map[string]string{inst: "tw", state.ControllerInstance: "tw"}}
-	roles, err := state.AuthRoles(topo, map[string]state.Plane{inst: plane})
+	s := shared.Take(t)
+	topo := state.Topology{Instances: map[string]string{inst: "tw", state.ControllerInstance: "tw"}}
+	roles, err := state.StoreRoles(topo, map[string]state.Plane{inst: plane})
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := s.Client(t)
-	if err := state.EnsureAuth(testCtx(t), root, roles, etcdtest.Password); err != nil {
-		t.Fatal(err)
-	}
+	s.Apply(t, roles)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -146,9 +149,9 @@ func setup(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(wd) })
-	e := &env{t: t, root: root, log: &syncBuf{}}
+	e := &env{t: t, s: s, root: root, log: &syncBuf{}}
 	e.cfg = Config{
-		Topology: topo, Plane: plane, Instance: inst, Dial: state.AuthDial(inst, etcdtest.Password(inst)),
+		Topology: topo, Plane: plane, Instance: inst, DSN: s.DSNAs(inst),
 		Term:    state.TermOptions{ID: t.Name()},
 		WorkDir: wd, Shim: self, ShimEnv: []string{envTestShim + "=1"},
 		Program: Program{Binary: self, JournalDir: t.TempDir()},
@@ -388,20 +391,14 @@ func TestTermEnds(t *testing.T) {
 	e.want("a", Worker{})
 	e.waitStatus("a", "RUNNING", phase(runner.PhaseRunning, 1))
 
-	resp, err := e.root.Get(testCtx(t), state.AgentKey(plane, inst))
-	if err != nil || len(resp.Kvs) == 0 {
-		t.Fatalf("record: %v", err)
-	}
-	if _, err := e.root.Revoke(testCtx(t), clientv3.LeaseID(resp.Kvs[0].Lease)); err != nil {
-		t.Fatal(err)
-	}
+	e.s.RunOut(t, inst)
 	select {
 	case <-done:
 		if err := *ret; !errors.Is(err, runner.ErrTermEnded) || !errors.Is(err, state.ErrSessionLost) {
 			t.Fatalf("Run returned %v, want ErrTermEnded with ErrSessionLost", err)
 		}
 	case <-time.After(20 * time.Second):
-		t.Fatal("the agent went on after its session was lost")
+		t.Fatal("the agent went on after its lease ran out")
 	}
 
 	sock := shim.SocketPath(e.cfg.WorkDir, string(plane), string(Key(plane, "a")))
@@ -516,7 +513,7 @@ func TestAdoptAfterKill9(t *testing.T) {
 	e.cfg.Term.SessionTTL = 2 * time.Second
 	t.Cleanup(func() { killMarked(marker) })
 
-	args, err := json.Marshal(agentArgs{Topology: e.cfg.Topology, Password: etcdtest.Password(inst), WorkDir: e.cfg.WorkDir,
+	args, err := json.Marshal(agentArgs{Topology: e.cfg.Topology, DSN: e.cfg.DSN, WorkDir: e.cfg.WorkDir,
 		Shim: e.cfg.Shim, ShimEnv: e.cfg.ShimEnv, Program: e.cfg.Program, SessionTTL: 2 * time.Second, Resync: e.cfg.Resync})
 	if err != nil {
 		t.Fatal(err)

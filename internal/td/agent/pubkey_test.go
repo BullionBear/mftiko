@@ -5,41 +5,35 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 func TestPublishPubkey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	srv := etcdtest.Start(t)
+	srv := kvtest.Start(t)
 	const inst = "td-tw-1"
 	topo := state.Topology{
-		Endpoints: srv.Endpoints(),
 		Instances: map[string]string{state.ControllerInstance: "tw", inst: "tw"},
 	}
-	roles, err := state.AuthRoles(topo, map[string]state.Plane{inst: state.PlaneTD})
+	roles, err := state.StoreRoles(topo, map[string]state.Plane{inst: state.PlaneTD})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := state.EnsureAuth(ctx, srv.Client(t), roles, etcdtest.Password); err != nil {
-		t.Fatal(err)
-	}
-	cl, err := state.NewStore(topo, state.AuthDial(inst, etcdtest.Password(inst)))
+	srv.Apply(t, roles)
+	cl, err := state.NewStore(topo, srv.DSNAs(inst), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cl.Close() })
+	t.Cleanup(cl.Close)
 	term, err := state.Campaign(ctx, cl, state.PlaneTD, inst, state.TermOptions{ID: "pubkey-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { term.Close(context.Background()) })
-	reader, err := cl.Reader(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reader := cl.Reader()
 	key, err := sealbox.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -50,8 +44,8 @@ func TestPublishPubkey(t *testing.T) {
 		t.Fatal(err)
 	}
 	kv := pubkeyKV(t, ctx, srv, keyName)
-	if string(kv.Value) != pub.String() || kv.Lease != 0 {
-		t.Fatalf("value %q lease %d", kv.Value, kv.Lease)
+	if string(kv.Value) != pub.String() {
+		t.Fatalf("value %q", kv.Value)
 	}
 	rev := kv.ModRevision
 	if err := publishPubkey(ctx, reader, term, inst, pub); err != nil {
@@ -81,14 +75,13 @@ func TestPublishPubkey(t *testing.T) {
 		t.Fatal(err)
 	}
 	kv = pubkeyKV(t, ctx, srv, keyName)
-	if string(kv.Value) != other.Public().String() || kv.Lease != 0 || kv.ModRevision == nlRev {
-		t.Fatalf("replacement %q lease %d rev %d (was %d)", kv.Value, kv.Lease, kv.ModRevision, nlRev)
+	if string(kv.Value) != other.Public().String() || kv.ModRevision == nlRev {
+		t.Fatalf("replacement %q rev %d (was %d)", kv.Value, kv.ModRevision, nlRev)
 	}
 }
 
-func pubkeyKV(t *testing.T, ctx context.Context, srv *etcdtest.Server, key string) (kv struct {
+func pubkeyKV(t *testing.T, ctx context.Context, srv *kvtest.Server, key string) (kv struct {
 	Value       []byte
-	Lease       int64
 	ModRevision int64
 }) {
 	t.Helper()
@@ -100,7 +93,6 @@ func pubkeyKV(t *testing.T, ctx context.Context, srv *etcdtest.Server, key strin
 		t.Fatalf("%s: %d values", key, len(resp.Kvs))
 	}
 	kv.Value = append([]byte(nil), resp.Kvs[0].Value...)
-	kv.Lease = resp.Kvs[0].Lease
 	kv.ModRevision = resp.Kvs[0].ModRevision
 	return kv
 }

@@ -1,85 +1,56 @@
 package runner
 
 import (
-	"context"
 	"errors"
 	"testing"
 
+	"github.com/BullionBear/mftiko/internal/platform/kv"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 func TestConnectRefusesRetiredName(t *testing.T) {
 	ctx := t.Context()
-	s := etcdtest.Start(t)
+	s := kvtest.Start(t)
 	const inst = "sts-tw-1"
 	topo := state.Topology{
-		Endpoints: s.Endpoints(),
 		Instances: map[string]string{state.ControllerInstance: "tw", inst: "tw"},
 	}
 	planes := map[string]state.Plane{inst: state.PlaneSTS}
-	roles, err := state.AuthRoles(topo, planes)
+	roles, err := state.StoreRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := s.Client(t)
-	if err := state.EnsureAuth(ctx, root, roles, etcdtest.Password); err != nil {
-		t.Fatal(err)
-	}
+	s.Apply(t, roles)
 	if _, err := root.Put(ctx, state.RetiredKey(inst), inst); err != nil {
 		t.Fatal(err)
 	}
-	cl, term, err := Connect(ctx, topo, state.PlaneSTS, inst, state.AuthDial(inst, etcdtest.Password(inst)), state.TermOptions{ID: "retire-a"})
+	cl, term, err := Connect(ctx, topo, state.PlaneSTS, inst, s.DSNAs(inst), state.TermOptions{ID: "retire-a"}, nil)
 	if !errors.Is(err, state.ErrRetired) || cl != nil || term != nil {
 		t.Fatalf("connect cl=%v term=%v err=%v", cl != nil, term != nil, err)
 	}
-	for _, key := range []string{state.EpochKey(state.PlaneSTS, inst), state.AgentKey(state.PlaneSTS, inst)} {
-		resp, err := root.Get(ctx, key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(resp.Kvs) != 0 {
-			t.Fatalf("%s was written", key)
-		}
+	var terms int
+	if err := s.Conn(t).QueryRow(ctx, `SELECT count(*) FROM cp.lease WHERE inst = $1`, inst).Scan(&terms); err != nil || terms > 0 {
+		t.Fatalf("%d terms: %v", terms, err)
+	}
+	resp, err := root.Get(ctx, state.AgentKey(state.PlaneSTS, inst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Kvs) != 0 {
+		t.Fatal("the record was written")
 	}
 }
 
-func TestConnectTreatsDeniedRetirementReadAsAbsent(t *testing.T) {
-	ctx := t.Context()
-	s := etcdtest.Start(t)
+// A role whose permissions are not those of this release cannot tell whether its name is retired, and does not start.
+func TestConnectRefusesWhatItCannotRead(t *testing.T) {
+	s := kvtest.Start(t)
 	const inst = "sts-tw-1"
-	topo := state.Topology{
-		Endpoints: s.Endpoints(),
-		Instances: map[string]string{state.ControllerInstance: "tw", inst: "tw"},
-	}
-	planes := map[string]state.Plane{inst: state.PlaneSTS}
-	roles, err := state.AuthRoles(topo, planes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := s.Client(t)
-	if err := state.EnsureAuth(ctx, root, roles, etcdtest.Password); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := root.RoleRevokePermission(ctx, inst, state.RetiredKey(inst), ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := root.Put(ctx, state.RetiredKey(inst), inst); err != nil {
-		t.Fatal(err)
-	}
-	cl, term, err := Connect(ctx, topo, state.PlaneSTS, inst, state.AuthDial(inst, etcdtest.Password(inst)), state.TermOptions{ID: "retire-b"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = term.Close(context.Background())
-		_ = cl.Close()
-	})
-	resp, err := root.Get(ctx, state.EpochKey(state.PlaneSTS, inst))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(resp.Kvs) == 0 {
-		t.Fatal("permission denied on the retirement key stopped the campaign")
+	s.Apply(t, []kv.Role{{Name: inst}})
+	topo := state.Topology{Instances: map[string]string{inst: "tw"}}
+	cl, term, err := Connect(t.Context(), topo, state.PlaneSTS, inst, s.DSNAs(inst), state.TermOptions{ID: "a"}, nil)
+	if !errors.Is(err, kv.ErrDenied) || cl != nil || term != nil {
+		t.Fatalf("connect cl=%v term=%v err=%v", cl != nil, term != nil, err)
 	}
 }

@@ -1,9 +1,9 @@
 // Command mftiko-controller is the control-plane controller (DECISIONS E09-D007, E13-D001).
-// It reads the deployment JSON mftiko-etcd-roles reads, campaigns as controller,
+// It reads the deployment JSON mftiko-store roles reads, campaigns as controller,
 // writes its AgentRecord once, keeps the global view (E13-D017), and derives session demands, gates start and ends sessions (N1–N3), then
 // deletes ended sessions and orphan demands (N4, N5).
 //
-// SIGTERM revokes the term and exits 0. ErrSuperseded, or a lost election session,
+// SIGTERM resigns and exits 0. ErrSuperseded, or a lost lease,
 // exits non-zero so systemd restarts the process (E13-D015). A process that has not
 // been elected waits in Campaign.
 package main
@@ -23,14 +23,15 @@ import (
 
 	"github.com/BullionBear/mftiko/internal/controller/daemon"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 	"github.com/BullionBear/mftiko/pkg/logger"
 )
 
 func main() {
 	version := flag.Bool("version", false, "print the release and exit")
-	in := flag.String("in", "", "deployment JSON, the same file as mftiko-etcd-roles; - for stdin")
-	password := flag.String("etcd-password", os.Getenv("MFTIKO_ETCD_PASSWORD"), "password of the etcd user \"controller\" (default $MFTIKO_ETCD_PASSWORD)")
+	in := flag.String("in", "", "deployment JSON, the same file as mftiko-store roles; - for stdin")
+	dsn := kv.DSNFlag(flag.CommandLine)
 	flag.Parse()
 	if *version {
 		fmt.Println(buildinfo.String())
@@ -39,20 +40,20 @@ func main() {
 	log := logger.New("mftiko-controller", buildinfo.Version, buildinfo.CommitHash)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *in, *password, log); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, *in, dsn(), log); err != nil && !errors.Is(err, context.Canceled) {
 		log.Error().Err(err).Msg("exit")
 		os.Exit(1)
 	}
 }
 
-// deployment is the mftiko-etcd-roles input. Planes names the plane of every
+// deployment is the mftiko-store roles input. Planes names the plane of every
 // instance except the controller; intake watches those prefixes (E13-D012, E13-D017).
 type deployment struct {
 	state.Topology
 	Planes map[string]state.Plane `json:"planes"`
 }
 
-func run(ctx context.Context, in, password string, log zerolog.Logger) error {
+func run(ctx context.Context, in, dsn string, log zerolog.Logger) error {
 	if in == "" {
 		return errors.New("-in is required")
 	}
@@ -60,8 +61,8 @@ func run(ctx context.Context, in, password string, log zerolog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if password == "" {
-		return errors.New("etcd password is empty: set MFTIKO_ETCD_PASSWORD or -etcd-password")
+	if dsn == "" {
+		return errors.New("no store: set " + kv.EnvDSN + " or -postgres-dsn")
 	}
 	host, err := os.Hostname()
 	if err != nil || host == "" {
@@ -70,7 +71,7 @@ func run(ctx context.Context, in, password string, log zerolog.Logger) error {
 	return daemon.Run(ctx, daemon.Config{
 		Topology: topo,
 		Planes:   planes,
-		Dial:     state.AuthDial(state.ControllerInstance, password),
+		DSN:      dsn,
 		Term:     state.TermOptions{ID: fmt.Sprintf("%s:%d", host, os.Getpid())},
 		Release:  buildinfo.Version,
 		Log:      log,

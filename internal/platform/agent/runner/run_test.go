@@ -14,13 +14,12 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"go.etcd.io/etcd/api/v3/mvccpb"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/platform/agent"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
@@ -130,7 +129,7 @@ func (t *fakeTerm) record() *statev1.AgentRecord {
 	defer t.mu.Unlock()
 	return t.rec
 }
-func (t *fakeTerm) Put(_ context.Context, key, val string, _ ...clientv3.OpOption) error {
+func (t *fakeTerm) Put(_ context.Context, key, val string) error {
 	st := &statev1.WorkerStatus{}
 	if err := proto.Unmarshal([]byte(val), st); err != nil {
 		return err
@@ -141,7 +140,7 @@ func (t *fakeTerm) Put(_ context.Context, key, val string, _ ...clientv3.OpOptio
 	t.j.add("put %s %s", st.GetWorker().GetKey(), st.GetPhase())
 	return nil
 }
-func (t *fakeTerm) Delete(_ context.Context, key string, _ ...clientv3.OpOption) error {
+func (t *fakeTerm) Delete(_ context.Context, key string, _ ...kv.OpOption) error {
 	t.mu.Lock()
 	delete(t.kv, key)
 	t.mu.Unlock()
@@ -149,14 +148,14 @@ func (t *fakeTerm) Delete(_ context.Context, key string, _ ...clientv3.OpOption)
 	return nil
 }
 
-// lister returns the statuses etcd held at startup.
+// lister returns the statuses the store held at startup.
 type lister map[string]string
 
-func (l lister) Get(_ context.Context, key string, _ ...clientv3.OpOption) (*clientv3.GetResponse, error) {
-	resp := &clientv3.GetResponse{}
+func (l lister) Get(_ context.Context, key string, _ ...kv.OpOption) (*kv.GetResponse, error) {
+	resp := &kv.GetResponse{}
 	for _, k := range slices.Sorted(maps.Keys(l)) {
 		if strings.HasPrefix(k, key) {
-			resp.Kvs = append(resp.Kvs, &mvccpb.KeyValue{Key: []byte(k), Value: []byte(l[k])})
+			resp.Kvs = append(resp.Kvs, &kv.KeyValue{Key: k, Value: []byte(l[k])})
 		}
 	}
 	return resp, nil

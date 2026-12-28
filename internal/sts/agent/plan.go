@@ -19,7 +19,7 @@ type demandView struct {
 	Bindings  []*statev1.Binding
 }
 
-// statusView is the phase and reason already published, in memory or in etcd.
+// statusView is the phase and reason already published, in memory or in the store.
 // Gen is SessionStatus.observed_generation, kept when a later write has no spec
 // revision of its own (E10-D016).
 type statusView struct {

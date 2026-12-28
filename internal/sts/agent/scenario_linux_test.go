@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
@@ -19,7 +18,6 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/agent"
 	"github.com/BullionBear/mftiko/internal/platform/shim/fakeworker"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 // The scenarios are epic #11's done criteria, end to end: the test writes only
@@ -219,11 +217,11 @@ func (e *env) startController() {
 	c, err := daemon.Start(ctx, daemon.Config{
 		Topology: e.cfg.Topology,
 		Planes:   map[string]state.Plane{e.inst(): state.PlaneSTS},
-		Dial:     state.AuthDial(state.ControllerInstance, etcdtest.Password(state.ControllerInstance)),
+		DSN:      e.s.DSNAs(state.ControllerInstance),
 		Term:     state.TermOptions{ID: e.t.Name() + "-controller"},
 		Release:  "test",
 		Resync:   50 * time.Millisecond,
-		Mirror:   state.MirrorOptions{ProbeInterval: 50 * time.Millisecond, Log: &log},
+		Mirror:   state.MirrorOptions{Poll: 50 * time.Millisecond, Log: &log},
 		Log:      log,
 	})
 	if err != nil {
@@ -269,27 +267,26 @@ func (e *env) demand(id string) *statev1.SessionDemand {
 }
 
 // demandSince is the first value of id's assignment written at or after rev that
-// ok accepts, read from etcd's history, so it is found even after the controller
+// ok accepts, read from the store's history, so it is found even after the controller
 // has removed the key.
 func (e *env) demandSince(id string, rev int64, ok func(*statev1.SessionDemand) bool) *statev1.SessionDemand {
 	e.t.Helper()
 	ctx, cancel := e.opCtx()
 	defer cancel()
-	for wr := range e.root.Watch(ctx, state.SessionDemandKey(e.inst(), id), clientv3.WithRev(rev)) {
-		if err := wr.Err(); err != nil {
+	evs, err := e.history.Since(ctx, state.SessionDemandKey(e.inst(), id), rev-1)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	for _, ev := range evs {
+		if ev.Deleted {
+			continue
+		}
+		d := &statev1.SessionDemand{}
+		if err := proto.Unmarshal(ev.Value, d); err != nil {
 			e.t.Fatal(err)
 		}
-		for _, ev := range wr.Events {
-			if ev.Type != clientv3.EventTypePut {
-				continue
-			}
-			d := &statev1.SessionDemand{}
-			if err := proto.Unmarshal(ev.Kv.Value, d); err != nil {
-				e.t.Fatal(err)
-			}
-			if ok(d) {
-				return d
-			}
+		if ok(d) {
+			return d
 		}
 	}
 	e.t.Fatalf("no matching assignment for %s since revision %d", id, rev)
@@ -300,11 +297,11 @@ func (e *env) hasDemand(id string) bool {
 	e.t.Helper()
 	ctx, cancel := e.opCtx()
 	defer cancel()
-	resp, err := e.root.Get(ctx, state.SessionDemandKey(e.inst(), id), clientv3.WithCountOnly())
+	resp, err := e.root.Get(ctx, state.SessionDemandKey(e.inst(), id))
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return resp.Count != 0
+	return len(resp.Kvs) != 0
 }
 
 // spawnTimes records when each worker is spawned. The returned func gives a

@@ -28,6 +28,7 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/agent/latest"
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/natsdev"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 	"github.com/BullionBear/mftiko/pkg/logger"
@@ -37,7 +38,7 @@ func main() {
 	version := flag.Bool("version", false, "print the release and exit")
 	instance := flag.String("instance", "", "MD instance name")
 	topology := flag.String("topology", "", "deployment topology JSON")
-	password := flag.String("etcd-password", os.Getenv("MFTIKO_ETCD_PASSWORD"), "etcd password (default $MFTIKO_ETCD_PASSWORD)")
+	dsn := kv.DSNFlag(flag.CommandLine)
 	workDir := flag.String("work-dir", "", "sockets, exit files, and worker logs")
 	shim := flag.String("shim", "", "mftiko-shim executable")
 	conn := flag.String("conn", "", "mftiko-md-conn executable, for development; production uses -registry")
@@ -65,7 +66,7 @@ func main() {
 		log.Error().Err(err).Msg("exit")
 		os.Exit(1)
 	}
-	if err := run(ctx, *instance, *topology, *password, *workDir, *shim, worker, *natsURL, *creds, *endpoints, *restEndpoints, *linger, *logRetainDays, sourceFlags{account: *natsAccount, key: *sourceKey, plainHosts: *plainHosts, art: art}, log); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, *instance, *topology, dsn(), *workDir, *shim, worker, *natsURL, *creds, *endpoints, *restEndpoints, *linger, *logRetainDays, sourceFlags{account: *natsAccount, key: *sourceKey, plainHosts: *plainHosts, art: art}, log); err != nil && !errors.Is(err, context.Canceled) {
 		log.Error().Err(err).Msg("exit")
 		os.Exit(1)
 	}
@@ -78,14 +79,14 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-func run(ctx context.Context, instance, topology, password, workDir, shimPath string, worker latest.Launcher, natsURL, creds, endpoints, restEndpoints string, linger time.Duration, logRetainDays int, src sourceFlags, log zerolog.Logger) error {
+func run(ctx context.Context, instance, topology, dsn, workDir, shimPath string, worker latest.Launcher, natsURL, creds, endpoints, restEndpoints string, linger time.Duration, logRetainDays int, src sourceFlags, log zerolog.Logger) error {
 	retain, err := retainFor(logRetainDays)
 	if err != nil {
 		return err
 	}
 	switch {
-	case instance == "" || topology == "" || password == "" || workDir == "" || shimPath == "":
-		return errors.New("instance, topology, etcd password, work dir, and shim are required")
+	case instance == "" || topology == "" || dsn == "" || workDir == "" || shimPath == "":
+		return errors.New("instance, topology, Postgres DSN, work dir, and shim are required")
 	case natsURL == "" || creds == "":
 		return errors.New("nats URL and creds are required")
 	}
@@ -131,7 +132,7 @@ func run(ctx context.Context, instance, topology, password, workDir, shimPath st
 		host = "md-agent"
 	}
 	return agent.Run(ctx, agent.Config{
-		Topology: topo, Instance: instance, Dial: state.AuthDial(instance, password),
+		Topology: topo, Instance: instance, DSN: dsn,
 		Term:    state.TermOptions{ID: fmt.Sprintf("%s:%d", host, os.Getpid())},
 		WorkDir: workDir, Shim: shimPath, Worker: worker,
 		WorkerEnv: workerEnv,

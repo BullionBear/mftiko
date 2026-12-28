@@ -22,6 +22,7 @@ import (
 
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/natsdev"
 	"github.com/BullionBear/mftiko/internal/platform/shim"
 	"github.com/BullionBear/mftiko/internal/platform/state"
@@ -32,7 +33,7 @@ import (
 )
 
 type options struct {
-	instance, topology, password         string
+	instance, topology, dsn              string
 	workDir, shim, dataDir               string
 	registryCreds, dataRepo              string
 	plainHTTPHosts                       []string
@@ -87,7 +88,7 @@ func parseArgs(args []string) (options, bool, error) {
 	version := fs.Bool("version", false, "print the release and exit")
 	fs.StringVar(&o.instance, "instance", "", "STS instance name")
 	fs.StringVar(&o.topology, "topology", "", "deployment topology JSON")
-	fs.StringVar(&o.password, "etcd-password", os.Getenv("MFTIKO_ETCD_PASSWORD"), "etcd password (default $MFTIKO_ETCD_PASSWORD)")
+	dsn := kv.DSNFlag(fs)
 	fs.StringVar(&o.workDir, "work-dir", "", "sockets, exit files, and worker logs")
 	fs.StringVar(&o.shim, "shim", "", "mftiko-shim executable")
 	fs.StringVar(&o.dataDir, "data", "", "artifact cache and session directories (${DATA})")
@@ -125,11 +126,12 @@ func parseArgs(args []string) (options, bool, error) {
 	if err := fs.Parse(args); err != nil {
 		return options{}, false, err
 	}
+	o.dsn = dsn()
 	if *version {
 		return o, true, nil
 	}
-	if o.instance == "" || o.topology == "" || o.password == "" || o.workDir == "" || o.shim == "" || o.dataDir == "" {
-		return o, false, errors.New("instance, topology, etcd password, work dir, shim, and data dir are required")
+	if o.instance == "" || o.topology == "" || o.dsn == "" || o.workDir == "" || o.shim == "" || o.dataDir == "" {
+		return o, false, errors.New("instance, topology, Postgres DSN, work dir, shim, and data dir are required")
 	}
 	if o.natsURL == "" || o.natsAccount == "" || o.natsSigningKey == "" {
 		return o, false, errors.New("nats URL, account, and signing key are required")
@@ -239,7 +241,7 @@ func run(ctx context.Context, o options, log zerolog.Logger) error {
 		host = "sts-agent"
 	}
 	return agent.Run(ctx, agent.Config{
-		Topology: topo, Instance: o.instance, Dial: state.AuthDial(o.instance, o.password),
+		Topology: topo, Instance: o.instance, DSN: o.dsn,
 		Term:    state.TermOptions{ID: fmt.Sprintf("%s:%d", host, os.Getpid())},
 		WorkDir: o.workDir, Shim: o.shim, DataDir: o.dataDir,
 		WorkerEnv: []string{"MFTIKO_NATS_URL=" + o.natsURL},

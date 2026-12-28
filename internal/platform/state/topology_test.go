@@ -11,18 +11,11 @@ func TestValidate(t *testing.T) {
 	if err := someInstances().Validate(); err != nil {
 		t.Fatalf("good topology: %v", err)
 	}
-	ep := []string{"http://127.0.0.1:1"}
-	if err := (Topology{Instances: map[string]string{"md-tw-1": "tw"}}).Validate(); !errors.Is(err, ErrBadTopology) {
-		t.Errorf("no endpoints: %v", err)
-	}
-	if err := (Topology{Endpoints: []string{""}}).Validate(); !errors.Is(err, ErrBadTopology) {
-		t.Errorf("empty endpoint: %v", err)
-	}
-	if err := (Topology{Endpoints: ep, Instances: map[string]string{"md-tw-1": ""}}).Validate(); !errors.Is(err, ErrBadTopology) {
+	if err := (Topology{Instances: map[string]string{"md-tw-1": ""}}).Validate(); !errors.Is(err, ErrBadTopology) {
 		t.Errorf("no region: %v", err)
 	}
-	for _, name := range []string{"", "MD-tw-1", "1md", "md/tw", "td.a", "td*a", "td>a", "td a", strings.Repeat("a", 65)} {
-		if err := (Topology{Endpoints: ep, Instances: map[string]string{name: "tw"}}).Validate(); !errors.Is(err, ErrBadTopology) {
+	for _, name := range []string{"", "MD-tw-1", "1md", "md/tw", "td.a", "td*a", "td>a", "td a", strings.Repeat("a", 64)} {
+		if err := (Topology{Instances: map[string]string{name: "tw"}}).Validate(); !errors.Is(err, ErrBadTopology) {
 			t.Errorf("instance %q: Validate = %v, want ErrBadTopology", name, err)
 		}
 	}

@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
@@ -42,12 +42,12 @@ func (s *Server) putProjection(ctx context.Context, inst string, id int64, val [
 	key := state.AccountKey(inst, id)
 	w := s.st.APIWriter()
 	for range idAttempts {
-		resp, err := txn(ctx, w, nil, []clientv3.Op{clientv3.OpGet(key)}, nil)
+		resp, err := txn(ctx, w, nil, []kv.Op{kv.OpGet(key)}, nil)
 		if err != nil {
 			return err
 		}
-		kv := firstKV(resp, 0)
-		if kv == nil {
+		cur := firstKV(resp, 0)
+		if cur == nil {
 			if _, err := create(ctx, w, key, val); err != nil {
 				if errors.Is(err, errConflict) {
 					continue
@@ -56,10 +56,10 @@ func (s *Server) putProjection(ctx context.Context, inst string, id int64, val [
 			}
 			return nil
 		}
-		if bytes.Equal(kv.Value, val) {
+		if bytes.Equal(cur.Value, val) {
 			return nil
 		}
-		if _, err := casPut(ctx, w, key, val, kv.ModRevision); err != nil {
+		if _, err := casPut(ctx, w, key, val, cur.ModRevision); err != nil {
 			if errors.Is(err, errConflict) {
 				continue
 			}
@@ -70,20 +70,20 @@ func (s *Server) putProjection(ctx context.Context, inst string, id int64, val [
 	return fmt.Errorf("%w: projection of %s kept changing", errRegionUnavailable, key)
 }
 
-// deleteProjection removes the etcd copy. A key that is already gone is success (E21-D024).
+// deleteProjection removes the projection. A key that is already gone is success (E21-D024).
 func (s *Server) deleteProjection(ctx context.Context, inst string, id int64) error {
 	key := state.AccountKey(inst, id)
 	w := s.st.APIWriter()
 	for range idAttempts {
-		resp, err := txn(ctx, w, nil, []clientv3.Op{clientv3.OpGet(key)}, nil)
+		resp, err := txn(ctx, w, nil, []kv.Op{kv.OpGet(key)}, nil)
 		if err != nil {
 			return err
 		}
-		kv := firstKV(resp, 0)
-		if kv == nil {
+		cur := firstKV(resp, 0)
+		if cur == nil {
 			return nil
 		}
-		if _, err := deleteIf(ctx, w, cond{key: key, rev: kv.ModRevision}); err != nil {
+		if _, err := deleteIf(ctx, w, cond{key: key, rev: cur.ModRevision}); err != nil {
 			if errors.Is(err, errConflict) {
 				continue
 			}
@@ -100,8 +100,8 @@ type replicaKey struct {
 }
 
 // reconcileAccounts projects every live replica and removes a soft-deleted account's
-// etcd key and replica row without waiting for grace (E21-D022, E21-D024, E21-D060).
-// While the store is unavailable, nothing is written until a later pass. An etcd account with no replica
+// key and replica row without waiting for grace (E21-D022, E21-D024, E21-D060).
+// While the store is unavailable, nothing is written until a later pass. A projection with no replica
 // is logged and left in place (E21-D055). Grace expiry of a replica that is no longer
 // referenced runs at the end of reconcileOnce (E21-D056).
 func (s *Server) reconcileAccounts(ctx context.Context) error {

@@ -27,8 +27,8 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 // pollInterval is how often a condition is sampled. It is not the bound.
@@ -145,69 +145,53 @@ func hasEntry(view state.View, key, val string) bool {
 	return ok && string(e.Value) == val
 }
 
-func closedEndpoint(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-	return "http://" + addr
-}
-
 func offlineConfig(t *testing.T, log zerolog.Logger, cert, key string) Config {
 	t.Helper()
 	deploy := deployDoc(
-		[]string{closedEndpoint(t)},
 		map[string]string{"controller": "tw", "md-tw-1": "tw"},
 		map[string]string{"md-tw-1": "md"},
 	)
 	conf := `{"listen": "127.0.0.1:0", "allow": ["*"]}`
 	return loadWithin(t, deploy, conf, Input{
-		EtcdPassword: "pw",
-		CookieKey:    "cookie-key",
-		AccountKeys:  testAccountKeys,
-		PostgresDSN:  "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
-		TLSCert:      cert,
-		TLSKey:       key,
+		CookieKey:   "cookie-key",
+		AccountKeys: testAccountKeys,
+		PostgresDSN: "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
+		TLSCert:     cert,
+		TLSKey:      key,
 		Mirror: state.MirrorOptions{
-			ProbeInterval: 100 * time.Millisecond,
-			MinBackoff:    20 * time.Millisecond,
-			MaxBackoff:    200 * time.Millisecond,
+			Poll:       100 * time.Millisecond,
+			MinBackoff: 20 * time.Millisecond,
+			MaxBackoff: 200 * time.Millisecond,
 		},
 		Log: log,
 	})
 }
 
-func applyAuth(t *testing.T, topo state.Topology, planes map[string]state.Plane, server *etcdtest.Server) {
+func applyAuth(t *testing.T, topo state.Topology, planes map[string]state.Plane, server *kvtest.Server) {
 	t.Helper()
-	roles, err := state.AuthRoles(topo, planes)
+	roles, err := state.StoreRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := state.EnsureAuth(t.Context(), server.Client(t), roles, etcdtest.Password); err != nil {
-		t.Fatalf("auth: %v", err)
-	}
+	server.Apply(t, roles)
 }
 
-func putKey(t *testing.T, ctx context.Context, srv *etcdtest.Server, key, val string) int64 {
+func putKey(t *testing.T, ctx context.Context, srv *kvtest.Server, key, val string) int64 {
 	t.Helper()
 	resp, err := srv.Client(t).Put(ctx, key, val)
 	if err != nil {
 		t.Fatalf("put %s: %v", key, err)
 	}
-	return resp.Header.Revision
+	return resp.Revision
 }
 
 // One mirror watches the whole keyspace. Cutting the store marks every region unavailable, keeps the copy and leaves the
 // process up; once it is back the mirror catches up with what was written meanwhile.
 func TestMirrorFollowsCutAndDrain(t *testing.T) {
 	ctx := t.Context()
-	server := etcdtest.Start(t)
-	proxy := etcdtest.NewProxy(t, server)
+	server := shared.Take(t)
+	proxy := kvtest.NewProxy(t, server)
 	topo := state.Topology{
-		Endpoints: proxy.Endpoints(),
 		Instances: map[string]string{
 			state.ControllerInstance: "tw",
 			"sts-tw-1":               "tw",
@@ -237,14 +221,13 @@ func TestMirrorFollowsCutAndDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := Load(bytes.NewReader(dep), bytes.NewReader(conf), Input{
-		EtcdPassword: etcdtest.Password(state.UserAPI),
-		CookieKey:    "cookie-key",
-		AccountKeys:  testAccountKeys,
-		PostgresDSN:  "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
+		CookieKey:   "cookie-key",
+		AccountKeys: testAccountKeys,
+		PostgresDSN: proxy.DSN(server),
 		Mirror: state.MirrorOptions{
-			ProbeInterval: 100 * time.Millisecond,
-			MinBackoff:    20 * time.Millisecond,
-			MaxBackoff:    200 * time.Millisecond,
+			Poll:       100 * time.Millisecond,
+			MinBackoff: 20 * time.Millisecond,
+			MaxBackoff: 200 * time.Millisecond,
 		},
 		Log: zerolog.New(buf).Level(zerolog.InfoLevel),
 	})
@@ -344,7 +327,7 @@ func TestPlaintextStaysUp(t *testing.T) {
 		if r.stopped() {
 			return errors.New("exited")
 		}
-		if strings.Count(buf.String(), "mirror dial") < 1 {
+		if strings.Count(buf.String(), "mirror") < 1 {
 			return errors.New("waiting for the dial to fail")
 		}
 		var ready readyJSON

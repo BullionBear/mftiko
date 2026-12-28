@@ -35,7 +35,7 @@ func SocketPath(workDir, plane, workerKey string) string {
 }
 
 // workerHash is h of PROTOCOL §2, hex(sha256(worker key))[:16]: the same as state.WorkerHash, which the shim does
-// not import, so as not to link the etcd client (S5).
+// not import, so as not to link the Postgres client (S5).
 func workerHash(workerKey string) string {
 	sum := sha256.Sum256([]byte(workerKey))
 	return hex.EncodeToString(sum[:8])

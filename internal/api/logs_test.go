@@ -1178,7 +1178,7 @@ func assertEnd(t *testing.T, ev []sseEv, reason string) {
 
 func auditConn(t *testing.T, se *sessionEnv) *pgx.Conn {
 	t.Helper()
-	conn, err := pgx.Connect(t.Context(), se.pg.DSN())
+	conn, err := pgx.Connect(t.Context(), se.e.server.DSN())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/platform/agent"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/shim"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
@@ -29,7 +29,7 @@ const (
 	// DefaultResync is the longest the loop sleeps with nothing to wake it: staleness comes and goes with no
 	// notification, and the actions are recomputed from scratch each time, at the cost of a diff in memory.
 	DefaultResync = time.Second
-	// DefaultWriteTimeout bounds each etcd write the loop makes.
+	// DefaultWriteTimeout bounds each write to the store the loop makes.
 	DefaultWriteTimeout = 5 * time.Second
 	// DefaultLogRetain is how long an MD or TD agent keeps a log file after its worker key
 	// disappears (E12-D041). STS leaves LogRetain at zero and does not clean.
@@ -86,8 +86,8 @@ type Term interface {
 	Done() <-chan struct{}
 	Err() error
 	PutRecord(ctx context.Context, val string) error
-	Put(ctx context.Context, key, val string, opts ...clientv3.OpOption) error
-	Delete(ctx context.Context, key string, opts ...clientv3.OpOption) error
+	Put(ctx context.Context, key, val string) error
+	Delete(ctx context.Context, key string, opts ...kv.OpOption) error
 }
 
 var _ Term = (*state.Term)(nil)
@@ -105,7 +105,7 @@ type Config[I any, S, L agent.Hashed] struct {
 	// MD and TD. Optional.
 	Prepare func(ctx context.Context, d agent.Demand[I], observed map[agent.WorkerKey]agent.Observed) error
 	// Commit runs before Plan: once at start, and in the loop while the demand is not stale. A plane writes
-	// the state Plan is about to read, so a crash cannot push a placement that etcd does not hold yet (E01-D010).
+	// the state Plan is about to read, so a crash cannot push a placement that the store does not hold yet (E01-D010).
 	// Optional. A failure at start ends the term. In the loop it is logged and Plan keeps the previous commit.
 	Commit func(ctx context.Context, d agent.Demand[I], observed map[agent.WorkerKey]agent.Observed) error
 	// Sync runs after WorkerStatus is written: at start, before the AgentRecord, and at the end of a step

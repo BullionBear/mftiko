@@ -9,13 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"go.etcd.io/etcd/api/v3/mvccpb"
-	clientv3 "go.etcd.io/etcd/client/v3"
-
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 // scenarioSpec runs one feed on md, with deps_timeout_s timeout.
@@ -28,7 +26,7 @@ func scenarioSpec(md, feed string, timeout uint32) *sessionv1.SessionSpec {
 	}
 }
 
-func assignment(t *testing.T, ctx context.Context, srv *etcdtest.Server, id string) (*statev1.SessionDemand, stored, bool) {
+func assignment(t *testing.T, ctx context.Context, srv *kvtest.Server, id string) (*statev1.SessionDemand, stored, bool) {
 	t.Helper()
 	st, ok := kvOf(t, ctx, srv, state.SessionDemandKey("sts-tw-1", id))
 	if !ok {
@@ -39,41 +37,23 @@ func assignment(t *testing.T, ctx context.Context, srv *etcdtest.Server, id stri
 	return d, st, true
 }
 
-// history is every event on srv after rev, up to the current revision. Every
-// revision in these tests is a key under /, so the watch reaches it.
-func history(t *testing.T, ctx context.Context, srv *etcdtest.Server, rev int64) []*clientv3.Event {
+// demands is the create_revision of every demand and assignment.
+func demands(t *testing.T, ctx context.Context, srv *kvtest.Server) map[string]int64 {
 	t.Helper()
-	cli := client(t, srv)
-	cur, err := cli.Get(ctx, "/", clientv3.WithPrefix(), clientv3.WithCountOnly())
+	resp, err := client(t, srv).Get(ctx, "/", kv.WithPrefix())
 	if err != nil {
 		t.Fatal(err)
 	}
-	end := cur.Header.Revision
-	if end <= rev {
-		return nil
-	}
-	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	var out []*clientv3.Event
-	for resp := range cli.Watch(wctx, "/", clientv3.WithPrefix(), clientv3.WithRev(rev+1)) {
-		if err := resp.Err(); err != nil {
-			t.Fatalf("watch: %v", err)
-		}
-		for _, ev := range resp.Events {
-			if ev.Kv.ModRevision > end {
-				return out
-			}
-			out = append(out, ev)
-			if ev.Kv.ModRevision == end {
-				return out
-			}
+	out := map[string]int64{}
+	for _, e := range resp.Kvs {
+		if strings.Contains(e.Key, "/demand/") {
+			out[e.Key] = e.CreateRevision
 		}
 	}
-	t.Fatalf("history ended before revision %d", end)
-	return nil
+	return out
 }
 
-// The leader stops without revoking, as a crash or a cut from the store
+// The leader stops without resigning, as a crash or a cut from the store
 // would. While it is down, longer than the session TTL, the stale threshold,
 // the resync interval and a deps timeout, the world moves on: a spec is added,
 // one is ended, a provider's AgentRecord goes and its ack stays READY, and a
@@ -82,14 +62,13 @@ func history(t *testing.T, ctx context.Context, srv *etcdtest.Server, rev int64)
 // deleted, and a started session's keys are not written at all.
 func TestScenarioLeaderDown(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
-	proxy := etcdtest.NewProxy(t, srv)
-	topo, planes := mixedTopo(srv)
-	applyPlanes(t, ctx, topo, planes, srv)
-	cut := topo
-	cut.Endpoints = proxy.Endpoints()
+	srv := shared.Take(t)
+	proxy := kvtest.NewProxy(t, srv)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
 	const ttl = 2 * time.Second
-	cfg := config(cut, "first", testLog(t))
+	cfg := config(srv, topo, "first", testLog(t))
+	cfg.DSN = proxy.DSNAs(srv, state.ControllerInstance)
 	cfg.Planes = planes
 	cfg.Term.SessionTTL = ttl
 	cfg.Resync = 50 * time.Millisecond
@@ -138,7 +117,7 @@ func TestScenarioLeaderDown(t *testing.T) {
 	settled(t, first)
 
 	keptKeys := []struct {
-		srv *etcdtest.Server
+		srv *kvtest.Server
 		key string
 	}{
 		{srv, state.SessionDemandKey("sts-tw-1", kept)}, {srv, keptFeed},
@@ -151,11 +130,7 @@ func TestScenarioLeaderDown(t *testing.T) {
 		}
 		before[item.key] = st
 	}
-	resp, err := client(t, srv).Get(ctx, "/", clientv3.WithPrefix(), clientv3.WithCountOnly())
-	if err != nil {
-		t.Fatal(err)
-	}
-	rev := resp.Header.Revision
+	existed := demands(t, ctx, srv)
 
 	down := time.Now()
 	proxy.Cut()
@@ -171,7 +146,7 @@ func TestScenarioLeaderDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	until(t, 20*time.Second, "the first leader's record expires", func() error {
-		if _, _, ok := recordOf(t, ctx, srv); ok {
+		if _, ok := recordOf(t, ctx, srv); ok {
 			return errors.New("record still there")
 		}
 		return nil
@@ -187,7 +162,7 @@ func TestScenarioLeaderDown(t *testing.T) {
 		}
 	}
 
-	cfg = config(topo, "second", testLog(t))
+	cfg = config(srv, topo, "second", testLog(t))
 	cfg.Planes = planes
 	cfg.Term.SessionTTL = ttl
 	cfg.Resync = 50 * time.Millisecond
@@ -195,7 +170,7 @@ func TestScenarioLeaderDown(t *testing.T) {
 	cfg.Mirror = probeMirror()
 	second := startAsync(t, ctx, cfg).ready(30 * time.Second)
 	t.Logf("down %s", time.Since(down).Round(time.Millisecond))
-	if rec, _, ok := recordOf(t, ctx, srv); !ok || rec.GetEpoch() != 2 {
+	if rec, ok := recordOf(t, ctx, srv); !ok || rec.GetEpoch() != 2 {
 		t.Fatalf("second record %+v present %v", rec, ok)
 	}
 	until(t, 20*time.Second, "the new leader aligns what changed", func() error {
@@ -229,9 +204,9 @@ func TestScenarioLeaderDown(t *testing.T) {
 			t.Fatalf("new leader rewrote %s: was %+v now %+v present %v", item.key, before[item.key], st, ok)
 		}
 	}
-	for _, ev := range history(t, ctx, srv, rev) {
-		key := string(ev.Kv.Key)
-		if ev.Type == mvccpb.DELETE && strings.Contains(key, "/demand/") {
+	now := demands(t, ctx, srv)
+	for key, rev := range existed {
+		if now[key] != rev { // gone, or made anew
 			t.Errorf("%s deleted across the restart", key)
 		}
 	}
@@ -259,51 +234,24 @@ func supervise(t *testing.T, ctx context.Context, cfg Config, starts *atomic.Int
 	}
 }
 
-// The leader loses its home region but still reaches jp, and a follower takes
-// over. The term ends on the keepalive deadline, before the server deletes the
-// election key (E01-D013, E01-D014, E01-D016). Until #277 the old term outlived
-// that delete and could still write jp (E13-D005, E13-D039).
+// The leader is cut off from the store and a follower takes over. The term ends on its own deadline, before its lease
+// runs out in the store (E01-D013, E01-D014, E01-D016), so the two never overlap. Until #277 the old term outlived its
+// lease (E13-D005, E13-D039).
 func TestScenarioZombieWindow(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
-	proxy := etcdtest.NewProxy(t, srv)
-	topo, planes := mixedTopo(srv)
-	applyPlanes(t, ctx, topo, planes, srv)
-	cut := topo
-	cut.Endpoints = proxy.Endpoints()
+	srv := shared.Take(t)
+	proxy := kvtest.NewProxy(t, srv)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
 	const ttl = 2 * time.Second
-	cfg := config(cut, "old", testLog(t))
+	cfg := config(srv, topo, "old", testLog(t))
+	cfg.DSN = proxy.DSNAs(srv, state.ControllerInstance)
 	cfg.Planes = planes
 	cfg.Term.SessionTTL = ttl
 	old := startAsync(t, ctx, cfg).ready(30 * time.Second)
+	conn := srv.Conn(t)
 
-	tw := client(t, srv)
-	prefix := state.ElectionPrefix(state.PlaneCtl, state.ControllerInstance) + "/"
-	got, err := tw.Get(ctx, prefix, clientv3.WithPrefix())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Kvs) != 1 {
-		t.Fatalf("%d election keys, want the leader's", len(got.Kvs))
-	}
-	leaderKey := string(got.Kvs[0].Key)
-	// Watch returns only after the server has created the watcher. The Created
-	// response stays inside the client unless WithCreatedNotify is set, so it
-	// never arrives on wch; a closed channel is how a failed watch shows up.
-	wch := tw.Watch(ctx, leaderKey)
-	select {
-	case resp, ok := <-wch:
-		if !ok {
-			t.Fatal("watch on the election key closed before it was established")
-		}
-		if err := resp.Err(); err != nil {
-			t.Fatalf("watch election key: %v", err)
-		}
-		t.Fatalf("watch event before the cut: %v", resp.Events)
-	default:
-	}
-
-	cfg = config(topo, "new", testLog(t))
+	cfg = config(srv, topo, "new", testLog(t))
 	cfg.Planes = planes
 	cfg.Term.SessionTTL = ttl
 	next := startAsync(t, ctx, cfg)
@@ -311,52 +259,23 @@ func TestScenarioZombieWindow(t *testing.T) {
 		t.Fatal("follower elected while the leader runs")
 	}
 	proxy.Cut()
-	var ended time.Time
 	select {
 	case <-old.term.Done():
-		ended = time.Now()
 	case <-time.After(30 * time.Second):
 		t.Fatal("old term did not end")
 	}
-	if err := old.term.Err(); !errors.Is(err, state.ErrSessionLost) || !strings.Contains(err.Error(), "keepalive deadline") {
-		t.Fatalf("old term: %v, want ErrSessionLost from the keepalive deadline", err)
-	}
-	still, err := tw.Get(ctx, leaderKey)
-	if err != nil {
+	var left float64
+	var epoch int64
+	if err := conn.QueryRow(ctx, `SELECT epoch, extract(epoch FROM expires_at - clock_timestamp()) FROM cp.lease WHERE inst = $1`,
+		state.ControllerInstance).Scan(&epoch, &left); err != nil {
 		t.Fatal(err)
 	}
-	if len(still.Kvs) == 0 {
-		t.Fatal("election key was already deleted when the term ended")
+	t.Logf("the lease had %.0f ms left when the term ended", left*1000)
+	if epoch != old.term.Epoch() || left <= 0 {
+		t.Fatalf("epoch %d, %.3f s left on the lease when term %d ended", epoch, left, old.term.Epoch())
 	}
-	deleted := waitElectionDelete(t, wch, leaderKey)
-	t.Logf("election key deleted %s after the term ended", deleted.Sub(ended).Round(time.Millisecond))
-	if !deleted.After(ended) {
-		t.Fatalf("election key deleted at %s, term ended at %s", deleted, ended)
+	if err := old.term.Err(); !errors.Is(err, state.ErrSessionLost) {
+		t.Fatalf("old term: %v, want ErrSessionLost", err)
 	}
 	next.ready(30 * time.Second)
-}
-
-// waitElectionDelete blocks until the server deletes leaderKey, or fails the test.
-func waitElectionDelete(t *testing.T, wch clientv3.WatchChan, leaderKey string) time.Time {
-	t.Helper()
-	timer := time.NewTimer(30 * time.Second)
-	defer timer.Stop()
-	for {
-		select {
-		case resp, ok := <-wch:
-			if !ok {
-				t.Fatal("watch closed before the election key was deleted")
-			}
-			if err := resp.Err(); err != nil {
-				t.Fatalf("watch: %v", err)
-			}
-			for _, ev := range resp.Events {
-				if ev.Type == mvccpb.DELETE && string(ev.Kv.Key) == leaderKey {
-					return time.Now()
-				}
-			}
-		case <-timer.C:
-			t.Fatal("server did not delete the election key after the term ended")
-		}
-	}
 }

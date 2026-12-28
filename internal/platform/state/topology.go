@@ -6,22 +6,15 @@ import (
 	"slices"
 )
 
-// Topology is the deployment: the one store, and the instances (E25-D002). A process loads it from the file every
-// service shares.
+// Topology is the deployment's instances (E25-D002). A process loads it from the file every service shares. Where the
+// store is, each process is told apart, with a role of its own.
 type Topology struct {
-	Endpoints []string          `json:"endpoints"` // the store's addresses
 	Instances map[string]string `json:"instances"` // instance -> region, a label that says where it runs
 }
 
-// Validate checks that the store has at least one endpoint, and that every instance has a valid name (PROTOCOL §2) and
-// a region. The region is never parsed out of the instance name: the {plane}-{region}-{n} convention is not enforced.
+// Validate checks that every instance has a valid name (PROTOCOL §2) and a region. The region is never parsed out of
+// the instance name: the {plane}-{region}-{n} convention is not enforced.
 func (t Topology) Validate() error {
-	if len(t.Endpoints) == 0 {
-		return fmt.Errorf("%w: no endpoints", ErrBadTopology)
-	}
-	if slices.Contains(t.Endpoints, "") {
-		return fmt.Errorf("%w: an empty endpoint", ErrBadTopology)
-	}
 	for _, inst := range slices.Sorted(maps.Keys(t.Instances)) {
 		if !instanceName.MatchString(inst) {
 			return fmt.Errorf("%w: bad instance name %q", ErrBadTopology, inst)
@@ -48,7 +41,7 @@ func (t Topology) RegionOf(inst string) (string, error) {
 }
 
 func (t Topology) clone() Topology {
-	c := Topology{Endpoints: slices.Clone(t.Endpoints), Instances: maps.Clone(t.Instances)}
+	c := Topology{Instances: maps.Clone(t.Instances)}
 	if c.Instances == nil {
 		c.Instances = map[string]string{}
 	}

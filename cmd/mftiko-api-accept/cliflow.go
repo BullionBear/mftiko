@@ -84,6 +84,9 @@ func cliFlow() error {
 	if n := c.requests(); n == 0 {
 		return errors.New("the CLI sent no request through the proxy")
 	}
+	if which == "store" && step == "down" {
+		return nil // no audit entry either: the audit table is in the same Postgres
+	}
 	return f.audited()
 }
 

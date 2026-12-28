@@ -7,11 +7,11 @@ import (
 	"net/http"
 	"time"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
@@ -217,7 +217,7 @@ func (s *Server) retainStatusOnly(ctx context.Context, item *retainItem, rows []
 }
 
 func (s *Server) specPresent(ctx context.Context, sts, id string) (bool, error) {
-	resp, err := txn(ctx, s.st.APIWriter(), nil, []clientv3.Op{clientv3.OpGet(state.SessionSpecKey(sts, id))}, nil)
+	resp, err := txn(ctx, s.st.APIWriter(), nil, []kv.Op{kv.OpGet(state.SessionSpecKey(sts, id))}, nil)
 	if err != nil {
 		return false, err
 	}
@@ -341,7 +341,7 @@ func (s *Server) deleteOnSTS(ctx context.Context, id, sts string, rows []session
 	}
 	specKey := state.SessionSpecKey(sts, id)
 	statusKey := state.SessionStatusKey(sts, id)
-	resp, err := txn(ctx, s.st.APIWriter(), nil, []clientv3.Op{clientv3.OpGet(specKey), clientv3.OpGet(statusKey)}, nil)
+	resp, err := txn(ctx, s.st.APIWriter(), nil, []kv.Op{kv.OpGet(specKey), kv.OpGet(statusKey)}, nil)
 	if err != nil {
 		return err
 	}

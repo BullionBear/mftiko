@@ -148,7 +148,7 @@ func newGraceFix(t *testing.T, clock *testClock, grace time.Duration) *accountFi
 	env.cfg.Now = clock.Now
 	env.cfg.TDReplicaGrace = grace
 	env.cfg.UnavailableAfter = 48 * time.Hour
-	return startAccountFix(t, startAccountsDB(t), env)
+	return startAccountFix(t, env)
 }
 
 func (f *accountFix) holdReconcile(fn func()) {

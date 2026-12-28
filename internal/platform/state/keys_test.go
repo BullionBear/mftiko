@@ -11,7 +11,6 @@ import (
 // someInstances is the topology the key and scope tests share: a TW STS that uses MD and TD in two regions.
 func someInstances() Topology {
 	return Topology{
-		Endpoints: []string{"http://127.0.0.1:1"},
 		Instances: map[string]string{
 			"sts-tw-1": "tw", "md-tw-1": "tw", "td-tw-1": "tw", ControllerInstance: "tw",
 			"md-jp-1": "jp", "td-jp-1": "jp",
@@ -54,13 +53,7 @@ func TestKeys(t *testing.T) {
 			r + "/td/td-jp-1/ack/a1b2c3/42", PlaneTD, "td-jp-1",
 		},
 		// The controller's own keys (E09-D007).
-		{ElectionPrefix(PlaneCtl, ControllerInstance), r + "/ctl/controller/election", PlaneCtl, ControllerInstance},
-		{EpochKey(PlaneCtl, ControllerInstance), r + "/ctl/controller/epoch", PlaneCtl, ControllerInstance},
-		{WriterKey(PlaneCtl, ControllerInstance), r + "/ctl/controller/writer", PlaneCtl, ControllerInstance},
 		{AgentKey(PlaneCtl, ControllerInstance), r + "/ctl/controller/agent", PlaneCtl, ControllerInstance},
-		{ElectionPrefix(PlaneMD, "md-jp-1"), r + "/md/md-jp-1/election", PlaneMD, "md-jp-1"},
-		{EpochKey(PlaneSTS, "sts-tw-1"), r + "/sts/sts-tw-1/epoch", PlaneSTS, "sts-tw-1"},
-		{WriterKey(PlaneTD, "td-tw-1"), r + "/td/td-tw-1/writer", PlaneTD, "td-tw-1"},
 		{AgentKey(PlaneMD, "md-tw-1"), r + "/md/md-tw-1/agent", PlaneMD, "md-tw-1"},
 		{WorkerStatusKey(PlaneTD, "td-jp-1", "0123456789abcdef"), r + "/td/td-jp-1/worker/0123456789abcdef", PlaneTD, "td-jp-1"},
 		{IncarnationKey(PlaneSTS, "sts-tw-1", "0123456789abcdef"), r + "/sts/sts-tw-1/incarnation/0123456789abcdef", PlaneSTS, "sts-tw-1"},
@@ -107,14 +100,14 @@ func TestOwnerRejects(t *testing.T) {
 		Root + "/md//agent",
 		Root + "/md/MD-TW-1/agent",
 		Root + "/md/1md/agent",
-		Root + "/md/" + strings.Repeat("a", 65) + "/agent",
+		Root + "/md/" + strings.Repeat("a", 64) + "/agent",
 	} {
 		if p, inst, err := Owner(key); !errors.Is(err, ErrBadKey) {
 			t.Errorf("Owner(%q) = %s, %s, %v; want ErrBadKey", key, p, inst, err)
 		}
 	}
-	if _, inst, err := Owner(Root + "/md/" + strings.Repeat("a", 64) + "/agent"); err != nil || len(inst) != 64 {
-		t.Errorf("64-character instance name: %q, %v", inst, err)
+	if _, inst, err := Owner(Root + "/md/" + strings.Repeat("a", 63) + "/agent"); err != nil || len(inst) != 63 {
+		t.Errorf("63-character instance name: %q, %v", inst, err)
 	}
 }
 

@@ -24,7 +24,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
@@ -36,14 +35,12 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/accountkey"
 	platagent "github.com/BullionBear/mftiko/internal/platform/agent"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
-	"github.com/BullionBear/mftiko/internal/platform/pgtest"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/shim"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 	"github.com/BullionBear/mftiko/internal/td/account"
 	tdagent "github.com/BullionBear/mftiko/internal/td/agent"
-	"github.com/BullionBear/mftiko/migrations"
 	"github.com/BullionBear/mftiko/pkg/logger"
 )
 
@@ -133,26 +130,17 @@ func (k fakeKinds) AccountKind(n string) (exchange.AccountKind, bool) {
 // credential plaintext nor the sealed blob.
 func TestAPISealedAccountReachesReady(t *testing.T) {
 	ctx := t.Context()
-	s := etcdtest.Start(t)
+	s := shared.Take(t)
 	topo := state.Topology{
-		Endpoints: s.Endpoints(),
 		Instances: map[string]string{readyInst: "tw", state.ControllerInstance: "tw"},
 	}
 	planes := map[string]state.Plane{readyInst: state.PlaneTD}
-	roles, err := state.AuthRoles(topo, planes)
+	roles, err := state.StoreRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := s.Client(t)
-	if err := state.EnsureAuth(ctx, root, roles, etcdtest.Password); err != nil {
-		t.Fatal(err)
-	}
-	pg := pgtest.Start(t)
-	migCtx, migCancel := context.WithTimeout(context.Background(), time.Minute)
-	t.Cleanup(migCancel)
-	if _, err := migrations.Up(migCtx, pg.DSN()); err != nil {
-		t.Fatal(err)
-	}
+	s.Apply(t, roles)
 	key, err := sealbox.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -176,14 +164,13 @@ func TestAPISealedAccountReachesReady(t *testing.T) {
 	}
 	apiLog := &safeBuf{}
 	cfg, err := api.Load(bytes.NewReader(dep), bytes.NewReader(conf), api.Input{
-		EtcdPassword: etcdtest.Password(state.UserAPI),
-		CookieKey:    "cookie-key",
-		AccountKeys:  testAccountKeys,
-		PostgresDSN:  pg.DSN(),
+		CookieKey:   "cookie-key",
+		AccountKeys: testAccountKeys,
+		PostgresDSN: s.DSN(),
 		Mirror: state.MirrorOptions{
-			ProbeInterval: 50 * time.Millisecond,
-			MinBackoff:    20 * time.Millisecond,
-			MaxBackoff:    200 * time.Millisecond,
+			Poll:       50 * time.Millisecond,
+			MinBackoff: 20 * time.Millisecond,
+			MaxBackoff: 200 * time.Millisecond,
 		},
 		Log: logger.NewWithWriter("mftiko-api", buildinfo.Version, buildinfo.CommitHash, apiLog).Level(zerolog.InfoLevel),
 	})
@@ -249,7 +236,7 @@ func TestAPISealedAccountReachesReady(t *testing.T) {
 	}
 	// Session create writes this projection. This process has no strategy catalog,
 	// so the test seals the stored AEAD with the instance key and puts it itself.
-	projectReadyAccount(t, pg.DSN(), root, key, created.APIID)
+	projectReadyAccount(t, s.DSN(), root, key, created.APIID)
 	bodies := []string{string(raw)}
 
 	self, err := os.Executable()
@@ -267,7 +254,7 @@ func TestAPISealedAccountReachesReady(t *testing.T) {
 	var mu sync.Mutex
 	var pids []int
 	agentCfg := tdagent.Config{
-		Topology: topo, Instance: readyInst, Dial: state.AuthDial(readyInst, etcdtest.Password(readyInst)),
+		Topology: topo, Instance: readyInst, DSN: s.DSNAs(readyInst),
 		Term:      state.TermOptions{ID: t.Name()},
 		WorkDir:   wd,
 		Shim:      self,
@@ -288,7 +275,7 @@ func TestAPISealedAccountReachesReady(t *testing.T) {
 		User:   func(string, int64) (string, string, string, error) { return "jwt", "seed", "_INBOX_td_42", nil },
 		Policy: tdagent.Policy{Backoff: platagent.Backoff{Min: 50 * time.Millisecond, Max: 200 * time.Millisecond}, Beat: 10 * time.Second, GiveUpAfter: 2},
 		Linger: 500 * time.Millisecond, Resync: 25 * time.Millisecond, StaleAfter: 5 * time.Second,
-		Mirror:  state.MirrorOptions{ProbeInterval: 50 * time.Millisecond, Log: &log},
+		Mirror:  state.MirrorOptions{Poll: 50 * time.Millisecond, Log: &log},
 		Release: "test",
 		Log:     log,
 	}
@@ -390,7 +377,7 @@ func TestAPISealedAccountReachesReady(t *testing.T) {
 		}
 	}
 	scanCtx, cancelScan := context.WithTimeout(ctx, 5*time.Second)
-	dump, err := root.Get(scanCtx, state.Root+"/", clientv3.WithPrefix())
+	dump, err := root.Get(scanCtx, state.Root+"/", kv.WithPrefix())
 	cancelScan()
 	if err != nil {
 		t.Fatal(err)
@@ -398,12 +385,12 @@ func TestAPISealedAccountReachesReady(t *testing.T) {
 	for _, kv := range dump.Kvs {
 		blob := string(kv.Key) + "\n" + string(kv.Value)
 		if strings.Contains(blob, readySecret) || strings.Contains(blob, readyAPIKey) {
-			t.Fatalf("etcd %s contains credential plaintext", kv.Key)
+			t.Fatalf("%s contains credential plaintext", kv.Key)
 		}
 	}
 }
 
-func projectReadyAccount(t *testing.T, dsn string, root *clientv3.Client, key *sealbox.PrivateKey, id int64) {
+func projectReadyAccount(t *testing.T, dsn string, root *kv.Client, key *sealbox.PrivateKey, id int64) {
 	t.Helper()
 	box, err := accountkey.Parse(testAccountKeys)
 	if err != nil {

@@ -10,14 +10,14 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/controller"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 const deriveSess = "abc123"
@@ -46,7 +46,7 @@ type stored struct {
 	val         string
 }
 
-func kvOf(t *testing.T, ctx context.Context, srv *etcdtest.Server, key string) (stored, bool) {
+func kvOf(t *testing.T, ctx context.Context, srv *kvtest.Server, key string) (stored, bool) {
 	t.Helper()
 	resp, err := client(t, srv).Get(ctx, key)
 	if err != nil {
@@ -66,15 +66,15 @@ func mustProto(t *testing.T, raw string, m proto.Message) {
 	}
 }
 
-func listKeys(t *testing.T, ctx context.Context, srv *etcdtest.Server, prefix string) []string {
+func listKeys(t *testing.T, ctx context.Context, srv *kvtest.Server, prefix string) []string {
 	t.Helper()
-	resp, err := client(t, srv).Get(ctx, prefix, clientv3.WithPrefix())
+	resp, err := client(t, srv).Get(ctx, prefix, kv.WithPrefix())
 	if err != nil {
 		t.Fatal(err)
 	}
 	keys := make([]string, 0, len(resp.Kvs))
 	for _, kv := range resp.Kvs {
-		keys = append(keys, string(kv.Key))
+		keys = append(keys, kv.Key)
 	}
 	slices.Sort(keys)
 	return keys
@@ -105,10 +105,10 @@ func afterRound(t *testing.T, c *Controller, cond func() error) {
 
 func TestDeriveAcrossRegions(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
-	topo, planes := mixedTopo(srv)
-	applyPlanes(t, ctx, topo, planes, srv)
-	cfg := config(topo, t.Name(), testLog(t))
+	srv := shared.Take(t)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = 20 * time.Millisecond
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
@@ -183,7 +183,7 @@ func TestDeriveAcrossRegions(t *testing.T) {
 	})
 	before := map[string]stored{}
 	for _, item := range []struct {
-		srv *etcdtest.Server
+		srv *kvtest.Server
 		key string
 	}{
 		{srv, sessKey}, {srv, selKey},
@@ -197,7 +197,7 @@ func TestDeriveAcrossRegions(t *testing.T) {
 	}
 	afterRound(t, c, func() error { return nil })
 	for _, item := range []struct {
-		srv *etcdtest.Server
+		srv *kvtest.Server
 		key string
 	}{
 		{srv, sessKey}, {srv, selKey},
@@ -208,19 +208,16 @@ func TestDeriveAcrossRegions(t *testing.T) {
 			t.Fatalf("%s changed from %+v to %+v present %v", item.key, before[item.key], st, ok)
 		}
 	}
-	if _, ok := kvOf(t, ctx, srv, state.WriterKey(state.PlaneCtl, state.ControllerInstance)); !ok {
-		t.Fatal("jp was not fenced on its first demand write")
-	}
 }
 
 // Demands have no lease. After the leader is gone they are still there, and
 // the next leader's relist does not delete and recreate them (N6).
 func TestDeriveSurvivesRestart(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
-	topo, planes := mixedTopo(srv)
-	applyPlanes(t, ctx, topo, planes, srv)
-	cfg := config(topo, "first", testLog(t))
+	srv := shared.Take(t)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, "first", testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = 20 * time.Millisecond
 	first := startAsync(t, ctx, cfg)
@@ -233,7 +230,7 @@ func TestDeriveSurvivesRestart(t *testing.T) {
 	selKey := state.MDDemandKey("md-tw-1", deriveSess, "select/near")
 	tdKey := state.TDDemandKey("td-jp-1", deriveSess, 7)
 	keys := []struct {
-		srv *etcdtest.Server
+		srv *kvtest.Server
 		key string
 	}{
 		{srv, sessKey}, {srv, selKey},
@@ -270,7 +267,7 @@ func TestDeriveSurvivesRestart(t *testing.T) {
 		t.Fatalf("stop: %v", err)
 	}
 	until(t, 10*time.Second, "the record is revoked and the demands remain", func() error {
-		if _, _, ok := recordOf(t, ctx, srv); ok {
+		if _, ok := recordOf(t, ctx, srv); ok {
 			return errors.New("record still there")
 		}
 		for _, item := range keys {
@@ -339,10 +336,10 @@ func TestDeriveSurvivesRestart(t *testing.T) {
 
 func TestDeriveInvalidSpec(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
-	topo, planes := mixedTopo(srv)
-	applyPlanes(t, ctx, topo, planes, srv)
-	cfg := config(topo, t.Name(), testLog(t))
+	srv := shared.Take(t)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = 20 * time.Millisecond
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
@@ -377,7 +374,7 @@ func TestDeriveInvalidSpec(t *testing.T) {
 		return nil
 	})
 	for _, item := range []struct {
-		srv    *etcdtest.Server
+		srv    *kvtest.Server
 		prefix string
 	}{
 		{srv, state.DemandPrefix(state.PlaneMD, "md-tw-1")},
@@ -394,10 +391,10 @@ func TestDeriveSpecChangeLogsOnce(t *testing.T) {
 	ctx := t.Context()
 	buf := &safeBuf{}
 	log := zerolog.New(buf)
-	srv := etcdtest.Start(t)
-	topo, planes := mixedTopo(srv)
-	applyPlanes(t, ctx, topo, planes, srv)
-	cfg := config(topo, t.Name(), log)
+	srv := shared.Take(t)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), log)
 	cfg.Planes = planes
 	cfg.Resync = 20 * time.Millisecond
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)

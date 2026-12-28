@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,8 +22,8 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/BullionBear/mftiko/internal/api"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 // envChild makes the re-executed test binary run mftiko-api instead of the tests.
@@ -38,6 +37,9 @@ const testAccountKeys = "v1:ERERERERERERERERERERERERERERERERERERERERERE="
 // hook, or one that reports not handled, falls through to the tests.
 var testMainExtra func() (code int, handled bool)
 
+// shared is the one Postgres of these tests, each of which takes a store of its own on it.
+var shared kvtest.Shared
+
 func TestMain(m *testing.M) {
 	if os.Getenv(envChild) == "1" {
 		main()
@@ -48,7 +50,9 @@ func TestMain(m *testing.M) {
 			os.Exit(code)
 		}
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	shared.Close()
+	os.Exit(code)
 }
 
 // pollInterval is how often a condition is sampled. It is not the bound.
@@ -78,8 +82,6 @@ func tokenHash(s string) string {
 func TestParseArgs(t *testing.T) {
 	getenv := func(k string) string {
 		switch k {
-		case api.EnvEtcdPassword:
-			return "from-env"
 		case api.EnvCookieKey:
 			return "cookie-env"
 		case api.EnvAccountKeys:
@@ -94,11 +96,11 @@ func TestParseArgs(t *testing.T) {
 	if err != nil || version {
 		t.Fatal(err)
 	}
-	if opt.etcdPassword != "from-env" || opt.cookieKey != "cookie-env" || opt.accountKeys != "keys-env" || opt.postgres != "dsn-env" {
+	if opt.cookieKey != "cookie-env" || opt.accountKeys != "keys-env" || opt.postgres != "dsn-env" {
 		t.Fatalf("%+v", opt)
 	}
-	opt, version, err = parseArgs([]string{"-version", "-in", "deploy.json", "-etcd-password", "from-flag", "-account-keys", "keys-flag"}, getenv)
-	if err != nil || !version || opt.etcdPassword != "from-flag" || opt.cookieKey != "cookie-env" || opt.accountKeys != "keys-flag" || opt.in != "deploy.json" {
+	opt, version, err = parseArgs([]string{"-version", "-in", "deploy.json", "-postgres-dsn", "from-flag", "-account-keys", "keys-flag"}, getenv)
+	if err != nil || !version || opt.postgres != "from-flag" || opt.cookieKey != "cookie-env" || opt.accountKeys != "keys-flag" || opt.in != "deploy.json" {
 		t.Fatalf("version %v err %v opt %+v", version, err, opt)
 	}
 	if _, _, err := parseArgs([]string{"-no-such"}, nil); err == nil {
@@ -189,15 +191,9 @@ func TestRunRejectsArgs(t *testing.T) {
 }
 
 func TestRunCanceled(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	endpoint := "http://" + ln.Addr().String()
-	ln.Close()
 	dir := t.TempDir()
 	deploy := filepath.Join(dir, "deploy.json")
-	body := `{"endpoints":["` + endpoint + `"],"instances":{"controller":"tw"},"planes":{}}`
+	body := `{"instances":{"controller":"tw"},"planes":{}}`
 	if err := os.WriteFile(deploy, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +203,7 @@ func TestRunCanceled(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- run(ctx, options{
-			in: deploy, config: "-", etcdPassword: "pw", cookieKey: "cookie-key",
+			in: deploy, config: "-", cookieKey: "cookie-key",
 			accountKeys: testAccountKeys,
 			postgres:    "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
 		}, strings.NewReader(conf), zerolog.Nop())
@@ -253,15 +249,9 @@ func TestProcessExitCodes(t *testing.T) {
 }
 
 func TestRunRejectsAccountKeys(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	endpoint := "http://" + ln.Addr().String()
-	ln.Close()
 	dir := t.TempDir()
 	deploy := filepath.Join(dir, "deploy.json")
-	body := `{"endpoints":["` + endpoint + `"],"instances":{"controller":"tw"},"planes":{}}`
+	body := `{"instances":{"controller":"tw"},"planes":{}}`
 	if err := os.WriteFile(deploy, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +259,7 @@ func TestRunRejectsAccountKeys(t *testing.T) {
 	runKeys := func(keys string) error {
 		t.Helper()
 		return run(context.Background(), options{
-			in: deploy, config: "-", etcdPassword: "pw", cookieKey: "cookie-key",
+			in: deploy, config: "-", cookieKey: "cookie-key",
 			accountKeys: keys,
 			postgres:    "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
 		}, strings.NewReader(conf), zerolog.Nop())
@@ -278,7 +268,7 @@ func TestRunRejectsAccountKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	hidden := "v1:" + strings.Repeat("z", 40)
-	err = runKeys(hidden)
+	err := runKeys(hidden)
 	if err == nil || !strings.Contains(err.Error(), "account keys:") {
 		t.Fatal(err)
 	}
@@ -454,9 +444,8 @@ func getJSON(t *testing.T, url string, out any) (int, []byte) {
 
 func TestChildFollowsAndShutsDown(t *testing.T) {
 	ctx := t.Context()
-	server := etcdtest.Start(t)
+	server := shared.Take(t)
 	topo := state.Topology{
-		Endpoints: server.Endpoints(),
 		Instances: map[string]string{
 			state.ControllerInstance: "tw",
 			"md-tw-1":                "tw",
@@ -464,13 +453,11 @@ func TestChildFollowsAndShutsDown(t *testing.T) {
 		},
 	}
 	planes := map[string]state.Plane{"md-tw-1": state.PlaneMD, "md-jp-1": state.PlaneMD}
-	roles, err := state.AuthRoles(topo, planes)
+	roles, err := state.StoreRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := state.EnsureAuth(ctx, server.Client(t), roles, etcdtest.Password); err != nil {
-		t.Fatalf("auth: %v", err)
-	}
+	server.Apply(t, roles)
 	dir := t.TempDir()
 	dep, err := json.Marshal(struct {
 		state.Topology
@@ -498,10 +485,9 @@ func TestChildFollowsAndShutsDown(t *testing.T) {
 	c := startChild(t,
 		"-in", deployPath,
 		"-config", configPath,
-		"-etcd-password", etcdtest.Password(state.UserAPI),
 		"-cookie-key", "cookie-key",
 		"-account-keys", testAccountKeys,
-		"-postgres-dsn", "postgres://mftiko@127.0.0.1:5432/mftiko?sslmode=disable",
+		"-postgres-dsn", server.DSN(),
 	)
 	var addr string
 	until(t, 30*time.Second, "the process listens", func() error {
@@ -536,7 +522,7 @@ func TestChildFollowsAndShutsDown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rev := resp.Header.Revision
+	rev := resp.Revision
 	until(t, 15*time.Second, "the mirror reaches the write", func() error {
 		var body readyJSON
 		code, raw := getJSON(t, "http://"+addr+"/readyz", &body)

@@ -26,9 +26,11 @@ NODE_BIN := $(abspath $(WEB)/node_modules/.bin)
 DATABASE_URL ?= postgres://mftiko@localhost:5432/mftiko?sslmode=disable
 # DEV_UID and DEV_GID are whoever runs make: the dev webhook receiver writes deploy/dev/data/webhook
 # as that user, so its file can be removed or emptied without sudo (E16-D021).
+DEV_DATABASE := postgres://mftiko@localhost:5432/mftiko?sslmode=disable
 COMPOSE      := DEV_UID=$$(id -u) DEV_GID=$$(id -g) docker compose -f deploy/dev/compose.yaml
 DEV_NATS     := deploy/dev/data/nats
 DEV_WEBHOOK  := deploy/dev/data/webhook
+DEV_PG       := deploy/dev/data/pg
 
 PROTOC_GEN_GO_VERSION := v1.36.12
 # protoc-gen-connect-go ships in connectrpc.com/connect; the plugin and the runtime stay on one version (E22-D005).
@@ -223,7 +225,7 @@ web-dev: web-install ## Dev server; proxies /api to mftiko-api on :8080
 # bin/linux/examples/ holds the example strategies built for those containers. deploy/dev/data/webhook
 # is created here, by the user webhook runs as: a bind mount whose source is missing makes Docker
 # create it, as root.
-dev-up: web ## Dev NATS credentials and API config, Linux binaries and the console, then start PostgreSQL, etcd, NATS, a registry, SYM (gRPC on :7450), the API (console on :8080), the controller, sts1, the latency exporter, and Alloy, Loki, Prometheus and Alertmanager with a webhook receiver
+dev-up: web ## Dev NATS credentials and API config, Linux binaries and the console, then start PostgreSQL with every migration and role, NATS, a registry, SYM (gRPC on :7450), the API (console on :8080), the controller, sts1, the latency exporter, and Alloy, Loki, Prometheus and Alertmanager with a webhook receiver
 	$(GO) run ./cmd/mftiko-nats-dev -out $(DEV_NATS)
 	deploy/dev/api-init.sh
 	deploy/dev/sym-init.sh
@@ -232,9 +234,12 @@ dev-up: web ## Dev NATS credentials and API config, Linux binaries and the conso
 		./cmd/mftiko-api ./cmd/mftiko-controller ./cmd/mftiko-sts-agent ./cmd/mftiko-shim ./cmd/mftiko-webhook-dev ./cmd/mftiko-latency-exporter \
 		./cmd/mftiko-sym
 	GOOS=linux GOARCH=$$($(GO) env GOARCH) CGO_ENABLED=0 $(GO) build -ldflags "$(LDFLAGS)" -o $(BIN)/linux/examples/ ./examples/strategies/...
-	$(COMPOSE) up -d --wait etcd
-	$(COMPOSE) exec -T etcd /usr/local/bin/etcdctl --endpoints=http://127.0.0.1:2379 \
-		put /mftiko/v1/td/td1/pubkey "$$(tr -d '\n' < deploy/dev/data/api/td1.pub)"
+	$(COMPOSE) up -d --wait postgres
+	$(GO) run ./cmd/mftiko-migrate -database '$(DEV_DATABASE)' up
+	mkdir -p -m 700 $(DEV_PG)
+	$(GO) run ./cmd/mftiko-store -database '$(DEV_DATABASE)' roles -in deploy/dev/data/api/deployment.json -apply -secrets $(DEV_PG)
+	$(COMPOSE) exec -T postgres psql -q -v ON_ERROR_STOP=1 -U mftiko -d mftiko -o /dev/null -c "SELECT cp.txn(NULL, NULL, NULL, NULL, NULL, NULL, NULL, \
+		'{true}', '{put}', '{/mftiko/v1/td/td1/pubkey}', '{\"\"}', ARRAY[convert_to('$$(tr -d '\n' < deploy/dev/data/api/td1.pub)', 'UTF8')])"
 	$(COMPOSE) up -d --wait
 
 dev-down: ## Stop the dev stack. Keeps its data, including the gitignored NATS and API directories
@@ -243,11 +248,11 @@ dev-down: ## Stop the dev stack. Keeps its data, including the gitignored NATS a
 dev-nats-smoke: ## Run the dev NATS permission checks against the compose server
 	deploy/dev/nats-smoke.sh
 
-# Needs make dev-up and make migrate-up. It stops sts1 for about a minute and starts it again.
+# Needs make dev-up. It stops sts1 for about a minute and starts it again.
 dev-alert-smoke: build ## Check the dev strategy log alerts end to end: R1, R2, R5 and MftikoAgentDown reach the webhook receiver
 	deploy/dev/alert-smoke.sh
 
-accept-up: ## Start the MD acceptance stack (deploy/accept/README.md): Linux binaries, etcd, NATS, PostgreSQL, SYM
+accept-up: ## Start the MD acceptance stack (deploy/accept/README.md): Linux binaries, NATS, PostgreSQL, SYM
 	deploy/accept/accept.sh up
 
 accept-down: ## Stop the MD acceptance stack and drop its volumes

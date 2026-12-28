@@ -36,7 +36,7 @@ type placed struct {
 	URL     string
 }
 
-// snapshot is the placement commit last published. ByHash is filled only from etcd at start, so a
+// snapshot is the placement commit last published. ByHash is filled only from the store at start, so a
 // restart sticks a feed back on its conn, and a hash with no owner is forgotten after that.
 type snapshot struct {
 	Atoms  map[string]placed // feed -> placement

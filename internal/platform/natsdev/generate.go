@@ -27,7 +27,7 @@ const (
 	OperatorName = "mftiko-dev"
 
 	// PlaneMD and PlaneFetch are the platform inbox plane tokens (E04-D016).
-	// md.fetch is not an etcd plane; "fetch" keeps its inbox off the MD prefix.
+	// md.fetch is not a plane of the store; "fetch" keeps its inbox off the MD prefix.
 	// Instances of one plane share that prefix.
 	// PlaneTD is the token in an account worker's inbox _INBOX_td_{api_id} (E06-D011).
 	// The TD agent has no NATS user and no _INBOX_td grant (E06-D039).

@@ -330,6 +330,7 @@ func storeFlow() error {
 			return fmt.Errorf("create while the store is down: %v", err)
 		}
 		say("create: 503 region_unavailable")
+		return nil // these requests have no audit entry: the audit table is in the same Postgres
 	case "up":
 		id, err := recall("store")
 		if err != nil {

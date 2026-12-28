@@ -10,7 +10,7 @@ import (
 
 // The roles are the writer column of PROTOCOL §3.1: for every key there, who may write it.
 func TestStoreRoles(t *testing.T) {
-	topo := Topology{Endpoints: []string{"x"}, Instances: map[string]string{
+	topo := Topology{Instances: map[string]string{
 		ControllerInstance: "tw", "md-1": "tw", "md-10": "tw", "td-1": "tw", "sts-1": "jp",
 	}}
 	planes := map[string]Plane{"md-1": PlaneMD, "md-10": PlaneMD, "td-1": PlaneTD, "sts-1": PlaneSTS}

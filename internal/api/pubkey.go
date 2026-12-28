@@ -149,13 +149,7 @@ func (s *Server) readPubkey(ctx context.Context, inst string) ([]byte, bool, err
 	if _, err := s.cfg.Topology.RegionOf(inst); err != nil {
 		return nil, false, err
 	}
-	cctx, cancel := context.WithTimeout(ctx, state.DialTimeout)
-	defer cancel()
-	r, err := s.st.Reader(cctx)
-	if err != nil {
-		return nil, false, classify(err)
-	}
-	resp, err := r.Get(cctx, state.PubkeyKey(inst))
+	resp, err := s.st.Reader().Get(ctx, state.PubkeyKey(inst))
 	if err != nil {
 		return nil, false, classify(err)
 	}

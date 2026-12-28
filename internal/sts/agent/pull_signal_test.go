@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
@@ -268,7 +267,7 @@ type putLog struct {
 	vals []string
 }
 
-func (p *putLog) Put(_ context.Context, key, val string, _ ...clientv3.OpOption) error {
+func (p *putLog) Put(_ context.Context, key, val string) error {
 	if key != state.SessionStatusKey("sts-a", "a1b2c3") {
 		return errors.New("unexpected key")
 	}

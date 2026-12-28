@@ -15,16 +15,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
-	"github.com/BullionBear/mftiko/internal/platform/pgtest"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/migrations"
 )
 
 func testKinds() []Kind {
@@ -37,17 +35,6 @@ func testKinds() []Kind {
 	}
 }
 
-func startAccountsDB(t *testing.T) string {
-	t.Helper()
-	srv := pgtest.Start(t)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	t.Cleanup(cancel)
-	if _, err := migrations.Up(ctx, srv.DSN()); err != nil {
-		t.Fatal(err)
-	}
-	return srv.DSN()
-}
-
 type accountFix struct {
 	env    *writeEnv
 	srv    *Server
@@ -57,9 +44,9 @@ type accountFix struct {
 	log    *lockedBuf
 }
 
-func newAccountFix(t *testing.T, dsn string) *accountFix {
+func newAccountFix(t *testing.T) *accountFix {
 	t.Helper()
-	return startAccountFix(t, dsn, newWriteEnv(t))
+	return startAccountFix(t, newWriteEnv(t))
 }
 
 // publishTDPubkeys writes a fresh public key for every TD instance that does not already
@@ -87,7 +74,7 @@ func publishTDPubkeys(t *testing.T, env *writeEnv) map[string]*sealbox.PrivateKe
 	return keys
 }
 
-func startAccountFix(t *testing.T, dsn string, env *writeEnv) *accountFix {
+func startAccountFix(t *testing.T, env *writeEnv) *accountFix {
 	t.Helper()
 	keys := publishTDPubkeys(t, env)
 	cfg := env.cfg
@@ -98,9 +85,6 @@ func startAccountFix(t *testing.T, dsn string, env *writeEnv) *accountFix {
 	// kick after that deletes a replica that has no ended session (E21-D056).
 	if cfg.TDReplicaGrace <= 0 {
 		cfg.TDReplicaGrace = time.Hour
-	}
-	if dsn != "" {
-		cfg.PostgresDSN = dsn
 	}
 	buf := env.log
 	r := startRunning(t, cfg, buf)
@@ -123,9 +107,6 @@ func startAccountFix(t *testing.T, dsn string, env *writeEnv) *accountFix {
 			r.s.pubMu.Unlock()
 			if !cached {
 				return errors.New("not cached")
-			}
-			if dsn == "" {
-				return nil
 			}
 			if err := r.s.recordFingerprint(t.Context(), inst, k.Public()); err != nil {
 				return err
@@ -271,7 +252,7 @@ func TestTDInstanceNeedsPublicKey(t *testing.T) {
 }
 
 func TestAccounts(t *testing.T) {
-	f := newAccountFix(t, startAccountsDB(t))
+	f := newAccountFix(t)
 	secret := "acct-secret-9f3c1a7e-b04d"
 	key := "acct-key-6d2b8e01-77aa"
 
@@ -569,7 +550,7 @@ func TestAccounts(t *testing.T) {
 func mathMaxUint32() uint64 { return 4294967295 }
 
 func TestAccountStoreDown(t *testing.T) {
-	f := newAccountFix(t, startAccountsDB(t))
+	f := newAccountFix(t)
 	f.srv.ids = apiSeq(4, 5, 6)
 	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("jp", "Binance", "td-jp-1", "hmac", "k", "s", "", nil))
 	if code != http.StatusCreated {
@@ -614,8 +595,8 @@ func TestAccountStoreDown(t *testing.T) {
 }
 
 func TestAccountLeak(t *testing.T) {
-	conn, dsn := applyAccountDB(t)
-	f := newAccountFix(t, dsn)
+	f := newAccountFix(t)
+	conn := f.env.server.Conn(t)
 	key := "acct-key-6d2b8e01-77aa"
 	secret := "acct-secret-9f3c1a7e-b04d"
 	pass := "acct-pass-c91e4f20-okx"
@@ -648,7 +629,7 @@ WHERE a.api_id = $1 AND r.td_instance = 'td-tw-1'`, created.ApiId).Scan(&aead, &
 	}
 	clear(plain)
 	if !bytes.Equal(sealedCol, rec.GetSealedCredentials()) {
-		t.Fatal("etcd sealbox is not the stored blob")
+		t.Fatal("the projected sealbox is not the stored blob")
 	}
 	opened, err := sealbox.OpenCredentials(f.keys["td-tw-1"], rec.GetSealedCredentials(), created.ApiId, "Okx")
 	if err != nil || opened.Key != key || opened.Secret != secret || opened.Passphrase != pass {
@@ -694,7 +675,7 @@ WHERE a.api_id = $1 AND r.td_instance = 'td-tw-1'`, created.ApiId).Scan(&aead, &
 		t.Fatalf("audit body %v", row.Body)
 	}
 	ctx := t.Context()
-	resp, err := f.env.server.Client(t).Get(ctx, state.Root+"/", clientv3.WithPrefix())
+	resp, err := f.env.server.Client(t).Get(ctx, state.Root+"/", kv.WithPrefix())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -706,19 +687,6 @@ WHERE a.api_id = $1 AND r.td_instance = 'td-tw-1'`, created.ApiId).Scan(&aead, &
 			}
 		}
 	}
-}
-
-func applyAccountDB(t *testing.T) (*pgx.Conn, string) {
-	t.Helper()
-	dsn := startAccountsDB(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	t.Cleanup(cancel)
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	return conn, dsn
 }
 
 func sealedEncodings(sealed []byte) []string {
@@ -744,7 +712,7 @@ func auditBlob(t *testing.T, conn *pgx.Conn) string {
 }
 
 func TestAccountProjection(t *testing.T) {
-	f := newAccountFix(t, startAccountsDB(t))
+	f := newAccountFix(t)
 	f.srv.ids = apiSeq(4)
 	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", "td-jp-1", "hmac", "k", "s", "", nil))
 	if code != http.StatusCreated {
@@ -792,7 +760,7 @@ func TestAccountProjection(t *testing.T) {
 }
 
 func TestAccountOrphanStays(t *testing.T) {
-	f := newAccountFix(t, startAccountsDB(t))
+	f := newAccountFix(t)
 	ctx := t.Context()
 	orphan := state.AccountKey("td-jp-1", 99)
 	putKey(t, ctx, f.env.server, orphan, "leftover")
@@ -811,7 +779,7 @@ func TestAccountOrphanStays(t *testing.T) {
 }
 
 func TestAccountEtcdFailureThenReconcile(t *testing.T) {
-	f := newAccountFix(t, startAccountsDB(t))
+	f := newAccountFix(t)
 	f.srv.ids = apiSeq(6)
 	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", "td-jp-1", "hmac", "k", "s", "", nil))
 	if code != http.StatusCreated {
@@ -853,14 +821,9 @@ func TestAccountEtcdFailureThenReconcile(t *testing.T) {
 }
 
 func TestAccountIDCollisionRetries(t *testing.T) {
-	dsn := startAccountsDB(t)
-	f := newAccountFix(t, dsn)
+	f := newAccountFix(t)
 	ctx := t.Context()
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	conn := f.env.server.Conn(t)
 	if _, err := conn.Exec(ctx, `
 		INSERT INTO accounts (
 			api_id, kind, name, credentials, key_version, settings, enabled,
@@ -881,7 +844,7 @@ func TestAccountIDCollisionRetries(t *testing.T) {
 		t.Fatalf("created %+v %v", created, err)
 	}
 	if got := f.env.get(t, state.AccountKey("td-jp-1", 8)); got == nil || string(got.Value) != "garbage" {
-		t.Fatal("account create replaced the colliding etcd key")
+		t.Fatal("account create replaced the colliding key")
 	}
 	f.project(t, created.ApiId, "td-jp-1")
 	got := f.env.get(t, state.AccountKey("td-jp-1", 8))
@@ -890,12 +853,12 @@ func TestAccountIDCollisionRetries(t *testing.T) {
 	}
 	rec := &statev1.Account{}
 	if err := proto.Unmarshal(got.Value, rec); err != nil || rec.GetName() != "desk" {
-		t.Fatal("colliding etcd key was not replaced")
+		t.Fatal("colliding key was not replaced")
 	}
 }
 
 func TestAccountCursorRejectsTag(t *testing.T) {
-	f := newAccountFix(t, "")
+	f := newAccountFix(t)
 	cursor := base64.RawURLEncoding.EncodeToString([]byte("latest"))
 	code, _, body := f.call(t, http.MethodGet, "/api/v1/accounts?cursor="+cursor, "")
 	if code != http.StatusBadRequest || fieldReason(t, body, "/cursor") != "is not a cursor from this API" {

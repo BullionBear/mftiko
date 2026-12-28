@@ -10,27 +10,27 @@ import (
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/controller"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 func probeMirror() state.MirrorOptions {
 	return state.MirrorOptions{
-		ProbeInterval: 100 * time.Millisecond,
-		MinBackoff:    50 * time.Millisecond,
-		MaxBackoff:    200 * time.Millisecond,
+		Poll:       100 * time.Millisecond,
+		MinBackoff: 50 * time.Millisecond,
+		MaxBackoff: 200 * time.Millisecond,
 	}
 }
 
-func present(t *testing.T, ctx context.Context, srv *etcdtest.Server, key string) bool {
+func present(t *testing.T, ctx context.Context, srv *kvtest.Server, key string) bool {
 	t.Helper()
 	_, ok := kvOf(t, ctx, srv, key)
 	return ok
 }
 
-// serverKey is one etcd key and the server it lives on.
+// serverKey is one key and the server it lives on.
 type serverKey struct {
-	srv *etcdtest.Server
+	srv *kvtest.Server
 	key string
 }
 
@@ -58,12 +58,12 @@ func goneAfterAssignment(t *testing.T, ctx context.Context, assign serverKey, de
 // Spec, status and ack stay (E13-D033, E13-D035, E13-D009).
 func TestLifecycleOrder(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
-	proxy := etcdtest.NewProxy(t, srv)
-	topo, planes := mixedTopo(srv)
-	topo.Endpoints = proxy.Endpoints()
-	applyPlanes(t, ctx, topo, planes, srv)
-	cfg := config(topo, t.Name(), testLog(t))
+	srv := shared.Take(t)
+	proxy := kvtest.NewProxy(t, srv)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
+	cfg.DSN = proxy.DSNAs(srv, state.ControllerInstance)
 	cfg.Planes = planes
 	cfg.Resync = 40 * time.Millisecond
 	cfg.StaleAfter = time.Second
@@ -85,7 +85,7 @@ func TestLifecycleOrder(t *testing.T) {
 
 	until(t, 20*time.Second, "the derived demands are stored", func() error {
 		for _, item := range []struct {
-			srv *etcdtest.Server
+			srv *kvtest.Server
 			key string
 		}{
 			{srv, sessKey}, {srv, twKey},
@@ -111,7 +111,7 @@ func TestLifecycleOrder(t *testing.T) {
 		return nil
 	})
 	for _, item := range []struct {
-		srv *etcdtest.Server
+		srv *kvtest.Server
 		key string
 	}{
 		{srv, sessKey}, {srv, twKey},
@@ -133,7 +133,7 @@ func TestLifecycleOrder(t *testing.T) {
 	}
 	waitStale(t, c)
 	for _, item := range []struct {
-		srv *etcdtest.Server
+		srv *kvtest.Server
 		key string
 	}{
 		{srv, twKey}, {srv, feedKey}, {srv, tdKey}, {srv, sessKey},
@@ -165,10 +165,10 @@ func TestLifecycleOrder(t *testing.T) {
 // removed by the next full resync. A demand whose session exists is not.
 func TestOrphanRemovedOnResync(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
-	topo, planes := mixedTopo(srv)
-	applyPlanes(t, ctx, topo, planes, srv)
-	cfg := config(topo, t.Name(), testLog(t))
+	srv := shared.Take(t)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = 40 * time.Millisecond
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
@@ -211,10 +211,10 @@ func TestOrphanRemovedOnResync(t *testing.T) {
 // A mirror notify reconciles, but it is not a full resync, so an orphan stays.
 func TestOrphanNotRemovedOnNotify(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
-	topo, planes := mixedTopo(srv)
-	applyPlanes(t, ctx, topo, planes, srv)
-	cfg := config(topo, t.Name(), testLog(t))
+	srv := shared.Take(t)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = time.Hour
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
@@ -254,10 +254,10 @@ func TestOrphanNotRemovedOnNotify(t *testing.T) {
 // status is non-terminal and the worker key is still there (E12-D034).
 func TestRetireSTSReleasesDemands(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
-	topo, planes := mixedTopo(srv)
-	applyPlanes(t, ctx, topo, planes, srv)
-	cfg := config(topo, t.Name(), testLog(t))
+	srv := shared.Take(t)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = 40 * time.Millisecond
 	cfg.StaleAfter = time.Second
@@ -277,7 +277,7 @@ func TestRetireSTSReleasesDemands(t *testing.T) {
 
 	until(t, 20*time.Second, "the derived demands are stored", func() error {
 		for _, item := range []struct {
-			srv *etcdtest.Server
+			srv *kvtest.Server
 			key string
 		}{
 			{srv, sessKey}, {srv, twKey},
@@ -299,7 +299,7 @@ func TestRetireSTSReleasesDemands(t *testing.T) {
 		return nil
 	})
 	for _, item := range []struct {
-		srv *etcdtest.Server
+		srv *kvtest.Server
 		key string
 	}{
 		{srv, sessKey}, {srv, twKey},
@@ -340,7 +340,7 @@ func TestRetireSTSReleasesDemands(t *testing.T) {
 	}
 	until(t, 20*time.Second, "demands and the assignment are gone", func() error {
 		for _, item := range []struct {
-			srv *etcdtest.Server
+			srv *kvtest.Server
 			key string
 		}{
 			{srv, twKey}, {srv, feedKey},
@@ -361,10 +361,10 @@ func TestRetireSTSReleasesDemands(t *testing.T) {
 
 func TestRetireMDKeepsExistingDemands(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
-	topo, planes := mixedTopo(srv)
-	applyPlanes(t, ctx, topo, planes, srv)
-	cfg := config(topo, t.Name(), testLog(t))
+	srv := shared.Take(t)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = 40 * time.Millisecond
 	cfg.StaleAfter = time.Second
@@ -420,10 +420,10 @@ func TestRetireProviderBlocksNewAssignment(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			srv := etcdtest.Start(t)
-			topo, planes := mixedTopo(srv)
-			applyPlanes(t, ctx, topo, planes, srv)
-			cfg := config(topo, t.Name(), testLog(t))
+			srv := shared.Take(t)
+			topo, planes := mixedTopo()
+			applyPlanes(t, topo, planes, srv)
+			cfg := config(srv, topo, t.Name(), testLog(t))
 			cfg.Planes = planes
 			cfg.Resync = 40 * time.Millisecond
 			cfg.StaleAfter = time.Second

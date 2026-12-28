@@ -1,6 +1,10 @@
 package state
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/BullionBear/mftiko/internal/platform/kv"
+)
 
 var (
 	// ErrBadKey: the key is not Root/{plane}/{inst}/... with a known plane and a valid instance name.
@@ -12,30 +16,24 @@ var (
 	// ErrUnknownInstance: the instance is not in the topology.
 	ErrUnknownInstance = errors.New("state: unknown instance")
 	// ErrStoreClosed: Store.Close was called.
-	ErrStoreClosed = errors.New("state: store closed")
+	ErrStoreClosed = kv.ErrClosed
 
 	// ErrBadOptions: TermOptions without an ID or with a negative TTL; a Mirror without a reader or prefix, or with
 	// a negative option.
 	ErrBadOptions = errors.New("state: bad options")
-	// ErrBadEpoch: the stored epoch is not a 20-digit decimal, or cannot be incremented.
-	ErrBadEpoch = errors.New("state: bad epoch")
-	// ErrSessionLost: the election session's lease is gone, or the keepalive deadline passed before the server
-	// would drop it (E01-D014); this process is no longer the leader. The term has ended: exit and let systemd
-	// restart the agent.
-	ErrSessionLost = errors.New("state: election session lost")
-	// ErrSuperseded: a writer key holds a newer epoch, or changed since this term acquired it (PROTOCOL §3.2 W2).
+	// ErrSessionLost: the lease ran out, or was not renewed soon enough to be sure that it has not (E01-D014); this
+	// process is no longer the leader. The term has ended: exit and let systemd restart the agent.
+	ErrSessionLost = errors.New("state: lease lost")
+	// ErrSuperseded: a write found the lease at another epoch, or held by nobody (PROTOCOL §3.2 W2).
 	// The term has ended: exit and let systemd restart the agent, no retry.
-	ErrSuperseded = errors.New("state: superseded by a newer epoch")
+	ErrSuperseded = errors.New("state: superseded")
 	// ErrClosed: Term.Close was called.
 	ErrClosed = errors.New("state: term closed")
 
 	// ErrBadRange: a range that leaves its instance.
 	ErrBadRange = errors.New("state: range leaves its instance")
-	// ErrBadOp: an option that a put or delete cannot take (clientv3 would panic on it).
-	ErrBadOp = errors.New("state: bad op")
 	// ErrNotWriter: the write touches a key this agent or controller is not the writer of (PROTOCOL §3.2 W1),
-	// including the keys fencing relies on (election, epoch, writer), incarnations outside Incarnations, and the
-	// AgentRecord outside PutRecord.
+	// including incarnations outside Incarnations, and the AgentRecord outside PutRecord.
 	ErrNotWriter = errors.New("state: not this writer's key")
 	// ErrRetired: /retired/{inst} is present. The agent must not campaign or write an AgentRecord (E12-D036).
 	ErrRetired = errors.New("state: instance is retired")

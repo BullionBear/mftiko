@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
@@ -123,24 +123,24 @@ func workers() ([]worker, error) {
 	return out, nil
 }
 
-// placementKeys maps WorkerHash(conn) to conn for the instance's placements. Without etcd the
+// placementKeys maps WorkerHash(conn) to conn for the instance's placements. Without the store the
 // map is empty and workers show only their hash.
 func placementKeys() map[string]string {
 	out := map[string]string{}
-	c, err := root()
+	c, err := store()
 	if err != nil {
 		return out
 	}
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	resp, err := c.Get(ctx, state.PlacementPrefix(*instance), clientv3.WithPrefix())
+	resp, err := c.Get(ctx, state.PlacementPrefix(*instance), kv.WithPrefix())
 	if err != nil {
 		return out
 	}
-	for _, kv := range resp.Kvs {
+	for _, e := range resp.Kvs {
 		p := &statev1.Placement{}
-		if proto.Unmarshal(kv.Value, p) == nil && p.GetConn() != "" {
+		if proto.Unmarshal(e.Value, p) == nil && p.GetConn() != "" {
 			out[state.WorkerHash(p.GetConn())] = p.GetConn()
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
@@ -466,7 +465,7 @@ type memWriter struct {
 	key, val string
 }
 
-func (w *memWriter) Put(_ context.Context, key, val string, _ ...clientv3.OpOption) error {
+func (w *memWriter) Put(_ context.Context, key, val string) error {
 	w.key, w.val = key, val
 	return nil
 }
