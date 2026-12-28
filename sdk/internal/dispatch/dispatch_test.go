@@ -715,6 +715,23 @@ func testEnding(t *testing.T, kind endKind) {
 	}
 }
 
+// The loop leaves the result and is gone before OnStop looks: both channels are ready. A select alone takes the wrong
+// one half of the time.
+func TestStopResultOutlivesTheLoop(t *testing.T) {
+	d := New(Config{})
+	close(d.exited)
+	want := errors.New("left open")
+	for i := range 100 {
+		d.stopRes <- want
+		if err := d.stopped(); !errors.Is(err, want) {
+			t.Fatalf("round %d: %v, want %v", i, err, want)
+		}
+	}
+	if err := d.stopped(); err != nil {
+		t.Fatalf("a loop that ended without a result: %v", err)
+	}
+}
+
 // TestOnStopWaitsForArmedCancel keeps the ending open until StopIdle, which a result hook flips.
 func TestOnStopWaitsForArmedCancel(t *testing.T) {
 	var d *Disp
