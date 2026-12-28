@@ -32,7 +32,7 @@ import (
 //	                          end --wait, records, delete session and account
 //	cli faults                validation_failed, algo_overlap, referenced, not_terminal, not_found,
 //	                          unauthenticated and a refused delete off a terminal
-//	cli region before|down|up region_unavailable while accept2's etcd is stopped
+//	cli store before|down|up region_unavailable while the store is stopped
 //	cli inputs                mftiko-pack data, a session file with inputs --wait running, the input
 //	                          read-only on sts1's disk, an input outside allow refused (E15-07)
 //	cli logs                  session logs, --tail, -f across an sts1 restart, a gap, export-logs, the
@@ -40,7 +40,7 @@ import (
 func cliFlow() error {
 	which := popStep()
 	step := ""
-	if which == "region" {
+	if which == "store" {
 		step = popStep()
 	}
 	bin := flag.String("cli", "/mftiko/mftiko", "the mftiko CLI binary")
@@ -69,14 +69,14 @@ func cliFlow() error {
 		err = c.mainSteps(*credsFile, *kind, *ticker)
 	case "faults":
 		err = c.faultSteps(*credsFile, *kind)
-	case "region":
-		err = c.regionSteps(step)
+	case "store":
+		err = c.storeSteps(step)
 	case "inputs":
 		err = c.inputSteps(*pack, *stsData)
 	case "logs":
 		err = c.logSteps(*logAddr, *logToken)
 	default:
-		return errors.New("cli main|faults|inputs|logs|region before|down|up")
+		return errors.New("cli main|faults|inputs|logs|store before|down|up")
 	}
 	if err != nil {
 		return err
@@ -609,13 +609,13 @@ func (c *cli) faultSteps(credsFile, kind string) error {
 	return nil
 }
 
-func (c *cli) regionSteps(step string) error {
+func (c *cli) storeSteps(step string) error {
 	switch step {
 	case "before":
 		if err := c.f.waitUnavailable(nil); err != nil {
 			return err
 		}
-		file, err := c.sessionFile("sts2", idleFile("accept-cli-region2", sts2Inst, 0, 0))
+		file, err := c.sessionFile("sts2", idleFile("accept-cli-store", sts2Inst, 0, 0))
 		if err != nil {
 			return err
 		}
@@ -624,26 +624,26 @@ func (c *cli) regionSteps(step string) error {
 			return err
 		}
 		say("session %s running on %s", s.Id, sts2Inst)
-		return remember("cli-region2", s.Id)
+		return remember("cli-store", s.Id)
 	case "down":
-		id, err := recall("cli-region2")
+		id, err := recall("cli-store")
 		if err != nil {
 			return err
 		}
-		if err := c.f.waitUnavailable([]string{region2}); err != nil {
+		if err := c.f.waitUnavailable([]string{region, region2}); err != nil {
 			return err
 		}
 		if _, err := c.fails(exitRegionUnavailable, "region_unavailable", "session", "show", id); err != nil {
 			return err
 		}
-		file, err := c.sessionFile("sts2-down", idleFile("accept-cli-region2-down", sts2Inst, 0, 0))
+		file, err := c.sessionFile("sts2-down", idleFile("accept-cli-store-down", sts2Inst, 0, 0))
 		if err != nil {
 			return err
 		}
 		if _, err := c.fails(exitRegionUnavailable, "region_unavailable", "session", "create", "-f", file); err != nil {
 			return err
 		}
-		// A list still answers; the missing region is one warning on stderr, exit 0 (E11-D012).
+		// A list still answers; the missing regions are one warning on stderr, exit 0 (E11-D012).
 		o, err := c.ok("session", "list")
 		if err != nil {
 			return err
@@ -654,7 +654,7 @@ func (c *cli) regionSteps(step string) error {
 		say("mftiko session list: exit 0, %s", firstLine(o.stderr))
 		return nil
 	case "up":
-		id, err := recall("cli-region2")
+		id, err := recall("cli-store")
 		if err != nil {
 			return err
 		}
@@ -670,6 +670,6 @@ func (c *cli) regionSteps(step string) error {
 		say("session %s on %s ended and deleted", id, sts2Inst)
 		return nil
 	default:
-		return errors.New("cli region before|down|up")
+		return errors.New("cli store before|down|up")
 	}
 }

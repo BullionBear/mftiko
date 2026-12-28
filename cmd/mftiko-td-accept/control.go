@@ -25,12 +25,12 @@ const region = "accept"
 
 func topology() state.Topology {
 	return state.Topology{
-		Regions:   map[string]state.Region{region: {Endpoints: []string{*etcdURL}}},
+		Endpoints: []string{*etcdURL},
 		Instances: map[string]string{*instance: region, state.ControllerInstance: region},
 	}
 }
 
-// setup gives the TD instance its etcd role and user (state.AuthTables), adds root, and turns auth
+// setup gives the TD instance its etcd role and user (state.AuthRoles), adds root, and turns auth
 // on, so the agent runs under the same RBAC as in a deployment. Running it again, or after
 // mftiko-md-accept setup, changes nothing else. It writes the topology td-agent reads.
 func setup() error {
@@ -46,11 +46,11 @@ func setup() error {
 		return err
 	}
 	defer c.Close()
-	tables, err := state.AuthTables(topology(), map[string]state.Plane{*instance: state.PlaneTD})
+	roles, err := state.AuthRoles(topology(), map[string]state.Plane{*instance: state.PlaneTD})
 	if err != nil {
 		return err
 	}
-	if err := state.EnsureAuth(ctx, c, tables[region], func(string) string { return *password }); err != nil {
+	if err := state.EnsureAuth(ctx, c, roles, func(string) string { return *password }); err != nil {
 		return err
 	}
 	if u, err := c.UserGet(ctx, "root"); err != nil {

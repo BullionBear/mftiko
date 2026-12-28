@@ -20,16 +20,16 @@ func TestCleanRefusesThenDeletesOwnKeys(t *testing.T) {
 	s := etcdtest.Start(t)
 	const inst = "sts-tw-1"
 	topo := state.Topology{
-		Regions:   map[string]state.Region{"tw": {Endpoints: s.Endpoints()}},
+		Endpoints: s.Endpoints(),
 		Instances: map[string]string{state.ControllerInstance: "tw", inst: "tw"},
 	}
 	planes := map[string]state.Plane{inst: state.PlaneSTS}
-	tables, err := state.AuthTables(topo, planes)
+	roles, err := state.AuthRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw := s.Client(t)
-	if err := state.EnsureAuth(ctx, raw, tables["tw"], etcdtest.Password); err != nil {
+	if err := state.EnsureAuth(ctx, raw, roles, etcdtest.Password); err != nil {
 		t.Fatal(err)
 	}
 	dep := writeDeploy(t, topo, planes)

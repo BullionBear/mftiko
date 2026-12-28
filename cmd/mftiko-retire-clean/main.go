@@ -62,11 +62,7 @@ func run(ctx context.Context, in, inst, password string, stdin io.Reader, stdout
 	if !ok || (plane != state.PlaneSTS && plane != state.PlaneMD && plane != state.PlaneTD) {
 		return fmt.Errorf("instance %q is not an sts, md, or td agent", inst)
 	}
-	region, err := d.RegionOf(inst)
-	if err != nil {
-		return err
-	}
-	cli, err := state.AuthDial(inst, password)(region, d.Regions[region].Endpoints)
+	cli, err := state.AuthDial(inst, password)(d.Endpoints)
 	if err != nil {
 		return err
 	}

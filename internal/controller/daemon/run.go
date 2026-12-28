@@ -16,7 +16,7 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
-// shutdownTimeout bounds the revoke and the cluster close after the term ends.
+// shutdownTimeout bounds the revoke and the close of the store after the term ends.
 const shutdownTimeout = 5 * time.Second
 
 // Config is one controller process.
@@ -28,18 +28,12 @@ type Config struct {
 	Dial    state.DialFunc // authenticated as the etcd user "controller"
 	Term    state.TermOptions
 	Release string // AgentRecord.release
-	// StaleAfter is how old a region's LastContact may be before the view marks
-	// it stale. Zero selects DefaultStaleAfter (E13-D018). A positive
-	// StaleByRegion entry for that region wins (E12-D046).
+	// StaleAfter is how old the store's LastContact may be before the view is
+	// stale. Zero selects DefaultStaleAfter (E13-D018).
 	StaleAfter time.Duration
-	// StaleByRegion overrides StaleAfter per region. Only positive values
-	// apply. A negative value is rejected. The deployment JSON is what sets
-	// this in production; StaleAfter stays the fallback when a region omits
-	// stale_after.
-	StaleByRegion map[string]time.Duration
 	// Resync is the full-resync interval. Zero selects DefaultResync (E13-D019).
 	Resync time.Duration
-	// Mirror tunes the instance mirrors. Zero selects the Mirror defaults.
+	// Mirror tunes the mirror. Zero selects the Mirror defaults.
 	Mirror state.MirrorOptions
 	Log    zerolog.Logger
 	Now    func() time.Time // time.Now if nil
@@ -50,8 +44,8 @@ type Config struct {
 type Controller struct {
 	ctx    context.Context
 	term   *state.Term
-	cl     *state.Clusters
-	writes *queues
+	st     *state.Store
+	writes *queue
 	intake *intake
 	log    zerolog.Logger
 
@@ -70,27 +64,20 @@ func Run(ctx context.Context, cfg Config) error {
 	return c.Wait()
 }
 
-// Start campaigns in the home region and writes the AgentRecord once (E13-D014).
+// Start campaigns and writes the AgentRecord once (E13-D014).
 // It returns while the term is running. ctx bounds the campaign; canceling it
 // later ends the term cleanly. The caller must Wait, once.
 func Start(ctx context.Context, cfg Config) (*Controller, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	allowed, err := state.AgentRegions(cfg.Topology, state.PlaneCtl, state.ControllerInstance)
+	st, err := state.NewStore(cfg.Topology, cfg.Dial)
 	if err != nil {
 		return nil, fmt.Errorf("controller: %w", err)
 	}
-	cl, err := state.NewClusters(cfg.Topology, allowed, cfg.Dial)
+	term, err := state.Campaign(ctx, st, state.PlaneCtl, state.ControllerInstance, cfg.Term)
 	if err != nil {
-		return nil, fmt.Errorf("controller: %w", err)
-	}
-	// The wait covers a dial timeout longer than the 5s default (E12-D046).
-	// With every region at the default it stays at twice that default.
-	cl.SetDialWait(state.DialWait(cfg.Topology))
-	term, err := state.Campaign(ctx, cl, state.PlaneCtl, state.ControllerInstance, cfg.Term)
-	if err != nil {
-		cl.Close()
+		st.Close()
 		return nil, err
 	}
 	now := cfg.Now
@@ -107,7 +94,7 @@ func Start(ctx context.Context, cfg Config) (*Controller, error) {
 	}
 	rec.Host = host // controller has no WORK_DIR; work_dir stays empty (E10-D092)
 	if err := term.PutRecord(ctx, controller.Encode(rec)); err != nil {
-		release(term, cl)
+		release(term, st)
 		return nil, err
 	}
 	log.Info().Str("release", cfg.Release).Msg("controller record written")
@@ -117,10 +104,10 @@ func Start(ctx context.Context, cfg Config) (*Controller, error) {
 	if cfg.Resync == 0 {
 		cfg.Resync = DefaultResync
 	}
-	in := newIntake(ctx, term, cl, cfg, now, log)
+	in := newIntake(ctx, term, st, cfg, now, log)
 	c := &Controller{
-		ctx: ctx, term: term, cl: cl, log: log,
-		writes: newQueues(term, cl.Topology(), log, in.writable),
+		ctx: ctx, term: term, st: st, log: log,
+		writes: newQueue(term, log),
 		intake: in,
 	}
 	in.derive = c.apply
@@ -150,11 +137,6 @@ func (cfg Config) validate() error {
 	case cfg.Resync < 0:
 		return fmt.Errorf("controller: negative resync interval %s", cfg.Resync)
 	}
-	for _, name := range slices.Sorted(maps.Keys(cfg.StaleByRegion)) {
-		if cfg.StaleByRegion[name] < 0 {
-			return fmt.Errorf("controller: negative stale threshold %s for %s", cfg.StaleByRegion[name], name)
-		}
-	}
 	return nil
 }
 
@@ -181,15 +163,12 @@ func agentPlane(p state.Plane) bool {
 	return p == state.PlaneSTS || p == state.PlaneMD || p == state.PlaneTD
 }
 
-// Put writes key on its region's queue and returns that write's result.
-// A region whose mirrors have not finished the first list is not written:
-// Put returns ErrUnsynced and does not fence it (E13-D018). Regions do not wait
-// for each other. ErrSuperseded ends the whole term.
+// Put writes key and returns that write's result. ErrSuperseded ends the whole term.
 func (c *Controller) Put(ctx context.Context, key, val string) error {
 	return c.writes.submit(ctx, key, val, false)
 }
 
-// Delete removes key on its region's queue. Same isolation as Put.
+// Delete removes key, the same way.
 func (c *Controller) Delete(ctx context.Context, key string) error {
 	return c.writes.submit(ctx, key, "", true)
 }
@@ -234,14 +213,14 @@ func (c *Controller) shutdown() {
 		c.intake.stop()
 	}
 	c.writes.stop()
-	if err := c.cl.Close(); err != nil {
-		c.log.Warn().Err(err).Msg("close clusters")
+	if err := c.st.Close(); err != nil {
+		c.log.Warn().Err(err).Msg("close the store")
 	}
 }
 
-func release(term *state.Term, cl *state.Clusters) {
+func release(term *state.Term, st *state.Store) {
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	term.Close(ctx)
-	cl.Close()
+	st.Close()
 }

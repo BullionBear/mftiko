@@ -105,18 +105,17 @@ func afterRound(t *testing.T, c *Controller, cond func() error) {
 
 func TestDeriveAcrossRegions(t *testing.T) {
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	topo, planes := mixedTopo(servers)
-	applyPlanes(t, ctx, topo, planes, servers)
+	srv := etcdtest.Start(t)
+	topo, planes := mixedTopo(srv)
+	applyPlanes(t, ctx, topo, planes, srv)
 	cfg := config(topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = 20 * time.Millisecond
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
-	waitFresh(t, c, "tw")
-	waitFresh(t, c, "jp")
+	waitFresh(t, c)
 
 	spec := sampleSpec()
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", deriveSess), spec)
+	putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", deriveSess), spec)
 
 	sessKey := state.SessionDemandKey("sts-tw-1", deriveSess)
 	feedKey := state.MDDemandKey("md-jp-1", deriveSess, "feed/trade.BinanceUM_Perp_BTCUSDT")
@@ -124,7 +123,7 @@ func TestDeriveAcrossRegions(t *testing.T) {
 	tdKey := state.TDDemandKey("td-jp-1", deriveSess, 7)
 	var issued int64
 	until(t, 20*time.Second, "demands are written in each provider region", func() error {
-		tw, ok := kvOf(t, ctx, servers["tw"], sessKey)
+		tw, ok := kvOf(t, ctx, srv, sessKey)
 		if !ok {
 			return errors.New("no assignment")
 		}
@@ -136,11 +135,11 @@ func TestDeriveAcrossRegions(t *testing.T) {
 		}
 		issued = d.GetIssuedAtNs()
 		for _, key := range []string{selKey} {
-			if _, ok := kvOf(t, ctx, servers["tw"], key); !ok {
+			if _, ok := kvOf(t, ctx, srv, key); !ok {
 				return fmt.Errorf("missing %s", key)
 			}
 		}
-		feed, ok := kvOf(t, ctx, servers["jp"], feedKey)
+		feed, ok := kvOf(t, ctx, srv, feedKey)
 		if !ok {
 			return errors.New("jp feed missing")
 		}
@@ -149,7 +148,7 @@ func TestDeriveAcrossRegions(t *testing.T) {
 		if entry.GetFeed() != spec.GetFeeds()[0].GetFeed() {
 			return fmt.Errorf("feed %+v", entry)
 		}
-		td, ok := kvOf(t, ctx, servers["jp"], tdKey)
+		td, ok := kvOf(t, ctx, srv, tdKey)
 		if !ok {
 			return errors.New("jp account missing")
 		}
@@ -159,11 +158,11 @@ func TestDeriveAcrossRegions(t *testing.T) {
 		}
 		return nil
 	})
-	specKV, ok := kvOf(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", deriveSess))
+	specKV, ok := kvOf(t, ctx, srv, state.SessionSpecKey("sts-tw-1", deriveSess))
 	if !ok {
 		t.Fatal("spec missing")
 	}
-	assign, _ := kvOf(t, ctx, servers["tw"], sessKey)
+	assign, _ := kvOf(t, ctx, srv, sessKey)
 	got := &statev1.SessionDemand{}
 	mustProto(t, assign.val, got)
 	if got.GetSpecRevision() != specKV.mod {
@@ -187,8 +186,8 @@ func TestDeriveAcrossRegions(t *testing.T) {
 		srv *etcdtest.Server
 		key string
 	}{
-		{servers["tw"], sessKey}, {servers["tw"], selKey},
-		{servers["jp"], feedKey}, {servers["jp"], tdKey},
+		{srv, sessKey}, {srv, selKey},
+		{srv, feedKey}, {srv, tdKey},
 	} {
 		st, ok := kvOf(t, ctx, item.srv, item.key)
 		if !ok {
@@ -201,15 +200,15 @@ func TestDeriveAcrossRegions(t *testing.T) {
 		srv *etcdtest.Server
 		key string
 	}{
-		{servers["tw"], sessKey}, {servers["tw"], selKey},
-		{servers["jp"], feedKey}, {servers["jp"], tdKey},
+		{srv, sessKey}, {srv, selKey},
+		{srv, feedKey}, {srv, tdKey},
 	} {
 		st, ok := kvOf(t, ctx, item.srv, item.key)
 		if !ok || st != before[item.key] {
 			t.Fatalf("%s changed from %+v to %+v present %v", item.key, before[item.key], st, ok)
 		}
 	}
-	if _, ok := kvOf(t, ctx, servers["jp"], state.WriterKey(state.PlaneCtl, state.ControllerInstance)); !ok {
+	if _, ok := kvOf(t, ctx, srv, state.WriterKey(state.PlaneCtl, state.ControllerInstance)); !ok {
 		t.Fatal("jp was not fenced on its first demand write")
 	}
 }
@@ -218,17 +217,16 @@ func TestDeriveAcrossRegions(t *testing.T) {
 // the next leader's relist does not delete and recreate them (N6).
 func TestDeriveSurvivesRestart(t *testing.T) {
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	topo, planes := mixedTopo(servers)
-	applyPlanes(t, ctx, topo, planes, servers)
+	srv := etcdtest.Start(t)
+	topo, planes := mixedTopo(srv)
+	applyPlanes(t, ctx, topo, planes, srv)
 	cfg := config(topo, "first", testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = 20 * time.Millisecond
 	first := startAsync(t, ctx, cfg)
 	c := first.ready(30 * time.Second)
-	waitFresh(t, c, "tw")
-	waitFresh(t, c, "jp")
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", deriveSess), sampleSpec())
+	waitFresh(t, c)
+	putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", deriveSess), sampleSpec())
 
 	sessKey := state.SessionDemandKey("sts-tw-1", deriveSess)
 	feedKey := state.MDDemandKey("md-jp-1", deriveSess, "feed/trade.BinanceUM_Perp_BTCUSDT")
@@ -238,8 +236,8 @@ func TestDeriveSurvivesRestart(t *testing.T) {
 		srv *etcdtest.Server
 		key string
 	}{
-		{servers["tw"], sessKey}, {servers["tw"], selKey},
-		{servers["jp"], feedKey}, {servers["jp"], tdKey},
+		{srv, sessKey}, {srv, selKey},
+		{srv, feedKey}, {srv, tdKey},
 	}
 	// Snapshot only once the view shows every key. A round that has not yet
 	// listed its own put treats the key as absent and puts it again (E13-D008).
@@ -272,7 +270,7 @@ func TestDeriveSurvivesRestart(t *testing.T) {
 		t.Fatalf("stop: %v", err)
 	}
 	until(t, 10*time.Second, "the record is revoked and the demands remain", func() error {
-		if _, _, ok := recordOf(t, ctx, servers["tw"]); ok {
+		if _, _, ok := recordOf(t, ctx, srv); ok {
 			return errors.New("record still there")
 		}
 		for _, item := range keys {
@@ -307,11 +305,11 @@ func TestDeriveSurvivesRestart(t *testing.T) {
 		}
 	}
 
-	putProto(t, ctx, servers["jp"], feedKey, &statev1.DemandEntry{
+	putProto(t, ctx, srv, feedKey, &statev1.DemandEntry{
 		Target: &statev1.DemandEntry_Feed{Feed: "other.X"}, SpecRevision: 1,
 	})
 	until(t, 20*time.Second, "the differing feed is restored in place", func() error {
-		st, ok := kvOf(t, ctx, servers["jp"], feedKey)
+		st, ok := kvOf(t, ctx, srv, feedKey)
 		if !ok {
 			return errors.New("feed deleted")
 		}
@@ -341,9 +339,9 @@ func TestDeriveSurvivesRestart(t *testing.T) {
 
 func TestDeriveInvalidSpec(t *testing.T) {
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	topo, planes := mixedTopo(servers)
-	applyPlanes(t, ctx, topo, planes, servers)
+	srv := etcdtest.Start(t)
+	topo, planes := mixedTopo(srv)
+	applyPlanes(t, ctx, topo, planes, srv)
 	cfg := config(topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = 20 * time.Millisecond
@@ -353,13 +351,13 @@ func TestDeriveInvalidSpec(t *testing.T) {
 	missing.Feeds[0].MdInstance = "md-nope"
 	wrong := proto.Clone(sampleSpec()).(*sessionv1.SessionSpec)
 	wrong.Feeds[0].MdInstance = "td-jp-1"
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", "abc123"), missing)
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", "def456"), wrong)
+	putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", "abc123"), missing)
+	putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", "def456"), wrong)
 
 	for _, id := range []string{"abc123", "def456"} {
 		key := state.SessionDemandKey("sts-tw-1", id)
 		until(t, 20*time.Second, id+" ends invalid_spec", func() error {
-			st, ok := kvOf(t, ctx, servers["tw"], key)
+			st, ok := kvOf(t, ctx, srv, key)
 			if !ok {
 				return errors.New("no assignment")
 			}
@@ -382,9 +380,9 @@ func TestDeriveInvalidSpec(t *testing.T) {
 		srv    *etcdtest.Server
 		prefix string
 	}{
-		{servers["tw"], state.DemandPrefix(state.PlaneMD, "md-tw-1")},
-		{servers["jp"], state.DemandPrefix(state.PlaneMD, "md-jp-1")},
-		{servers["jp"], state.DemandPrefix(state.PlaneTD, "td-jp-1")},
+		{srv, state.DemandPrefix(state.PlaneMD, "md-tw-1")},
+		{srv, state.DemandPrefix(state.PlaneMD, "md-jp-1")},
+		{srv, state.DemandPrefix(state.PlaneTD, "td-jp-1")},
 	} {
 		if keys := listKeys(t, ctx, item.srv, item.prefix); len(keys) != 0 {
 			t.Fatalf("demand entries written: %v", keys)
@@ -392,58 +390,13 @@ func TestDeriveInvalidSpec(t *testing.T) {
 	}
 }
 
-func TestDeriveRegionDown(t *testing.T) {
-	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	proxy := etcdtest.NewProxy(t, servers["jp"])
-	proxy.Cut()
-	topo, planes := mixedTopo(servers)
-	topo.Regions["jp"] = state.Region{Endpoints: proxy.Endpoints()}
-	applyPlanes(t, ctx, topo, planes, servers)
-	cfg := config(topo, t.Name(), testLog(t))
-	cfg.Planes = planes
-	cfg.Resync = 20 * time.Millisecond
-	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
-
-	spec := &sessionv1.SessionSpec{
-		Name:         "s",
-		DesiredState: sessionv1.DesiredState_DESIRED_STATE_RUNNING,
-		Feeds: []*sessionv1.FeedDecl{
-			{Feed: "trade.BinanceUM_Perp_BTCUSDT", MdInstance: "md-tw-1"},
-			{Feed: "book.BinanceUM_Perp_ETHUSDT", MdInstance: "md-jp-1"},
-		},
-	}
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", deriveSess), spec)
-	sessKey := state.SessionDemandKey("sts-tw-1", deriveSess)
-	twKey := state.MDDemandKey("md-tw-1", deriveSess, "feed/trade.BinanceUM_Perp_BTCUSDT")
-	jpKey := state.MDDemandKey("md-jp-1", deriveSess, "feed/book.BinanceUM_Perp_ETHUSDT")
-	afterRound(t, c, func() error {
-		if _, ok := kvOf(t, ctx, servers["tw"], sessKey); !ok {
-			return errors.New("no assignment")
-		}
-		if _, ok := kvOf(t, ctx, servers["tw"], twKey); !ok {
-			return errors.New("tw feed missing")
-		}
-		return nil
-	})
-	if _, ok := kvOf(t, ctx, servers["jp"], jpKey); ok {
-		t.Fatal("unreachable region got a demand")
-	}
-	if _, ok := kvOf(t, ctx, servers["jp"], state.WriterKey(state.PlaneCtl, state.ControllerInstance)); ok {
-		t.Fatal("unreachable region was fenced")
-	}
-	if _, _, ok := recordOf(t, ctx, servers["tw"]); !ok {
-		t.Fatal("term ended")
-	}
-}
-
 func TestDeriveSpecChangeLogsOnce(t *testing.T) {
 	ctx := t.Context()
 	buf := &safeBuf{}
 	log := zerolog.New(buf)
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	topo, planes := mixedTopo(servers)
-	applyPlanes(t, ctx, topo, planes, servers)
+	srv := etcdtest.Start(t)
+	topo, planes := mixedTopo(srv)
+	applyPlanes(t, ctx, topo, planes, srv)
 	cfg := config(topo, t.Name(), log)
 	cfg.Planes = planes
 	cfg.Resync = 20 * time.Millisecond
@@ -451,12 +404,12 @@ func TestDeriveSpecChangeLogsOnce(t *testing.T) {
 
 	spec := sampleSpec()
 	specKey := state.SessionSpecKey("sts-tw-1", deriveSess)
-	putProto(t, ctx, servers["tw"], specKey, spec)
+	putProto(t, ctx, srv, specKey, spec)
 	feedKey := state.MDDemandKey("md-jp-1", deriveSess, "feed/trade.BinanceUM_Perp_BTCUSDT")
 	sessKey := state.SessionDemandKey("sts-tw-1", deriveSess)
 	var derived int64
 	until(t, 20*time.Second, "the assignment is derived", func() error {
-		st, ok := kvOf(t, ctx, servers["tw"], sessKey)
+		st, ok := kvOf(t, ctx, srv, sessKey)
 		if !ok {
 			return errors.New("no assignment")
 		}
@@ -474,13 +427,13 @@ func TestDeriveSpecChangeLogsOnce(t *testing.T) {
 		}
 		return nil
 	})
-	before, ok := kvOf(t, ctx, servers["jp"], feedKey)
+	before, ok := kvOf(t, ctx, srv, feedKey)
 	if !ok {
 		t.Fatal("feed missing")
 	}
 
 	spec.Feeds = append(spec.Feeds, &sessionv1.FeedDecl{Feed: "book.BinanceUM_Perp_ETHUSDT", MdInstance: "md-tw-1"})
-	putProto(t, ctx, servers["tw"], specKey, spec)
+	putProto(t, ctx, srv, specKey, spec)
 	const msg = "spec revision changed; demands left as stored"
 	until(t, 20*time.Second, "the revision change is logged", func() error {
 		if bytes.Count([]byte(buf.String()), []byte(msg)) < 1 {
@@ -493,13 +446,13 @@ func TestDeriveSpecChangeLogsOnce(t *testing.T) {
 	if n := bytes.Count([]byte(buf.String()), []byte(msg)); n != 1 {
 		t.Fatalf("log count %d\n%s", n, buf.String())
 	}
-	if _, ok := kvOf(t, ctx, servers["tw"], added); ok {
+	if _, ok := kvOf(t, ctx, srv, added); ok {
 		t.Fatal("a changed spec added a demand")
 	}
-	if st, ok := kvOf(t, ctx, servers["jp"], feedKey); !ok || st != before {
+	if st, ok := kvOf(t, ctx, srv, feedKey); !ok || st != before {
 		t.Fatalf("existing feed changed %+v present %v", st, ok)
 	}
-	assign, _ := kvOf(t, ctx, servers["tw"], sessKey)
+	assign, _ := kvOf(t, ctx, srv, sessKey)
 	d := &statev1.SessionDemand{}
 	mustProto(t, assign.val, d)
 	if d.GetSpecRevision() != derived {
@@ -507,7 +460,7 @@ func TestDeriveSpecChangeLogsOnce(t *testing.T) {
 	}
 
 	spec.Feeds = append(spec.Feeds, &sessionv1.FeedDecl{Feed: "trade.BinanceUM_Perp_ETHUSDT", MdInstance: "md-jp-1"})
-	putProto(t, ctx, servers["tw"], specKey, spec)
+	putProto(t, ctx, srv, specKey, spec)
 	until(t, 20*time.Second, "the next revision is logged once", func() error {
 		if bytes.Count([]byte(buf.String()), []byte(msg)) < 2 {
 			return errors.New("second change not logged")
@@ -519,10 +472,10 @@ func TestDeriveSpecChangeLogsOnce(t *testing.T) {
 		t.Fatalf("log count %d\n%s", n, buf.String())
 	}
 	second := state.MDDemandKey("md-jp-1", deriveSess, "feed/trade.BinanceUM_Perp_ETHUSDT")
-	if _, ok := kvOf(t, ctx, servers["jp"], second); ok {
+	if _, ok := kvOf(t, ctx, srv, second); ok {
 		t.Fatal("the second spec change added a demand")
 	}
-	if st, ok := kvOf(t, ctx, servers["jp"], feedKey); !ok || st != before {
+	if st, ok := kvOf(t, ctx, srv, feedKey); !ok || st != before {
 		t.Fatalf("existing feed changed after the second edit %+v present %v", st, ok)
 	}
 }

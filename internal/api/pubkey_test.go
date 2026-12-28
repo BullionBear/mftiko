@@ -21,7 +21,7 @@ import (
 
 func TestPubkeyUnavailable(t *testing.T) {
 	f := newAccountFix(t, startAccountsDB(t))
-	if _, err := f.env.servers["tw"].Client(t).Delete(t.Context(), state.PubkeyKey("td-tw-1")); err != nil {
+	if _, err := f.env.server.Client(t).Delete(t.Context(), state.PubkeyKey("td-tw-1")); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 10*time.Second, "pubkey gone", func() error {
@@ -52,7 +52,7 @@ func TestPubkeyUnavailable(t *testing.T) {
 	if n := f.replicaCount(t, created.ApiId); n != 0 {
 		t.Fatalf("replica rows %d", n)
 	}
-	if f.env.get(t, "tw", state.AccountKey("td-tw-1", created.ApiId)) != nil {
+	if f.env.get(t, state.AccountKey("td-tw-1", created.ApiId)) != nil {
 		t.Fatal("missing pubkey wrote etcd")
 	}
 	code, _, body = f.call(t, http.MethodPost, "/api/v1/accounts", withField(accountBody("n2", "Binance", "td-tw-1", "hmac", "k", "s", "", nil), "td_instance", "td-tw-1"))
@@ -72,7 +72,7 @@ func TestPubkeyUnreadable(t *testing.T) {
 		t.Fatalf("fingerprint %x", got)
 	}
 	key := state.PubkeyKey("td-tw-1")
-	if _, err := f.env.servers["tw"].Client(t).Put(t.Context(), key, "zz"); err != nil {
+	if _, err := f.env.server.Client(t).Put(t.Context(), key, "zz"); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 10*time.Second, "unreadable pubkey", func() error {
@@ -119,7 +119,7 @@ func TestPubkeyFromEtcd(t *testing.T) {
 	}
 	const inst = "td-tw-1"
 	keyName := state.PubkeyKey(inst)
-	if _, err := env.servers["tw"].Client(t).Put(t.Context(), keyName, etcdKey.Public().String()); err != nil {
+	if _, err := env.server.Client(t).Put(t.Context(), keyName, etcdKey.Public().String()); err != nil {
 		t.Fatal(err)
 	}
 	f := startAccountFix(t, dsn, env)
@@ -164,11 +164,11 @@ func TestPubkeyFromEtcd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.servers["tw"].Client(t).Put(t.Context(), keyName, next.Public().String()); err != nil {
+	if _, err := env.server.Client(t).Put(t.Context(), keyName, next.Public().String()); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 10*time.Second, "resealed to the new pubkey", func() error {
-		kv := f.env.get(t, "tw", state.AccountKey(inst, created.ApiId))
+		kv := f.env.get(t, state.AccountKey(inst, created.ApiId))
 		if kv == nil {
 			return errors.New("missing projection")
 		}
@@ -194,7 +194,7 @@ func TestPubkeyFromEtcd(t *testing.T) {
 		t.Fatalf("metrics %s", f.metrics(t))
 	}
 
-	if _, err := env.servers["tw"].Client(t).Put(t.Context(), keyName, next.Public().String()+"\n"); err != nil {
+	if _, err := env.server.Client(t).Put(t.Context(), keyName, next.Public().String()+"\n"); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 10*time.Second, "newline cached", func() error {

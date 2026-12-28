@@ -22,11 +22,11 @@ import (
 const (
 	metricsContentType = "text/plain; version=0.0.4; charset=utf-8"
 
-	helpAgentUp         = "1 after the region's first sync when this instance's AgentRecord key exists."
-	helpLeader          = "1 after the controller region's first sync when its AgentRecord key exists."
-	helpPhase           = "WorkerStatus phase counts after the region's first sync. BACKOFF is demand PENDING; EXITED after give-up is demand DEAD; LOST keeps the last entry state."
+	helpAgentUp         = "1 after the first sync when this instance's AgentRecord key exists."
+	helpLeader          = "1 after the first sync when its AgentRecord key exists."
+	helpPhase           = "WorkerStatus phase counts after the first sync. BACKOFF is demand PENDING; EXITED after give-up is demand DEAD; LOST keeps the last entry state."
 	helpBus             = "1 when WorkerStatus condition bus_disconnected has status false, 0 when it is true. No series when that condition is absent. mftiko does not time it."
-	helpRegion          = "1 when the region has finished its first sync and was contacted within unavailable_after."
+	helpRegion          = "1 when the store has finished its first sync and was contacted within unavailable_after. Every region has the same value: there is one store."
 	helpPostgres        = "1 when a scrape-time ping of the API Postgres pool succeeds."
 	helpRegistry        = "0. The API does not configure one registry address, so this gauge stays 0."
 	helpAccountKeyOld   = "Accounts whose key_version is not the current account key, including soft-deleted rows. No sample when the count cannot be read; a missing sample is not zero."
@@ -45,12 +45,10 @@ const (
 // EntryStatus PENDING and DEAD are not phases; the HELP line records how they correspond.
 var knownPhases = []string{"STARTING", "RUNNING", "STOPPING", "BACKOFF", "EXITED", "LOST"}
 
-// regionObs is one cluster at scrape time. view is read once synced is true.
-type regionObs struct {
-	name    string
-	synced  bool
-	contact time.Time
-	view    state.View
+// storeObs is the mirror at scrape time. Series that come from the view are written once it has synced.
+type storeObs struct {
+	storeSnap
+	view state.View
 }
 
 func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
@@ -58,11 +56,8 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	if s.now != nil {
 		now = s.now()
 	}
-	obs := make([]regionObs, len(s.clusters))
-	for i, c := range s.clusters {
-		view, contact, synced := c.observe()
-		obs[i] = regionObs{name: c.name, synced: synced, contact: contact, view: view}
-	}
+	view, snap := s.observe()
+	obs := storeObs{storeSnap: snap, view: view}
 	type scrapeGauges struct{ pg, reg int }
 	gch := make(chan scrapeGauges, 1)
 	och := make(chan int, 1)
@@ -121,30 +116,26 @@ func isAgentPlane(p state.Plane) bool {
 }
 
 // renderMetrics is the Prometheus text. Agent, controller, and worker series appear only after
-// that region's first sync, and stay after it goes stale. region_available uses the same test as
+// the first sync, and stay after the store goes stale. region_available uses the same test as
 // /readyz (E12-D040). The account-key family is written with no sample; HTTP scrapes pass the
 // live count through renderMetricsAt.
-func renderMetrics(cfg Config, now time.Time, obs []regionObs, postgresUp, registryUp int) []byte {
+func renderMetrics(cfg Config, now time.Time, obs storeObs, postgresUp, registryUp int) []byte {
 	return renderMetricsAt(cfg, now, obs, postgresUp, registryUp, -1, nil)
 }
 
 // renderMetricsAt is renderMetrics plus mftiko_account_key_old and mftiko_td_pubkey_changed_total.
 // oldKey < 0 omits that sample. pubkeyChanged is empty until a fingerprint change (E21-D038).
 // HELP and TYPE are still written. A missing sample is not zero (E21-D034).
-func renderMetricsAt(cfg Config, now time.Time, obs []regionObs, postgresUp, registryUp, oldKey int, pubkeyChanged []string) []byte {
-	byRegion := make(map[string]regionObs, len(obs))
-	for _, o := range obs {
-		byRegion[o.name] = o
-	}
+func renderMetricsAt(cfg Config, now time.Time, obs storeObs, postgresUp, registryUp, oldKey int, pubkeyChanged []string) []byte {
 	var b strings.Builder
-	writeFamily(&b, "mftiko_agent_up", helpAgentUp, agentUpSamples(cfg, byRegion))
-	writeFamily(&b, "mftiko_controller_leader", helpLeader, leaderSamples(cfg, byRegion))
-	writeFamily(&b, "mftiko_worker_phase", helpPhase, phaseSamples(cfg, byRegion))
-	writeFamily(&b, "mftiko_worker_bus_up", helpBus, busSamples(cfg, byRegion))
+	writeFamily(&b, "mftiko_agent_up", helpAgentUp, agentUpSamples(cfg, obs))
+	writeFamily(&b, "mftiko_controller_leader", helpLeader, leaderSamples(cfg, obs))
+	writeFamily(&b, "mftiko_worker_phase", helpPhase, phaseSamples(cfg, obs))
+	writeFamily(&b, "mftiko_worker_bus_up", helpBus, busSamples(cfg, obs))
 	writeFamily(&b, "mftiko_region_available", helpRegion, regionSamples(cfg, now, obs))
 	writeFamily(&b, "mftiko_postgres_up", helpPostgres, []string{gaugeLine("mftiko_postgres_up", nil, postgresUp)})
 	writeFamily(&b, "mftiko_registry_up", helpRegistry, []string{gaugeLine("mftiko_registry_up", nil, registryUp)})
-	failing, since := artifactPullSamples(cfg, byRegion)
+	failing, since := artifactPullSamples(cfg, obs)
 	writeFamily(&b, "mftiko_artifact_pull_failing", helpArtifactFailing, failing)
 	writeFamily(&b, "mftiko_artifact_pull_fail_since_seconds", helpArtifactSince, since)
 	var old []string
@@ -195,21 +186,12 @@ func agentInstances(cfg Config) []agentInst {
 	return out
 }
 
-func regionReady(by map[string]regionObs, region string) (regionObs, bool) {
-	o, ok := by[region]
-	if !ok || region == "" || !o.synced {
-		return regionObs{}, false
+func agentUpSamples(cfg Config, o storeObs) []string {
+	if !o.synced {
+		return nil
 	}
-	return o, true
-}
-
-func agentUpSamples(cfg Config, by map[string]regionObs) []string {
 	var lines []string
 	for _, inst := range agentInstances(cfg) {
-		o, ok := regionReady(by, inst.region)
-		if !ok {
-			continue
-		}
 		up := 0
 		if _, present := o.view.Entries[state.AgentKey(inst.plane, inst.name)]; present {
 			up = 1
@@ -223,10 +205,9 @@ func agentUpSamples(cfg Config, by map[string]regionObs) []string {
 	return lines
 }
 
-func leaderSamples(cfg Config, by map[string]regionObs) []string {
+func leaderSamples(cfg Config, o storeObs) []string {
 	region := cfg.Topology.Instances[state.ControllerInstance]
-	o, ok := regionReady(by, region)
-	if !ok {
+	if !o.synced {
 		return nil
 	}
 	up := 0
@@ -240,17 +221,16 @@ func leaderSamples(cfg Config, by map[string]regionObs) []string {
 	}, up)}
 }
 
-func phaseSamples(cfg Config, by map[string]regionObs) []string {
+func phaseSamples(cfg Config, o storeObs) []string {
+	if !o.synced {
+		return nil
+	}
 	known := map[string]struct{}{}
 	for _, p := range knownPhases {
 		known[p] = struct{}{}
 	}
 	var lines []string
 	for _, inst := range agentInstances(cfg) {
-		o, ok := regionReady(by, inst.region)
-		if !ok {
-			continue
-		}
 		counts := countPhases(o.view, inst.plane, inst.name)
 		for _, phase := range knownPhases {
 			lines = append(lines, phaseLine(inst, phase, counts[phase]))
@@ -307,13 +287,12 @@ type busSample struct {
 // status true is 0 (down). status false is 1 (up). An empty worker key, a value
 // that does not unmarshal, and a worker without that condition are skipped, so
 // TD and STS do not appear as a false 1 (E12-D064).
-func busSamples(cfg Config, by map[string]regionObs) []string {
+func busSamples(cfg Config, o storeObs) []string {
+	if !o.synced {
+		return nil
+	}
 	var samples []busSample
 	for _, inst := range agentInstances(cfg) {
-		o, ok := regionReady(by, inst.region)
-		if !ok {
-			continue
-		}
 		prefix := state.WorkerStatusPrefix(inst.plane, inst.name)
 		for key, ent := range o.view.Entries {
 			rest, ok := strings.CutPrefix(key, prefix)
@@ -372,19 +351,15 @@ func busGauge(st *statev1.WorkerStatus) (int, bool) {
 	return 0, false
 }
 
-func regionSamples(cfg Config, now time.Time, obs []regionObs) []string {
-	ordered := slices.Clone(obs)
-	slices.SortFunc(ordered, func(a, b regionObs) int { return strings.Compare(a.name, b.name) })
-	lines := make([]string, 0, len(ordered))
-	for _, o := range ordered {
-		up := 0
-		snap := regionSnap{name: o.name, synced: o.synced, contact: o.contact}
-		if snap.available(now, cfg.UnavailableAfter) {
-			up = 1
-		}
-		lines = append(lines, gaugeLine("mftiko_region_available", [][2]string{
-			{"region", o.name},
-		}, up))
+// regionSamples has a line for each region of the deployment. They share one store, so the value is the same (E25-D002).
+func regionSamples(cfg Config, now time.Time, o storeObs) []string {
+	up := 0
+	if o.available(now, cfg.UnavailableAfter) {
+		up = 1
+	}
+	var lines []string
+	for _, name := range cfg.Topology.Regions() {
+		lines = append(lines, gaugeLine("mftiko_region_available", [][2]string{{"region", name}}, up))
 	}
 	return lines
 }
@@ -394,7 +369,10 @@ func regionSamples(cfg Config, now time.Time, obs []regionObs) []string {
 // sets 1, and a healthy session does not clear it. Terminal sessions are omitted. A spec that
 // does not unmarshal is skipped, and so is a session whose status key is present but does not
 // unmarshal. A missing status is non-terminal.
-func artifactPullSamples(cfg Config, by map[string]regionObs) (failing, since []string) {
+func artifactPullSamples(cfg Config, o storeObs) (failing, since []string) {
+	if !o.synced {
+		return nil, nil
+	}
 	type gauge struct {
 		inst, region, digest string
 		failing              bool
@@ -413,10 +391,6 @@ func artifactPullSamples(cfg Config, by map[string]regionObs) (failing, since []
 	}
 	for _, inst := range agentInstances(cfg) {
 		if inst.plane != state.PlaneSTS {
-			continue
-		}
-		o, ok := regionReady(by, inst.region)
-		if !ok {
 			continue
 		}
 		for key, ent := range o.view.Entries {

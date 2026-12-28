@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -74,62 +73,7 @@ func history(t *testing.T, ctx context.Context, srv *etcdtest.Server, rev int64)
 	return nil
 }
 
-// A region cut after it synced, and before the view marks it stale, still
-// gets a write. That write cannot finish while the cut lasts. Sessions that
-// need only the other region are derived meanwhile (E13-D006, W9), and on
-// restore the cut region gets its demand (N6).
-func TestScenarioCutBeforeStale(t *testing.T) {
-	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	proxy := etcdtest.NewProxy(t, servers["jp"])
-	topo, planes := mixedTopo(servers)
-	topo.Regions["jp"] = state.Region{Endpoints: proxy.Endpoints()}
-	applyPlanes(t, ctx, topo, planes, servers)
-	cfg := config(topo, t.Name(), testLog(t))
-	cfg.Planes = planes
-	cfg.Resync = 50 * time.Millisecond
-	cfg.StaleAfter = 3 * time.Second
-	cfg.Mirror = probeMirror()
-	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
-	waitFresh(t, c, "tw")
-	waitFresh(t, c, "jp")
-
-	feed := func(md, f string) *sessionv1.SessionSpec { return scenarioSpec(md, f, 0) }
-	const cross, local = "cross1", "local1"
-	jpKey := state.MDDemandKey("md-jp-1", cross, "feed/trade.X")
-	twKey := state.MDDemandKey("md-tw-1", local, "feed/trade.Y")
-
-	proxy.Cut()
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", cross), feed("md-jp-1", "trade.X"))
-	until(t, 20*time.Second, "jp is stale", func() error {
-		if r := c.View().Regions["jp"]; !r.Stale {
-			return fmt.Errorf("jp %+v", r)
-		}
-		return nil
-	})
-
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", local), feed("md-tw-1", "trade.Y"))
-	until(t, 20*time.Second, "the tw-only session is derived while jp is cut", func() error {
-		if !present(t, ctx, servers["tw"], twKey) {
-			return errors.New("tw demand missing")
-		}
-		if !present(t, ctx, servers["tw"], state.SessionDemandKey("sts-tw-1", local)) {
-			return errors.New("tw assignment missing")
-		}
-		return nil
-	})
-
-	proxy.Restore()
-	waitFresh(t, c, "jp")
-	until(t, 20*time.Second, "jp gets its demand after the restore", func() error {
-		if !present(t, ctx, servers["jp"], jpKey) {
-			return errors.New("jp demand missing")
-		}
-		return nil
-	})
-}
-
-// The leader stops without revoking, as a crash or a cut from every cluster
+// The leader stops without revoking, as a crash or a cut from the store
 // would. While it is down, longer than the session TTL, the stale threshold,
 // the resync interval and a deps timeout, the world moves on: a spec is added,
 // one is ended, a provider's AgentRecord goes and its ack stays READY, and a
@@ -138,15 +82,12 @@ func TestScenarioCutBeforeStale(t *testing.T) {
 // deleted, and a started session's keys are not written at all.
 func TestScenarioLeaderDown(t *testing.T) {
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	twProxy, jpProxy := etcdtest.NewProxy(t, servers["tw"]), etcdtest.NewProxy(t, servers["jp"])
-	topo, planes := mixedTopo(servers)
-	applyPlanes(t, ctx, topo, planes, servers)
+	srv := etcdtest.Start(t)
+	proxy := etcdtest.NewProxy(t, srv)
+	topo, planes := mixedTopo(srv)
+	applyPlanes(t, ctx, topo, planes, srv)
 	cut := topo
-	cut.Regions = map[string]state.Region{
-		"tw": {Endpoints: twProxy.Endpoints()},
-		"jp": {Endpoints: jpProxy.Endpoints()},
-	}
+	cut.Endpoints = proxy.Endpoints()
 	const ttl = 2 * time.Second
 	cfg := config(cut, "first", testLog(t))
 	cfg.Planes = planes
@@ -155,40 +96,39 @@ func TestScenarioLeaderDown(t *testing.T) {
 	cfg.StaleAfter = time.Second
 	cfg.Mirror = probeMirror()
 	first := startAsync(t, ctx, cfg).ready(30 * time.Second)
-	waitFresh(t, first, "tw")
-	waitFresh(t, first, "jp")
+	waitFresh(t, first)
 
 	const kept, ended, late, fresh = "kept01", "ended1", "late01", "fresh1"
 	keptFeed := state.MDDemandKey("md-jp-1", kept, "feed/trade.K")
 	keptAck := state.MDAckKey("md-jp-1", kept, "feed/trade.K")
 	endedAck := state.MDAckKey("md-tw-1", ended, "feed/trade.E")
 	mdAgent := state.AgentKey(state.PlaneMD, "md-jp-1")
-	putProto(t, ctx, servers["jp"], mdAgent, &statev1.AgentRecord{Plane: "md", Instance: "md-jp-1", Epoch: 1})
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", kept), scenarioSpec("md-jp-1", "trade.K", 3600))
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", ended), scenarioSpec("md-tw-1", "trade.E", 3600))
+	putProto(t, ctx, srv, mdAgent, &statev1.AgentRecord{Plane: "md", Instance: "md-jp-1", Epoch: 1})
+	putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", kept), scenarioSpec("md-jp-1", "trade.K", 3600))
+	putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", ended), scenarioSpec("md-tw-1", "trade.E", 3600))
 	until(t, 20*time.Second, "both demands are stored", func() error {
-		if !present(t, ctx, servers["jp"], keptFeed) ||
-			!present(t, ctx, servers["tw"], state.MDDemandKey("md-tw-1", ended, "feed/trade.E")) {
+		if !present(t, ctx, srv, keptFeed) ||
+			!present(t, ctx, srv, state.MDDemandKey("md-tw-1", ended, "feed/trade.E")) {
 			return errors.New("demand missing")
 		}
 		return nil
 	})
 	ready := &statev1.EntryStatus{State: statev1.EntryState_ENTRY_STATE_READY, Subject: "md.v1.f.x"}
-	putProto(t, ctx, servers["jp"], keptAck, ready)
-	putProto(t, ctx, servers["tw"], endedAck, ready)
+	putProto(t, ctx, srv, keptAck, ready)
+	putProto(t, ctx, srv, endedAck, ready)
 	until(t, 20*time.Second, "both sessions are started", func() error {
 		for _, id := range []string{kept, ended} {
-			if d, _, ok := assignment(t, ctx, servers["tw"], id); !ok || !d.GetStart() {
+			if d, _, ok := assignment(t, ctx, srv, id); !ok || !d.GetStart() {
 				return fmt.Errorf("%s %+v", id, d)
 			}
 		}
 		return nil
 	})
 	const timeout = 3
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", late), scenarioSpec("md-tw-1", "trade.L", timeout))
+	putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", late), scenarioSpec("md-tw-1", "trade.L", timeout))
 	var lateIssued int64
 	until(t, 20*time.Second, "the late session is assigned", func() error {
-		d, _, ok := assignment(t, ctx, servers["tw"], late)
+		d, _, ok := assignment(t, ctx, srv, late)
 		if !ok || d.GetIssuedAtNs() == 0 {
 			return errors.New("no assignment")
 		}
@@ -201,7 +141,7 @@ func TestScenarioLeaderDown(t *testing.T) {
 		srv *etcdtest.Server
 		key string
 	}{
-		{servers["tw"], state.SessionDemandKey("sts-tw-1", kept)}, {servers["jp"], keptFeed},
+		{srv, state.SessionDemandKey("sts-tw-1", kept)}, {srv, keptFeed},
 	}
 	before := map[string]stored{}
 	for _, item := range keptKeys {
@@ -211,31 +151,27 @@ func TestScenarioLeaderDown(t *testing.T) {
 		}
 		before[item.key] = st
 	}
-	revs := map[string]int64{}
-	for region, srv := range servers {
-		resp, err := client(t, srv).Get(ctx, "/", clientv3.WithPrefix(), clientv3.WithCountOnly())
-		if err != nil {
-			t.Fatal(err)
-		}
-		revs[region] = resp.Header.Revision
+	resp, err := client(t, srv).Get(ctx, "/", clientv3.WithPrefix(), clientv3.WithCountOnly())
+	if err != nil {
+		t.Fatal(err)
 	}
+	rev := resp.Header.Revision
 
 	down := time.Now()
-	twProxy.Cut()
-	jpProxy.Cut()
+	proxy.Cut()
 	if err := first.Wait(); !errors.Is(err, state.ErrSessionLost) {
 		t.Fatalf("first exit: %v", err)
 	}
 
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", fresh), scenarioSpec("md-jp-1", "trade.F", 3600))
+	putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", fresh), scenarioSpec("md-jp-1", "trade.F", 3600))
 	endedSpec := scenarioSpec("md-tw-1", "trade.E", 3600)
 	endedSpec.DesiredState = sessionv1.DesiredState_DESIRED_STATE_ENDED
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", ended), endedSpec)
-	if _, err := client(t, servers["jp"]).Delete(ctx, mdAgent); err != nil {
+	putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", ended), endedSpec)
+	if _, err := client(t, srv).Delete(ctx, mdAgent); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 20*time.Second, "the first leader's record expires", func() error {
-		if _, _, ok := recordOf(t, ctx, servers["tw"]); ok {
+		if _, _, ok := recordOf(t, ctx, srv); ok {
 			return errors.New("record still there")
 		}
 		return nil
@@ -259,29 +195,29 @@ func TestScenarioLeaderDown(t *testing.T) {
 	cfg.Mirror = probeMirror()
 	second := startAsync(t, ctx, cfg).ready(30 * time.Second)
 	t.Logf("down %s", time.Since(down).Round(time.Millisecond))
-	if rec, _, ok := recordOf(t, ctx, servers["tw"]); !ok || rec.GetEpoch() != 2 {
+	if rec, _, ok := recordOf(t, ctx, srv); !ok || rec.GetEpoch() != 2 {
 		t.Fatalf("second record %+v present %v", rec, ok)
 	}
 	until(t, 20*time.Second, "the new leader aligns what changed", func() error {
-		d, _, ok := assignment(t, ctx, servers["tw"], ended)
+		d, _, ok := assignment(t, ctx, srv, ended)
 		if !ok || d.GetDesired() != sessionv1.DesiredState_DESIRED_STATE_ENDED || d.GetEndReason() != "ended_by_spec" {
 			return fmt.Errorf("ended %+v", d)
 		}
-		d, _, ok = assignment(t, ctx, servers["tw"], late)
+		d, _, ok = assignment(t, ctx, srv, late)
 		if !ok || d.GetEndReason() != "deps_timeout" || d.GetIssuedAtNs() != lateIssued {
 			return fmt.Errorf("late %+v", d)
 		}
-		if _, _, ok := assignment(t, ctx, servers["tw"], fresh); !ok {
+		if _, _, ok := assignment(t, ctx, srv, fresh); !ok {
 			return errors.New("fresh not assigned")
 		}
-		if !present(t, ctx, servers["jp"], state.MDDemandKey("md-jp-1", fresh, "feed/trade.F")) {
+		if !present(t, ctx, srv, state.MDDemandKey("md-jp-1", fresh, "feed/trade.F")) {
 			return errors.New("fresh demand missing")
 		}
 		return nil
 	})
 	settled(t, second)
 
-	d, _, _ := assignment(t, ctx, servers["tw"], kept)
+	d, _, _ := assignment(t, ctx, srv, kept)
 	if !d.GetStart() || d.GetEndReason() != "" {
 		t.Fatalf("kept session changed: %+v", d)
 	}
@@ -293,12 +229,10 @@ func TestScenarioLeaderDown(t *testing.T) {
 			t.Fatalf("new leader rewrote %s: was %+v now %+v present %v", item.key, before[item.key], st, ok)
 		}
 	}
-	for region, srv := range servers {
-		for _, ev := range history(t, ctx, srv, revs[region]) {
-			key := string(ev.Kv.Key)
-			if ev.Type == mvccpb.DELETE && strings.Contains(key, "/demand/") {
-				t.Errorf("%s: %s deleted across the restart", region, key)
-			}
+	for _, ev := range history(t, ctx, srv, rev) {
+		key := string(ev.Kv.Key)
+		if ev.Type == mvccpb.DELETE && strings.Contains(key, "/demand/") {
+			t.Errorf("%s deleted across the restart", key)
 		}
 	}
 }
@@ -325,121 +259,25 @@ func supervise(t *testing.T, ctx context.Context, cfg Config, starts *atomic.Int
 	}
 }
 
-// Two controllers disagree on the home region, as a move of
-// instances.controller would leave them while both run. Each is elected in its
-// own home, so both lead. A cluster takes writes only from the one whose home
-// it is: the other is superseded as soon as it writes there, exits, and is
-// restarted. Nothing livelocks: with no change to make, neither writes, and a
-// change spanning both regions costs each at most a restart before the
-// demands are complete (E13-D038, W2).
-func TestScenarioInconsistentHomes(t *testing.T) {
-	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	topo, planes := mixedTopo(servers)
-	applyPlanes(t, ctx, topo, planes, servers)
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", "cross1"), scenarioSpec("md-jp-1", "trade.X", 3600))
-
-	homed := func(home string) Config {
-		tp := topo
-		tp.Instances = map[string]string{}
-		for inst, region := range topo.Instances {
-			tp.Instances[inst] = region
-		}
-		tp.Instances[state.ControllerInstance] = home
-		cfg := config(tp, home, testLog(t))
-		cfg.Planes = planes
-		cfg.Release = home
-		cfg.Term.SessionTTL = time.Second
-		cfg.Resync = 50 * time.Millisecond
-		return cfg
-	}
-	runCtx, stop := context.WithCancel(ctx)
-	var wg sync.WaitGroup
-	starts := map[string]*atomic.Int32{"tw": {}, "jp": {}}
-	for _, home := range []string{"tw", "jp"} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			supervise(t, runCtx, homed(home), starts[home])
-		}()
-	}
-	t.Cleanup(func() {
-		stop()
-		wg.Wait()
-	})
-
-	complete := func(id, feed string) error {
-		if !present(t, ctx, servers["tw"], state.SessionDemandKey("sts-tw-1", id)) {
-			return fmt.Errorf("%s: no assignment in tw", id)
-		}
-		if !present(t, ctx, servers["jp"], state.MDDemandKey("md-jp-1", id, "feed/"+feed)) {
-			return fmt.Errorf("%s: no demand in jp", id)
-		}
-		return nil
-	}
-	until(t, 30*time.Second, "the first session is complete", func() error { return complete("cross1", "trade.X") })
-	settle := func() (map[string]int32, error) {
-		// Quiet for a few TTLs: no one is superseded once nothing differs.
-		before := map[string]int32{"tw": starts["tw"].Load(), "jp": starts["jp"].Load()}
-		time.Sleep(3 * time.Second)
-		for home, n := range before {
-			if got := starts[home].Load(); got != n {
-				return nil, fmt.Errorf("%s restarted with nothing to change: %d -> %d", home, n, got)
-			}
-		}
-		return before, nil
-	}
-	var quiet map[string]int32
-	until(t, 30*time.Second, "both controllers are quiet", func() error {
-		var err error
-		quiet, err = settle()
-		return err
-	})
-
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", "cross2"), scenarioSpec("md-jp-1", "trade.Z", 3600))
-	until(t, 30*time.Second, "the new session is complete", func() error { return complete("cross2", "trade.Z") })
-	until(t, 30*time.Second, "both controllers are quiet again", func() error {
-		_, err := settle()
-		return err
-	})
-	for home, n := range quiet {
-		t.Logf("%s elected %d more times for one change", home, starts[home].Load()-n)
-		if got := starts[home].Load() - n; got > 2 {
-			t.Errorf("%s was elected %d more times for one change", home, got)
-		}
-	}
-	for _, region := range []string{"tw", "jp"} {
-		rec, _, ok := recordOf(t, ctx, servers[region])
-		if !ok || rec.GetRelease() != region {
-			t.Errorf("%s is led by %+v present %v, want the controller whose home it is", region, rec, ok)
-		}
-		writer, _ := valueOf(t, ctx, servers[region], state.WriterKey(state.PlaneCtl, state.ControllerInstance))
-		if want := epochString(rec.GetEpoch()); writer != want {
-			t.Errorf("%s writer %s, want the home leader's %s", region, writer, want)
-		}
-	}
-	t.Logf("elections tw=%d jp=%d", starts["tw"].Load(), starts["jp"].Load())
-}
-
 // The leader loses its home region but still reaches jp, and a follower takes
 // over. The term ends on the keepalive deadline, before the server deletes the
 // election key (E01-D013, E01-D014, E01-D016). Until #277 the old term outlived
 // that delete and could still write jp (E13-D005, E13-D039).
 func TestScenarioZombieWindow(t *testing.T) {
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	proxy := etcdtest.NewProxy(t, servers["tw"])
-	topo, planes := mixedTopo(servers)
-	applyPlanes(t, ctx, topo, planes, servers)
+	srv := etcdtest.Start(t)
+	proxy := etcdtest.NewProxy(t, srv)
+	topo, planes := mixedTopo(srv)
+	applyPlanes(t, ctx, topo, planes, srv)
 	cut := topo
-	cut.Regions = map[string]state.Region{"tw": {Endpoints: proxy.Endpoints()}, "jp": topo.Regions["jp"]}
+	cut.Endpoints = proxy.Endpoints()
 	const ttl = 2 * time.Second
 	cfg := config(cut, "old", testLog(t))
 	cfg.Planes = planes
 	cfg.Term.SessionTTL = ttl
 	old := startAsync(t, ctx, cfg).ready(30 * time.Second)
 
-	tw := client(t, servers["tw"])
+	tw := client(t, srv)
 	prefix := state.ElectionPrefix(state.PlaneCtl, state.ControllerInstance) + "/"
 	got, err := tw.Get(ctx, prefix, clientv3.WithPrefix())
 	if err != nil {

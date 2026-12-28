@@ -96,11 +96,11 @@ func (e *env) startAPI(conf map[string]any) string {
 	ln.Close()
 
 	dep, err := json.Marshal(struct {
-		Regions   map[string]state.Region `json:"regions"`
-		Instances map[string]string       `json:"instances"`
-		Planes    map[string]string       `json:"planes"`
+		Endpoints []string          `json:"endpoints"`
+		Instances map[string]string `json:"instances"`
+		Planes    map[string]string `json:"planes"`
 	}{
-		Regions:   e.cfg.Topology.Regions,
+		Endpoints: e.cfg.Topology.Endpoints,
 		Instances: e.cfg.Topology.Instances,
 		Planes:    map[string]string{e.inst(): "sts"},
 	})

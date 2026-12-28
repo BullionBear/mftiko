@@ -197,17 +197,17 @@ func setup(t *testing.T) *env {
 	t.Helper()
 	s := etcdtest.Start(t)
 	topo := state.Topology{
-		Regions:   map[string]state.Region{"tw": {Endpoints: s.Endpoints()}},
+		Endpoints: s.Endpoints(),
 		Instances: map[string]string{testInst: "tw", state.ControllerInstance: "tw"},
 	}
-	tables, err := state.AuthTables(topo, map[string]state.Plane{testInst: state.PlaneMD})
+	roles, err := state.AuthRoles(topo, map[string]state.Plane{testInst: state.PlaneMD})
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := s.Client(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := state.EnsureAuth(ctx, root, tables["tw"], etcdtest.Password); err != nil {
+	if err := state.EnsureAuth(ctx, root, roles, etcdtest.Password); err != nil {
 		t.Fatal(err)
 	}
 	self, err := os.Executable()

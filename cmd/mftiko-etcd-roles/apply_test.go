@@ -28,14 +28,14 @@ func TestApply(t *testing.T) {
 	writeFile(t, filepath.Join(secrets, "sts-tw-1"), hand+"\n")
 
 	var out bytes.Buffer
-	if err := runApply(ctx, dep, "", secrets, nil, &out); err != nil {
+	if err := runApply(ctx, dep, secrets, nil, &out); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"# region tw: add user md-tw-1, password generated into " + filepath.Join(secrets, "md-tw-1") + "\n",
-		"# region tw: add user sts-tw-1, password from " + filepath.Join(secrets, "sts-tw-1") + "\n",
-		"# region tw: add user api, password generated into ",
-		"# region tw: add user controller, password generated into ",
+		"# add user md-tw-1, password generated into " + filepath.Join(secrets, "md-tw-1") + "\n",
+		"# add user sts-tw-1, password from " + filepath.Join(secrets, "sts-tw-1") + "\n",
+		"# add user api, password generated into ",
+		"# add user controller, password generated into ",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in\n%s", want, out.String())
@@ -69,7 +69,7 @@ func TestApply(t *testing.T) {
 	}
 	mdPass := secret(t, secrets, "md-tw-1")
 	out.Reset()
-	if err := runApply(ctx, dep, "tw", secrets, nil, &out); err != nil {
+	if err := runApply(ctx, dep, secrets, nil, &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.Len() != 0 {
@@ -97,12 +97,12 @@ func TestApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := runApply(ctx, dep, "", secrets, nil, &out); err != nil {
+	if err := runApply(ctx, dep, secrets, nil, &out); err != nil {
 		t.Fatal(err)
 	}
-	want := "# region tw: role md-tw-1 has readwrite /other/ /other0, not in the table\n" +
-		"# region tw: role stray is not in the table\n" +
-		"# region tw: user stray is not in the table\n"
+	want := "# role md-tw-1 has readwrite /other/ /other0, not in the table\n" +
+		"# role stray is not in the table\n" +
+		"# user stray is not in the table\n"
 	if out.String() != want {
 		t.Errorf("extras:\n%s\nwant\n%s", out.String(), want)
 	}
@@ -115,16 +115,13 @@ func TestApplyRejects(t *testing.T) {
 	ctx := t.Context()
 	dep := writeDeployment(t, []string{"http://127.0.0.1:1"})
 	empty := t.TempDir()
-	if err := runApply(ctx, dep, "", "", nil, &bytes.Buffer{}); err == nil {
+	if err := runApply(ctx, dep, "", nil, &bytes.Buffer{}); err == nil {
 		t.Error("no -secrets accepted")
 	}
-	if err := runApply(ctx, dep, "", empty, nil, &bytes.Buffer{}); !errors.Is(err, os.ErrNotExist) {
+	if err := runApply(ctx, dep, empty, nil, &bytes.Buffer{}); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("no root secret: %v", err)
 	}
 	writeFile(t, filepath.Join(empty, "root"), "x")
-	if err := runApply(ctx, dep, "jp", empty, nil, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), `region "jp"`) {
-		t.Errorf("unknown region: %v", err)
-	}
 }
 
 func TestApplyWrongRootPassword(t *testing.T) {
@@ -132,7 +129,7 @@ func TestApplyWrongRootPassword(t *testing.T) {
 	s := etcdtest.Start(t)
 	secrets := t.TempDir()
 	writeFile(t, filepath.Join(secrets, "root"), "wrong")
-	err := runApply(ctx, writeDeployment(t, s.Endpoints()), "", secrets, nil, &bytes.Buffer{})
+	err := runApply(ctx, writeDeployment(t, s.Endpoints()), secrets, nil, &bytes.Buffer{})
 	if !errors.Is(err, rpctypes.ErrAuthFailed) {
 		t.Fatalf("wrong root password: %v", err)
 	}
@@ -144,7 +141,7 @@ func TestApplyWrongRootPassword(t *testing.T) {
 func writeDeployment(t *testing.T, endpoints []string) string {
 	t.Helper()
 	b, err := json.Marshal(map[string]any{
-		"regions":   map[string]any{"tw": map[string]any{"endpoints": endpoints}},
+		"endpoints": endpoints,
 		"instances": map[string]string{"controller": "tw", "md-tw-1": "tw", "sts-tw-1": "tw"},
 		"planes":    map[string]string{"md-tw-1": "md", "sts-tw-1": "sts"},
 	})

@@ -26,15 +26,15 @@
 #
 # E10-19, end to end through mftiko-api, on the same stack (logs in data/work/e2e/):
 #
-#   accept.sh e2e-up             hello in the registry, etcd users for both regions, the controller,
+#   accept.sh e2e-up             hello in the registry, etcd users, the controller,
 #                                sts1, sts2, the MD and TD agents, and API replicas a (:8080, published
 #                                on 127.0.0.1:18080) and b (:8081); web/build is the console
 #   accept.sh e2e ARGS...        run mftiko-api-accept ARGS in the runner (main, ticker, invalid, ...;
-#                                cli main|faults|inputs|logs|region STEP drives the mftiko CLI instead, E11-09;
+#                                cli main|faults|inputs|logs|store STEP drives the mftiko CLI instead, E11-09;
 #                                cli inputs uploads a data artifact and runs hello with it, E15-07;
 #                                cli logs reads, follows and exports session logs, E14-08)
-#   accept.sh e2e-all            every flow, with the controller and etcd2 stopped and started around
-#                                absent and region
+#   accept.sh e2e-all            every flow, with the controller and etcd stopped and started around
+#                                absent and store
 #   accept.sh pms                the PMS acceptance (E21-09): probes on two api_ids, sts2 stopped and
 #                                retired, then mftiko-pms-sim checked against them. Retires sts2: run last
 #   accept.sh console-smoke      the Playwright smoke (web/e2e) against replica a, from this host
@@ -223,8 +223,8 @@ e2e_up() {
 	echo "console: http://127.0.0.1:${ACCEPT_API_PORT:-18080}/  token: data/work/e2e/token"
 }
 
-# e2e_all runs every flow in order and stops at the first that fails. The controller and etcd2 are
-# stopped and started here, between the steps of absent and region.
+# e2e_all runs every flow in order and stops at the first that fails. The controller and etcd are
+# stopped and started here, between the steps of absent and store.
 e2e_all() {
 	e2etool main
 	e2etool ticker
@@ -239,17 +239,22 @@ e2e_all() {
 	e2etool absent create
 	controller
 	e2etool absent resume
-	e2etool region before
-	e2etool cli region before
-	"${compose[@]}" stop etcd2
-	e2etool region down
-	e2etool cli region down
-	"${compose[@]}" start etcd2
-	# If the outage outlasted sts2's election session, it has exited (E13-D015) and systemd would
-	# restart it; here, start it again.
+	e2etool store before
+	e2etool cli store before
+	"${compose[@]}" stop etcd
+	e2etool store down
+	e2etool cli store down
+	"${compose[@]}" start etcd
+	# The outage outlasts the election sessions, so the agents and the controller exit (E13-D015) and systemd
+	# would restart them; here, start each again once it is gone. Their workers keep running.
+	sleep 15
+	running /mftiko/mftiko-md-agent || agent
+	running /mftiko/mftiko-td-agent || td_agent
+	running /mftiko/mftiko-controller || controller
+	running "/mftiko/mftiko-sts-agent -instance sts1 " || sts_agent sts1
 	running "/mftiko/mftiko-sts-agent -instance sts2 " || sts_agent sts2
-	e2etool region up
-	e2etool cli region up
+	e2etool store up
+	e2etool cli store up
 	echo "e2e: every flow passed"
 }
 

@@ -236,15 +236,14 @@ func (e *env) startController() {
 			e.t.Errorf("controller: %v", err)
 		}
 	})
-	region := e.cfg.Topology.Instances[e.inst()]
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		r, ok := c.View().Regions[region]
-		if ok && r.Synced && !r.Stale {
+		v := c.View()
+		if v.Fresh() {
 			return
 		}
 		if time.Now().After(deadline) {
-			e.t.Fatalf("controller view of %s: %+v present %v", region, r, ok)
+			e.t.Fatalf("controller view: revision %d synced %v stale %v", v.Rev, v.Synced, v.Stale)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

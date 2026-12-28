@@ -146,7 +146,7 @@ func TestClassify(t *testing.T) {
 		context.DeadlineExceeded,
 		fmt.Errorf("state: txn in tw: %w", rpctypes.ErrTimeoutDueToLeaderFail),
 		fmt.Errorf("state: waiting for the dial of jp: %w", context.DeadlineExceeded),
-		state.ErrClustersClosed,
+		state.ErrStoreClosed,
 	}
 	for _, err := range unavail {
 		got := classify(err)
@@ -161,7 +161,7 @@ func TestClassify(t *testing.T) {
 		rpctypes.ErrPermissionDenied,
 		status.Error(codes.InvalidArgument, "bad"),
 		fmt.Errorf("%w: api may not write", state.ErrNotWriter),
-		state.ErrCrossCluster,
+		state.ErrBadRange,
 		state.ErrBadKey,
 		context.Canceled,
 		errors.New("anything"),
@@ -183,24 +183,21 @@ func TestClassify(t *testing.T) {
 	}
 }
 
-// writeEnv is two regions under RBAC: tw dialled directly, jp through a proxy that a test can cut. Replicas of the
+// writeEnv is the store under RBAC, behind a proxy that a test can cut, and a deployment of two regions. Replicas of the
 // API run as the api user.
 type writeEnv struct {
-	servers map[string]*etcdtest.Server
-	proxy   *etcdtest.Proxy
-	cfg     Config
-	log     *lockedBuf
+	server *etcdtest.Server
+	proxy  *etcdtest.Proxy
+	cfg    Config
+	log    *lockedBuf
 }
 
 func newWriteEnv(t *testing.T) *writeEnv {
 	t.Helper()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	proxy := etcdtest.NewProxy(t, servers["jp"])
+	server := etcdtest.Start(t)
+	proxy := etcdtest.NewProxy(t, server)
 	topo := state.Topology{
-		Regions: map[string]state.Region{
-			"tw": {Endpoints: servers["tw"].Endpoints()},
-			"jp": {Endpoints: proxy.Endpoints()},
-		},
+		Endpoints: proxy.Endpoints(),
 		Instances: map[string]string{
 			state.ControllerInstance: "tw",
 			"sts-tw-1":               "tw",
@@ -215,7 +212,7 @@ func newWriteEnv(t *testing.T) *writeEnv {
 		"sts-tw-1": state.PlaneSTS, "md-tw-1": state.PlaneMD, "td-tw-1": state.PlaneTD,
 		"sts-jp-1": state.PlaneSTS, "md-jp-1": state.PlaneMD, "td-jp-1": state.PlaneTD,
 	}
-	applyAuth(t, t.Context(), topo, planes, servers)
+	applyAuth(t, topo, planes, server)
 	dep, err := json.Marshal(deployment{Topology: topo, Planes: planes})
 	if err != nil {
 		t.Fatal(err)
@@ -248,14 +245,14 @@ func newWriteEnv(t *testing.T) *writeEnv {
 	// These tests project a replica and then keep using etcd. A mirror kick after the
 	// 10s default would remove it. The grace test sets its own clock and grace.
 	cfg.TDReplicaGrace = time.Hour
-	return &writeEnv{servers: servers, proxy: proxy, cfg: cfg, log: buf}
+	return &writeEnv{server: server, proxy: proxy, cfg: cfg, log: buf}
 }
 
-// replica starts one API process and waits until both regions are available to it.
+// replica starts one API process and waits until the store is available to it.
 func (e *writeEnv) replica(t *testing.T) *Server {
 	t.Helper()
 	r := startRunning(t, e.cfg, e.log)
-	until(t, 30*time.Second, "both regions available", func() error {
+	until(t, 30*time.Second, "the store is available", func() error {
 		if r.stopped() {
 			return errors.New("server exited")
 		}
@@ -267,15 +264,44 @@ func (e *writeEnv) replica(t *testing.T) *Server {
 	return r.s
 }
 
-// seen waits until s's mirror of region has key.
-func seen(t *testing.T, s *Server, region, key string) {
+// cut takes the store away from every replica and waits until s sees that. e.server is still there for the test.
+func (e *writeEnv) cut(t *testing.T, s *Server) {
 	t.Helper()
-	until(t, 10*time.Second, region+" mirror has "+key, func() error {
-		if v, _ := s.snapshot(region); !hasKey(v, key) {
+	e.proxy.Cut()
+	until(t, 15*time.Second, "the store is unavailable", func() error {
+		if s.available() {
+			return errors.New("still available")
+		}
+		return nil
+	})
+}
+
+func (e *writeEnv) restore(t *testing.T, s *Server) {
+	t.Helper()
+	e.proxy.Restore()
+	until(t, 15*time.Second, "the store is back", func() error {
+		if !s.available() {
 			return errors.New("not yet")
 		}
 		return nil
 	})
+}
+
+// seen waits until s's mirror has key.
+func seen(t *testing.T, s *Server, key string) {
+	t.Helper()
+	until(t, 10*time.Second, "mirror has "+key, func() error {
+		if v, _ := s.snapshot(); !hasKey(v, key) {
+			return errors.New("not yet")
+		}
+		return nil
+	})
+}
+
+// snapshot is the mirror's copy, and whether the first list has finished.
+func (s *Server) snapshot() (state.View, bool) {
+	view, snap := s.observe()
+	return view, snap.synced
 }
 
 func hasKey(v state.View, key string) bool {
@@ -283,19 +309,10 @@ func hasKey(v state.View, key string) bool {
 	return ok
 }
 
-func (e *writeEnv) region(t *testing.T, key string) string {
-	t.Helper()
-	region, err := e.cfg.Topology.RegionOfKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return region
-}
-
 // get reads key as root, nil if absent.
-func (e *writeEnv) get(t *testing.T, region, key string) *mvccpb.KeyValue {
+func (e *writeEnv) get(t *testing.T, key string) *mvccpb.KeyValue {
 	t.Helper()
-	resp, err := e.servers[region].Client(t).Get(t.Context(), key)
+	resp, err := e.server.Client(t).Get(t.Context(), key)
 	if err != nil {
 		t.Fatalf("get %s: %v", key, err)
 	}
@@ -345,7 +362,7 @@ func TestCreateSessionConcurrentReplicas(t *testing.T) {
 			t.Fatalf("request %d: %v", i, r.err)
 		}
 		got = append(got, r.id)
-		kv := e.get(t, "tw", state.SessionSpecKey("sts-tw-1", r.id))
+		kv := e.get(t, state.SessionSpecKey("sts-tw-1", r.id))
 		if kv == nil || string(kv.Value) != r.val || kv.Version != 1 || kv.CreateRevision != r.rev {
 			t.Errorf("request %d, %s: %+v, want %q at version 1, revision %d", i, r.id, kv, r.val, r.rev)
 		}
@@ -361,8 +378,8 @@ func TestCreateSessionConcurrentReplicas(t *testing.T) {
 	}
 }
 
-// An id is taken while any key in an available region names it: a live spec in another STS instance, a status left
-// without a spec, an MD ack in another region. The mirror check skips them; a spec the mirror has not seen yet is
+// An id is taken while any key names it: a live spec in another STS instance, a status left
+// without a spec, an MD ack. The mirror check skips them; a spec the mirror has not seen yet is
 // caught by the create-only txn and given up. Nothing that was there is touched.
 func TestCreateSkipsTakenIDs(t *testing.T) {
 	e := newWriteEnv(t)
@@ -377,9 +394,8 @@ func TestCreateSkipsTakenIDs(t *testing.T) {
 		state.AccountKey("td-tw-1", 8):                                         "account 8",
 	}
 	for key, val := range before {
-		region := e.region(t, key)
-		putKey(t, ctx, e.servers[region], key, val)
-		seen(t, s, region, key)
+		putKey(t, ctx, e.server, key, val)
+		seen(t, s, key)
 	}
 
 	s.ids = sessionSeq(t, "aaaaaa", "bbbbbb", "cccccc", "dddddd", "eeeeee")
@@ -387,18 +403,18 @@ func TestCreateSkipsTakenIDs(t *testing.T) {
 	if err != nil || id != "eeeeee" {
 		t.Fatalf("createSession = %q, %v; want eeeeee", id, err)
 	}
-	if kv := e.get(t, "jp", state.SessionSpecKey("sts-jp-1", id)); kv == nil || string(kv.Value) != "new" || kv.ModRevision != rev {
+	if kv := e.get(t, state.SessionSpecKey("sts-jp-1", id)); kv == nil || string(kv.Value) != "new" || kv.ModRevision != rev {
 		t.Fatalf("new spec: %+v", kv)
 	}
 	for _, old := range []string{"aaaaaa", "bbbbbb", "cccccc", "dddddd"} {
-		if kv := e.get(t, "jp", state.SessionSpecKey("sts-jp-1", old)); kv != nil {
+		if kv := e.get(t, state.SessionSpecKey("sts-jp-1", old)); kv != nil {
 			t.Errorf("spec %s written", old)
 		}
 	}
 
 	// Past the mirror: a spec it has not seen is refused by create-only, and the allocation moves on.
-	w := s.cl.APIWriter()
-	putKey(t, ctx, e.servers["tw"], state.SessionSpecKey("sts-tw-1", "ffffff"), "raced")
+	w := s.st.APIWriter()
+	putKey(t, ctx, e.server, state.SessionSpecKey("sts-tw-1", "ffffff"), "raced")
 	var tried []string
 	id, err = allocate(idAttempts,
 		func() (string, error) { return []string{"ffffff", "f0f0f0"}[len(tried)], nil },
@@ -412,11 +428,11 @@ func TestCreateSkipsTakenIDs(t *testing.T) {
 		t.Fatalf("past the mirror: %q, %v, tried %v", id, err, tried)
 	}
 	for key, val := range before {
-		if kv := e.get(t, e.region(t, key), key); kv == nil || string(kv.Value) != val || kv.Version != 1 {
+		if kv := e.get(t, key); kv == nil || string(kv.Value) != val || kv.Version != 1 {
 			t.Errorf("%s: %+v, want %q untouched", key, kv, val)
 		}
 	}
-	if kv := e.get(t, "tw", state.SessionSpecKey("sts-tw-1", "ffffff")); string(kv.Value) != "raced" || kv.Version != 1 {
+	if kv := e.get(t, state.SessionSpecKey("sts-tw-1", "ffffff")); string(kv.Value) != "raced" || kv.Version != 1 {
 		t.Errorf("raced spec overwritten: %+v", kv)
 	}
 	if _, _, err := s.createSession(ctx, "td-tw-1", nil); err == nil {
@@ -429,7 +445,7 @@ func TestConditionalWrites(t *testing.T) {
 	e := newWriteEnv(t)
 	s := e.replica(t)
 	ctx := t.Context()
-	w := s.cl.APIWriter()
+	w := s.st.APIWriter()
 	key := state.SessionSpecKey("sts-tw-1", "a1b2c3")
 
 	rev, err := create(ctx, w, key, []byte("v1"))
@@ -450,7 +466,7 @@ func TestConditionalWrites(t *testing.T) {
 	if code, name := problemOf(err); code != http.StatusConflict || name != "conflict" {
 		t.Fatalf("stale CAS is %d %s", code, name)
 	}
-	if kv := e.get(t, "tw", key); string(kv.Value) != "v2" || kv.ModRevision != rev2 {
+	if kv := e.get(t, key); string(kv.Value) != "v2" || kv.ModRevision != rev2 {
 		t.Fatalf("after the stale CAS: %+v", kv)
 	}
 
@@ -460,14 +476,14 @@ func TestConditionalWrites(t *testing.T) {
 	rev3, err := update(ctx, w, key, 3, func(cur *mvccpb.KeyValue) ([]byte, bool, error) {
 		saw = append(saw, string(cur.Value))
 		if len(saw) == 1 {
-			putKey(t, ctx, e.servers["tw"], key, "v2 by someone else")
+			putKey(t, ctx, e.server, key, "v2 by someone else")
 		}
 		return append(slices.Clone(cur.Value), " + ended"...), true, nil
 	})
 	if err != nil || !slices.Equal(saw, []string{"v2", "v2 by someone else"}) {
 		t.Fatalf("update: %v, saw %q", err, saw)
 	}
-	if kv := e.get(t, "tw", key); string(kv.Value) != "v2 by someone else + ended" || kv.ModRevision != rev3 {
+	if kv := e.get(t, key); string(kv.Value) != "v2 by someone else + ended" || kv.ModRevision != rev3 {
 		t.Fatalf("after update: %+v", kv)
 	}
 	// No change: nothing written, the revision read is returned.
@@ -478,7 +494,7 @@ func TestConditionalWrites(t *testing.T) {
 	n := 0
 	_, err = update(ctx, w, key, 3, func(cur *mvccpb.KeyValue) ([]byte, bool, error) {
 		n++
-		putKey(t, ctx, e.servers["tw"], key, fmt.Sprintf("bump %d", n))
+		putKey(t, ctx, e.server, key, fmt.Sprintf("bump %d", n))
 		return []byte("lost"), true, nil
 	})
 	if !errors.Is(err, errConflict) || n != 3 {
@@ -496,18 +512,18 @@ func TestConditionalWrites(t *testing.T) {
 
 	// W5: spec and status in one txn, on the revisions read.
 	status := state.SessionStatusKey("sts-tw-1", "a1b2c3")
-	sRev := putKey(t, ctx, e.servers["tw"], status, "terminal")
-	spec := e.get(t, "tw", key)
+	sRev := putKey(t, ctx, e.server, status, "terminal")
+	spec := e.get(t, key)
 	if _, err := deleteIf(ctx, w, cond{key, spec.ModRevision}, cond{status, sRev - 1}); !errors.Is(err, errConflict) {
 		t.Fatalf("stale status: %v", err)
 	}
-	if e.get(t, "tw", key) == nil || e.get(t, "tw", status) == nil {
+	if e.get(t, key) == nil || e.get(t, status) == nil {
 		t.Fatal("a failed delete removed a key")
 	}
 	if _, err := deleteIf(ctx, w, cond{key, spec.ModRevision}, cond{status, sRev}); err != nil {
 		t.Fatal(err)
 	}
-	if e.get(t, "tw", key) != nil || e.get(t, "tw", status) != nil {
+	if e.get(t, key) != nil || e.get(t, status) != nil {
 		t.Fatal("spec or status left")
 	}
 	if _, err := deleteIf(ctx, w, cond{key, spec.ModRevision}); !errors.Is(err, errConflict) {
@@ -525,52 +541,42 @@ func TestConditionalWrites(t *testing.T) {
 	if code, name := problemOf(err); code != http.StatusInternalServerError || name != "internal" {
 		t.Fatalf("status put is %d %s", code, name)
 	}
-	if e.get(t, "tw", status) != nil {
+	if e.get(t, status) != nil {
 		t.Fatal("status written")
 	}
 }
 
-// A region cut off: creating in it is 503 before any write, creating elsewhere still works and skips its ids, and a
-// write sent to it anyway fails as region_unavailable.
-func TestRegionUnavailable(t *testing.T) {
+// With the store cut off, creating is 503 before any write, and a write sent anyway fails as region_unavailable.
+func TestStoreUnavailable(t *testing.T) {
 	e := newWriteEnv(t)
 	s := e.replica(t)
 	ctx := t.Context()
-	e.proxy.Cut()
-	until(t, 15*time.Second, "jp unavailable", func() error {
-		if body, _ := s.readiness(time.Now()); !slices.Equal(body.UnavailableRegions, []string{"jp"}) {
-			return fmt.Errorf("unavailable: %v", body.UnavailableRegions)
-		}
-		return nil
-	})
+	e.cut(t, s)
+	if body, code := s.readiness(time.Now()); code != http.StatusServiceUnavailable || !slices.Equal(body.UnavailableRegions, []string{"jp", "tw"}) {
+		t.Fatalf("readiness %d %+v", code, body)
+	}
 
 	s.ids = sessionSeq(t, "aaaaaa")
 	_, _, err := s.createSession(ctx, "sts-jp-1", []byte("x"))
 	if !errors.Is(err, errRegionUnavailable) {
-		t.Fatalf("create in jp: %v", err)
+		t.Fatalf("create: %v", err)
 	}
 	if code, name := problemOf(err); code != http.StatusServiceUnavailable || name != "region_unavailable" {
-		t.Fatalf("create in jp is %d %s", code, name)
-	}
-	if id, _, err := s.createSession(ctx, "sts-tw-1", []byte("x")); err != nil || id != "aaaaaa" {
-		t.Fatalf("create in tw while jp is cut: %q, %v", id, err)
+		t.Fatalf("create is %d %s", code, name)
 	}
 
 	short, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	_, err = create(short, s.cl.APIWriter(), state.SessionSpecKey("sts-jp-1", "bbbbbb"), []byte("x"))
+	_, err = create(short, s.st.APIWriter(), state.SessionSpecKey("sts-jp-1", "bbbbbb"), []byte("x"))
 	if !errors.Is(err, errRegionUnavailable) {
-		t.Fatalf("txn to a cut region: %v", err)
+		t.Fatalf("txn to a store that is cut off: %v", err)
 	}
 
-	e.proxy.Restore()
-	until(t, 15*time.Second, "jp back", func() error {
-		if body, _ := s.readiness(time.Now()); len(body.UnavailableRegions) != 0 {
-			return fmt.Errorf("unavailable: %v", body.UnavailableRegions)
-		}
-		return nil
-	})
-	if kv := e.get(t, "jp", state.SessionSpecKey("sts-jp-1", "aaaaaa")); kv != nil {
-		t.Fatalf("a spec was written in jp while it was unavailable: %+v", kv)
+	e.restore(t, s)
+	if kv := e.get(t, state.SessionSpecKey("sts-jp-1", "aaaaaa")); kv != nil {
+		t.Fatalf("a spec was written while the store was unavailable: %+v", kv)
+	}
+	if id, _, err := s.createSession(ctx, "sts-tw-1", []byte("x")); err != nil || id != "aaaaaa" {
+		t.Fatalf("create once it is back: %q, %v", id, err)
 	}
 }

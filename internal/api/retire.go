@@ -30,12 +30,11 @@ func (s *Server) RetireInstance(w http.ResponseWriter, r *http.Request, name api
 		s.notFound(w)
 		return
 	}
-	views, _ := s.regionViews()
-	if _, avail := views[region]; !avail {
+	if !s.available() {
 		writeProblem(w, http.StatusServiceUnavailable, apiv1.ErrorCodeRegionUnavailable, "Region Unavailable", "region is unavailable", nil)
 		return
 	}
-	resp, err := txn(r.Context(), s.cl.APIWriter(),
+	resp, err := txn(r.Context(), s.st.APIWriter(),
 		[]clientv3.Cmp{clientv3.Compare(clientv3.Version(state.AgentKey(plane, inst)), "=", 0)},
 		[]clientv3.Op{clientv3.OpPut(state.RetiredKey(inst), inst)},
 		nil,

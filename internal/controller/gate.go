@@ -34,16 +34,10 @@ const defaultDepsTimeout = 60 * time.Second
 // timeout does not sit until the full resync.
 //
 // An assignment that is already ENDED is left untouched, bindings included
-// (E13-D028, E13-D030). A session region that is not synced, or is stale, is not
-// written (E13-D006, E13-D018); its deadline is still reported while it is waiting.
-// An ack from a stale region is copied into bindings and does not release
-// start or end the session (E13-D032). A provider region that has not finished
-// its first list has not been read, so its bindings keep the stored status
-// (E13-D018, E13-D037). Silence leaves the status unset. A missing provider
-// AgentRecord is not a nack: the ack's value is used as it stands. inst is
-// the deployment's placement of every instance, as Derive takes it.
-func Gate(v View, plan Plan, inst map[string]Placement, now time.Time) (Plan, time.Time) {
-	g := newGate(v, plan, inst, now)
+// (E13-D028, E13-D030). Silence leaves a status unset. A missing provider
+// AgentRecord is not a nack: the ack's value is used as it stands. v must be Fresh.
+func Gate(v View, plan Plan, now time.Time) (Plan, time.Time) {
+	g := newGate(v, plan, now)
 	for _, ref := range slices.Sorted(maps.Keys(v.Sessions)) {
 		g.session(v.Sessions[ref])
 	}
@@ -53,7 +47,6 @@ func Gate(v View, plan Plan, inst map[string]Placement, now time.Time) (Plan, ti
 
 type gate struct {
 	v        View
-	inst     map[string]Placement
 	now      time.Time
 	byDemand map[string]Ack
 	bad      map[string]struct{}
@@ -62,9 +55,9 @@ type gate struct {
 	next     time.Time
 }
 
-func newGate(v View, plan Plan, inst map[string]Placement, now time.Time) *gate {
+func newGate(v View, plan Plan, now time.Time) *gate {
 	g := &gate{
-		v: v, inst: inst, now: now,
+		v: v, now: now,
 		byDemand: indexAcks(v),
 		bad:      make(map[string]struct{}, len(v.Undecodable)),
 		planned:  map[string]*statev1.SessionDemand{},
@@ -108,12 +101,6 @@ func (g *gate) session(sess Session) {
 		g.out = append(g.out, Write{Key: key, Value: planned})
 		return
 	}
-	if !g.open(sess.Region) {
-		if !specEnded(sess) {
-			g.arm(sess, base)
-		}
-		return
-	}
 
 	next := proto.Clone(base).(*statev1.SessionDemand)
 	nack, allReady := g.fill(sess, next)
@@ -153,20 +140,12 @@ func (g *gate) session(sess Session) {
 	g.out = append(g.out, Write{Key: key, Value: next})
 }
 
-// fill copies each binding's ack. allReady is true when every binding has a
-// fresh READY, which includes a session with no bindings. nack is a fresh
-// REJECTED or DEAD. Stale acks are copied and count as neither (E13-D032). A
-// binding whose provider region has not synced keeps the stored status and
-// counts as neither too (E13-D018, E13-D037).
+// fill copies each binding's ack. allReady is true when every binding is
+// READY, which includes a session with no bindings. nack is a REJECTED or DEAD.
 func (g *gate) fill(sess Session, next *statev1.SessionDemand) (nack, allReady bool) {
 	allReady = true
 	for _, b := range next.GetBindings() {
 		if b == nil {
-			allReady = false
-			continue
-		}
-		if !g.synced(g.inst[b.GetInstance()].Region) {
-			b.Status = storedStatus(sess.Demand, b)
 			allReady = false
 			continue
 		}
@@ -178,17 +157,10 @@ func (g *gate) fill(sess Session, next *statev1.SessionDemand) (nack, allReady b
 			continue
 		}
 		b.Status = proto.Clone(ack.Value).(*statev1.EntryStatus)
-		fresh := g.open(ack.Region)
 		switch ack.Value.GetState() {
 		case statev1.EntryState_ENTRY_STATE_REJECTED, statev1.EntryState_ENTRY_STATE_DEAD:
-			if fresh {
-				nack = true
-			}
-			allReady = false
+			nack, allReady = true, false
 		case statev1.EntryState_ENTRY_STATE_READY:
-			if !fresh {
-				allReady = false
-			}
 		default:
 			allReady = false
 		}
@@ -229,34 +201,10 @@ func (g *gate) arm(sess Session, d *statev1.SessionDemand) {
 	}
 }
 
-// storedStatus is the status stored for the binding with b's target and
-// instance, or nil when the assignment has none.
-func storedStatus(stored *statev1.SessionDemand, b *statev1.Binding) *statev1.EntryStatus {
-	for _, have := range stored.GetBindings() {
-		if have.GetInstance() == b.GetInstance() && proto.Equal(withoutStatus(have), withoutStatus(b)) {
-			if have.GetStatus() == nil {
-				return nil
-			}
-			return proto.Clone(have.GetStatus()).(*statev1.EntryStatus)
-		}
-	}
-	return nil
-}
-
 func withoutStatus(b *statev1.Binding) *statev1.Binding {
 	c := proto.Clone(b).(*statev1.Binding)
 	c.Status = nil
 	return c
-}
-
-func (g *gate) synced(region string) bool {
-	r, ok := g.v.Regions[region]
-	return ok && r.Synced
-}
-
-func (g *gate) open(region string) bool {
-	r, ok := g.v.Regions[region]
-	return ok && r.Synced && !r.Stale
 }
 
 func depsTimeout(sess Session) uint32 {

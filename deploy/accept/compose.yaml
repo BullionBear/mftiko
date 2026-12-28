@@ -22,7 +22,7 @@ services:
       timeout: 3s
       retries: 30
 
-  # setup turns auth on, with the same roles state.AuthTables gives a deployment. The healthcheck
+  # setup turns auth on, with the same roles state.AuthRoles gives a deployment. The healthcheck
   # passes root's password (MFTIKO_ETCD_PASSWORD below): endpoint health is refused without it once
   # auth is on, and the flag is accepted while auth is still off.
   etcd:
@@ -40,29 +40,6 @@ services:
       - --log-level=warn
     volumes:
       - etcddata:/var/lib/etcd
-    healthcheck:
-      test: ["CMD", "/usr/local/bin/etcdctl", "--endpoints=http://127.0.0.1:2379", "--user=root:accept", "endpoint", "health"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-
-  # The second region (E10-19): only sts2 lives here, so stopping it is "one region is down" while
-  # every agent keeps running. Same auth as etcd.
-  etcd2:
-    image: gcr.io/etcd-development/etcd:v3.7.2
-    command:
-      - /usr/local/bin/etcd
-      - --name=accept2
-      - --data-dir=/var/lib/etcd/data
-      - --listen-client-urls=http://0.0.0.0:2379
-      - --advertise-client-urls=http://etcd2:2379
-      - --listen-peer-urls=http://127.0.0.1:2380
-      - --initial-advertise-peer-urls=http://127.0.0.1:2380
-      - --initial-cluster=accept2=http://127.0.0.1:2380
-      - --initial-cluster-state=new
-      - --log-level=warn
-    volumes:
-      - etcd2data:/var/lib/etcd
     healthcheck:
       test: ["CMD", "/usr/local/bin/etcdctl", "--endpoints=http://127.0.0.1:2379", "--user=root:accept", "endpoint", "health"]
       interval: 2s
@@ -134,5 +111,4 @@ services:
 volumes:
   pgdata:
   etcddata:
-  etcd2data:
   regdata:

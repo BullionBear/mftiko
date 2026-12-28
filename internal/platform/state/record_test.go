@@ -47,9 +47,9 @@ func mdKeys(inst string) (record, worker, ack string) {
 // lease. Closing the term revokes the session and the record goes with it; the rest stays (W7).
 func TestPutRecord(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "md-tw-1")
+	s, topo := onShared(t, "md-tw-1")
 	raw := s.Client(t)
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "md-tw-1")), PlaneMD, "md-tw-1", TermOptions{})
+	term := campaign(t, ctx, newStore(t, topo, as(t, topo, "md-tw-1")), PlaneMD, "md-tw-1", TermOptions{})
 	record, worker, ack := mdKeys("md-tw-1")
 
 	if err := term.PutRecord(ctx, "record"); err != nil {
@@ -94,8 +94,8 @@ func TestRecordGoesWithTheAgent(t *testing.T) {
 	s := etcdtest.Start(t) // a non-default session TTL
 	proxy := etcdtest.NewProxy(t, s)
 	raw := s.Client(t)
-	topo := Topology{Regions: map[string]Region{"tw": {Endpoints: proxy.Endpoints()}}, Instances: map[string]string{"td-tw-1": "tw"}}
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{SessionTTL: testSessionTTL})
+	topo := Topology{Endpoints: proxy.Endpoints(), Instances: map[string]string{"td-tw-1": "tw"}}
+	term := campaign(t, ctx, newStore(t, topo, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{SessionTTL: testSessionTTL})
 	record := AgentKey(PlaneTD, "td-tw-1")
 	worker := WorkerStatusKey(PlaneTD, "td-tw-1", WorkerHash("td/42"))
 	ack := TDAckKey("td-tw-1", "a1b2c3", 42)
@@ -132,11 +132,11 @@ func TestRecordGoesWithTheAgent(t *testing.T) {
 // acks the old agent wrote are still there.
 func TestRecordHandover(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "md-tw-1")
+	s, topo := onShared(t, "md-tw-1")
 	raw := s.Client(t)
 	record, _, ack := mdKeys("md-tw-1")
 
-	a := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "md-tw-1")), PlaneMD, "md-tw-1", TermOptions{ID: "a"})
+	a := campaign(t, ctx, newStore(t, topo, as(t, topo, "md-tw-1")), PlaneMD, "md-tw-1", TermOptions{ID: "a"})
 	if err := a.PutRecord(ctx, fmt.Sprint(a.Epoch())); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestRecordHandover(t *testing.T) {
 	if _, err := raw.Delete(ctx, a.election.Key()); err != nil { // as in TestSupersededByNewLeader
 		t.Fatal(err)
 	}
-	b := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "md-tw-1")), PlaneMD, "md-tw-1", TermOptions{ID: "b"})
+	b := campaign(t, ctx, newStore(t, topo, as(t, topo, "md-tw-1")), PlaneMD, "md-tw-1", TermOptions{ID: "b"})
 	if err := b.PutRecord(ctx, fmt.Sprint(b.Epoch())); err != nil {
 		t.Fatal(err)
 	}
@@ -165,9 +165,9 @@ func TestRecordHandover(t *testing.T) {
 // is no longer renewed once the term ends.
 func TestRecordGoesWithSupersededTerm(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := privateRegion(t, "sts-tw-1") // a non-default session TTL
+	s, topo := onPrivate(t, "sts-tw-1") // a non-default session TTL
 	raw := s.Client(t)
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "sts-tw-1")), PlaneSTS, "sts-tw-1", TermOptions{SessionTTL: testSessionTTL})
+	term := campaign(t, ctx, newStore(t, topo, as(t, topo, "sts-tw-1")), PlaneSTS, "sts-tw-1", TermOptions{SessionTTL: testSessionTTL})
 	record := AgentKey(PlaneSTS, "sts-tw-1")
 	if err := term.PutRecord(ctx, "record"); err != nil {
 		t.Fatal(err)
@@ -189,9 +189,9 @@ func TestRecordGoesWithSupersededTerm(t *testing.T) {
 // The session's lease is gone before the session notices: PutRecord ends the term as the session's loss would.
 func TestPutRecordLeaseGone(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{})
+	term := campaign(t, ctx, newStore(t, topo, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{})
 	if _, err := raw.Revoke(ctx, term.session.Lease()); err != nil {
 		t.Fatal(err)
 	}
@@ -203,19 +203,16 @@ func TestPutRecordLeaseGone(t *testing.T) {
 	}
 }
 
-// The controller's record lives in its home region, on its session there.
+// The controller's record lives on its session, like an agent's.
 func TestPutRecordController(t *testing.T) {
 	ctx := testCtx(t)
-	tw, jp, topo := twoServers(t)
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, ControllerInstance)), PlaneCtl, ControllerInstance, TermOptions{})
+	s, topo := onShared(t, ControllerInstance)
+	term := campaign(t, ctx, newStore(t, topo, as(t, topo, ControllerInstance)), PlaneCtl, ControllerInstance, TermOptions{})
 	if err := term.PutRecord(ctx, "record"); err != nil {
 		t.Fatal(err)
 	}
 	record := AgentKey(PlaneCtl, ControllerInstance)
-	if v, lease, ok := kvOf(t, ctx, tw.Client(t), record); !ok || v != "record" || lease != term.session.Lease() {
-		t.Fatalf("record in tw: %q on %x (present %v)", v, lease, ok)
-	}
-	if _, _, ok := kvOf(t, ctx, jp.Client(t), record); ok {
-		t.Fatal("record also in jp")
+	if v, lease, ok := kvOf(t, ctx, s.Client(t), record); !ok || v != "record" || lease != term.session.Lease() {
+		t.Fatalf("record: %q on %x (present %v)", v, lease, ok)
 	}
 }

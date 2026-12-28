@@ -185,18 +185,18 @@ func deployment(t *testing.T) *stack {
 	}
 
 	instances := map[string]state.Plane{"md1": state.PlaneMD, "td1": state.PlaneTD, "sts1": state.PlaneSTS}
-	topo := state.Topology{Regions: map[string]state.Region{"tw": {Endpoints: etcd.Endpoints()}}, Instances: map[string]string{"controller": "tw"}}
+	topo := state.Topology{Endpoints: etcd.Endpoints(), Instances: map[string]string{"controller": "tw"}}
 	for name := range instances {
 		topo.Instances[name] = "tw"
 	}
-	tables := must[map[string]state.AuthTable](t)(state.AuthTables(topo, instances))
+	roles := must[[]state.Role](t)(state.AuthRoles(topo, instances))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := state.EnsureAuth(ctx, etcd.Client(t), tables["tw"], etcdtest.Password); err != nil {
+	if err := state.EnsureAuth(ctx, etcd.Client(t), roles, etcdtest.Password); err != nil {
 		t.Fatal(err)
 	}
 	d.file("deployment.json", string(must[[]byte](t)(json.Marshal(map[string]any{
-		"regions": map[string]any{"tw": map[string]any{"endpoints": etcd.Endpoints()}}, "instances": topo.Instances, "planes": instances,
+		"endpoints": etcd.Endpoints(), "instances": topo.Instances, "planes": instances,
 	}))))
 
 	nats := must[*conform.NATS](t)(conform.StartNATS(natsdev.Options{MDInsts: []string{"md1"}}))

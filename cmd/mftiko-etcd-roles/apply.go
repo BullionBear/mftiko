@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,12 +21,12 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
-// runApply applies the tables to each region's cluster as root, with state.EnsureAuth (E12-D049). Auth must be on
+// runApply applies the roles to the store as root, with state.EnsureAuth (E12-D049). Auth must be on
 // already. secrets holds one file per user: root's password in "root", and each service user's in a file named like
 // the user. A user the cluster lacks gets the password in its file; with no file, a new one is generated and written
 // there first. A user the cluster has keeps its password: rotation is etcdctl user passwd (E12-D050). What the
-// cluster has beyond the table is listed, not removed. region "" is every region.
-func runApply(ctx context.Context, in, region, secrets string, stdin io.Reader, out io.Writer) error {
+// cluster has beyond them is listed, not removed.
+func runApply(ctx context.Context, in, secrets string, stdin io.Reader, out io.Writer) error {
 	if secrets == "" {
 		return errors.New("-secrets is required with -apply")
 	}
@@ -35,31 +34,15 @@ func runApply(ctx context.Context, in, region, secrets string, stdin io.Reader, 
 	if err != nil {
 		return err
 	}
-	tables, err := state.AuthTables(d.Topology, d.Planes)
+	roles, err := state.AuthRoles(d.Topology, d.Planes)
 	if err != nil {
 		return err
-	}
-	regions := slices.Sorted(maps.Keys(tables))
-	if region != "" {
-		if _, ok := tables[region]; !ok {
-			return fmt.Errorf("region %q is not in the deployment", region)
-		}
-		regions = []string{region}
 	}
 	rootPass, err := readSecret(secrets, state.UserRoot)
 	if err != nil {
 		return err
 	}
-	for _, r := range regions {
-		if err := applyRegion(ctx, tables[r], d.Regions[r].Endpoints, rootPass, secrets, out); err != nil {
-			return fmt.Errorf("region %s: %w", r, err)
-		}
-	}
-	return nil
-}
-
-func applyRegion(ctx context.Context, table state.AuthTable, endpoints []string, rootPass, secrets string, out io.Writer) error {
-	c, err := clientv3.New(clientv3.Config{Endpoints: endpoints, DialTimeout: state.DialTimeout,
+	c, err := clientv3.New(clientv3.Config{Endpoints: d.Endpoints, DialTimeout: state.DialTimeout,
 		Username: state.UserRoot, Password: rootPass, Logger: zap.NewNop()})
 	if err != nil {
 		return err
@@ -77,7 +60,8 @@ func applyRegion(ctx context.Context, table state.AuthTable, endpoints []string,
 	// Every password a new user needs is read or written before anything changes, so that a file that cannot be
 	// written stops the apply instead of leaving a user nobody knows the password of.
 	passwords := map[string]string{}
-	for _, u := range table.Users() {
+	for _, r := range roles {
+		u := r.Name
 		if slices.Contains(users.Users, u) {
 			continue
 		}
@@ -90,19 +74,19 @@ func applyRegion(ctx context.Context, table state.AuthTable, endpoints []string,
 		if made {
 			how = "generated into"
 		}
-		fmt.Fprintf(out, "# region %s: add user %s, password %s %s\n", table.Region, u, how, filepath.Join(secrets, u))
+		fmt.Fprintf(out, "# add user %s, password %s %s\n", u, how, filepath.Join(secrets, u))
 	}
-	if err := state.EnsureAuth(ctx, c, table, func(u string) string { return passwords[u] }); err != nil {
+	if err := state.EnsureAuth(ctx, c, roles, func(u string) string { return passwords[u] }); err != nil {
 		return err
 	}
-	return listExtra(ctx, c, table, out)
+	return listExtra(ctx, c, roles, out)
 }
 
-// listExtra prints what the cluster has beyond table: EnsureAuth never removes, so a role, user or permission the
+// listExtra prints what the cluster has beyond the table: EnsureAuth never removes, so a role, user or permission the
 // table no longer has stays until removed by hand (for a retired instance, -drop prints the commands).
-func listExtra(ctx context.Context, c *clientv3.Client, table state.AuthTable, out io.Writer) error {
+func listExtra(ctx context.Context, c *clientv3.Client, table []state.Role, out io.Writer) error {
 	want := map[string]state.Role{}
-	for _, r := range table.Roles {
+	for _, r := range table {
 		want[r.Name] = r
 	}
 	roles, err := c.RoleList(ctx)
@@ -115,7 +99,7 @@ func listExtra(ctx context.Context, c *clientv3.Client, table state.AuthTable, o
 		}
 		r, ok := want[name]
 		if !ok {
-			fmt.Fprintf(out, "# region %s: role %s is not in the table\n", table.Region, name)
+			fmt.Fprintf(out, "# role %s is not in the table\n", name)
 			continue
 		}
 		got, err := c.RoleGet(ctx, name)
@@ -125,7 +109,7 @@ func listExtra(ctx context.Context, c *clientv3.Client, table state.AuthTable, o
 		for _, p := range got.Perm {
 			have := state.Permission{Key: string(p.Key), RangeEnd: string(p.RangeEnd), Write: p.PermType == authpb.READWRITE}
 			if !slices.Contains(r.Permissions, have) {
-				fmt.Fprintf(out, "# region %s: role %s has %s, not in the table\n", table.Region, name, permString(have))
+				fmt.Fprintf(out, "# role %s has %s, not in the table\n", name, permString(have))
 			}
 		}
 	}
@@ -138,7 +122,7 @@ func listExtra(ctx context.Context, c *clientv3.Client, table state.AuthTable, o
 			continue
 		}
 		if _, ok := want[name]; !ok {
-			fmt.Fprintf(out, "# region %s: user %s is not in the table\n", table.Region, name)
+			fmt.Fprintf(out, "# user %s is not in the table\n", name)
 		}
 	}
 	return nil

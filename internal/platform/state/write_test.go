@@ -13,15 +13,15 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
-func TestRouteTxn(t *testing.T) {
-	topo := twoRegions()
+func TestCheckTxn(t *testing.T) {
+	topo := someInstances()
 	ctl := writeScope{plane: PlaneCtl, inst: ControllerInstance}
 	const sid, entry = "a1b2c3", "feed/trade.BinanceUM_Perp_BTCUSDT"
 	spec := SessionSpecKey("sts-tw-1", sid)
 	demand := SessionDemandKey("sts-tw-1", sid)
 	jpDemand := MDDemandKey("md-jp-1", sid, entry)
 	jpAck := MDAckKey("md-jp-1", sid, entry)
-	twAgent := AgentKey(PlaneMD, "md-tw-1") // another instance, same region
+	twAgent := AgentKey(PlaneMD, "md-tw-1") // another instance
 	put := func(k string) clientv3.Op { return clientv3.OpPut(k, "v") }
 	get := func(k string) clientv3.Op { return clientv3.OpGet(k) }
 
@@ -30,23 +30,23 @@ func TestRouteTxn(t *testing.T) {
 		cmps []clientv3.Cmp
 		then []clientv3.Op
 		els  []clientv3.Op
-		want string
 	}{
-		{"one put", nil, []clientv3.Op{put(jpDemand)}, nil, "jp"},
-		{"same region, two instances", []clientv3.Cmp{clientv3.Compare(clientv3.Version(spec), ">", 0)},
-			[]clientv3.Op{put(demand)}, []clientv3.Op{get(twAgent)}, "tw"},
+		{"one put", nil, []clientv3.Op{put(jpDemand)}, nil},
+		{"two instances", []clientv3.Cmp{clientv3.Compare(clientv3.Version(spec), ">", 0)},
+			[]clientv3.Op{put(demand)}, []clientv3.Op{get(twAgent)}},
+		{"instances of two regions", nil, []clientv3.Op{put(demand), put(jpDemand)}, nil},
 		{"demand and ack of one provider", []clientv3.Cmp{clientv3.Compare(clientv3.CreateRevision(jpAck), "=", 0)},
-			[]clientv3.Op{put(jpDemand)}, nil, "jp"},
+			[]clientv3.Op{put(jpDemand)}, nil},
 		{"prefix delete inside the instance", nil,
-			[]clientv3.Op{clientv3.OpDelete(DemandPrefix(PlaneMD, "md-jp-1")+sid+"/", clientv3.WithPrefix())}, nil, "jp"},
+			[]clientv3.Op{clientv3.OpDelete(DemandPrefix(PlaneMD, "md-jp-1")+sid+"/", clientv3.WithPrefix())}, nil},
 		{"whole instance", nil,
-			[]clientv3.Op{clientv3.OpGet(instPrefix(PlaneMD, "md-jp-1"), clientv3.WithPrefix())}, nil, "jp"},
+			[]clientv3.Op{clientv3.OpGet(instPrefix(PlaneMD, "md-jp-1"), clientv3.WithPrefix())}, nil},
 		{"nested txn", nil,
-			[]clientv3.Op{clientv3.OpTxn(nil, []clientv3.Op{put(demand)}, []clientv3.Op{get(spec)})}, nil, "tw"},
+			[]clientv3.Op{clientv3.OpTxn(nil, []clientv3.Op{put(demand)}, []clientv3.Op{get(spec)})}, nil},
 	}
 	for _, c := range ok {
-		if got, err := routeTxn(topo, ctl, c.cmps, c.then, c.els); err != nil || got != c.want {
-			t.Errorf("%s: %s, %v; want %s", c.name, got, err, c.want)
+		if err := checkTxn(topo, ctl, c.cmps, c.then, c.els); err != nil {
+			t.Errorf("%s: %v", c.name, err)
 		}
 	}
 
@@ -57,30 +57,25 @@ func TestRouteTxn(t *testing.T) {
 		els  []clientv3.Op
 		want error
 	}{
-		{"compare tw, write jp", []clientv3.Cmp{clientv3.Compare(clientv3.Version(spec), ">", 0)},
-			[]clientv3.Op{put(jpDemand)}, nil, ErrCrossCluster},
-		{"then tw, else jp", nil, []clientv3.Op{put(demand)}, []clientv3.Op{put(jpDemand)}, ErrCrossCluster},
-		{"jp inside a nested txn", nil,
-			[]clientv3.Op{clientv3.OpTxn(nil, []clientv3.Op{put(demand)}, []clientv3.Op{put(jpDemand)})}, nil, ErrCrossCluster},
 		{"range compare leaving the instance", []clientv3.Cmp{clientv3.Compare(clientv3.Version(spec), ">", 0).WithRange(Root + "/td/")},
-			[]clientv3.Op{put(demand)}, nil, ErrCrossCluster},
-		{"from-key delete", nil, []clientv3.Op{clientv3.OpDelete(demand, clientv3.WithFromKey())}, nil, ErrCrossCluster},
+			[]clientv3.Op{put(demand)}, nil, ErrBadRange},
+		{"from-key delete", nil, []clientv3.Op{clientv3.OpDelete(demand, clientv3.WithFromKey())}, nil, ErrBadRange},
 		{"range past the instance", nil,
-			[]clientv3.Op{clientv3.OpDelete(demand, clientv3.WithRange(Root+"/sts/sts-tw-2/"))}, nil, ErrCrossCluster},
+			[]clientv3.Op{clientv3.OpDelete(demand, clientv3.WithRange(Root+"/sts/sts-tw-2/"))}, nil, ErrBadRange},
 		{"no keys", nil, nil, nil, ErrBadKey},
 		{"key outside Root", nil, []clientv3.Op{put("/elsewhere")}, nil, ErrBadKey},
 		{"unknown instance", nil, []clientv3.Op{put(AgentKey(PlaneMD, "md-kr-1"))}, nil, ErrUnknownInstance},
 	}
 	for _, c := range bad {
-		if got, err := routeTxn(topo, ctl, c.cmps, c.then, c.els); !errors.Is(err, c.want) {
-			t.Errorf("%s: %s, %v; want %v", c.name, got, err, c.want)
+		if err := checkTxn(topo, ctl, c.cmps, c.then, c.els); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v; want %v", c.name, err, c.want)
 		}
 	}
 }
 
 // W1: each agent, and the controller, writes only the rows of PROTOCOL §3.1 whose writer it is.
 func TestWriteScope(t *testing.T) {
-	topo := twoRegions()
+	topo := someInstances()
 	for _, inst := range []string{"sts-tw-2", "md-tw-2", "td-tw-2", "ctl-tw-2"} {
 		topo.Instances[inst] = "tw"
 	}
@@ -254,7 +249,7 @@ func TestWriteScope(t *testing.T) {
 		name := fmt.Sprintf("%s/%s(incarnations=%v, record=%v)", c.scope.plane, c.scope.inst, c.scope.incarnations, c.scope.record)
 		for _, k := range c.writable {
 			for _, op := range []clientv3.Op{clientv3.OpPut(k, "v"), clientv3.OpDelete(k)} {
-				if _, err := routeTxn(topo, c.scope, nil, []clientv3.Op{op}, nil); err != nil {
+				if err := checkTxn(topo, c.scope, nil, []clientv3.Op{op}, nil); err != nil {
 					t.Errorf("%s: %s refused: %v", name, k, err)
 				}
 			}
@@ -266,12 +261,12 @@ func TestWriteScope(t *testing.T) {
 				"nested": clientv3.OpTxn(nil, nil, []clientv3.Op{clientv3.OpPut(k, "v")}),
 			}
 			for kind, op := range ops {
-				if _, err := routeTxn(topo, c.scope, nil, []clientv3.Op{op}, nil); !errors.Is(err, ErrNotWriter) {
+				if err := checkTxn(topo, c.scope, nil, []clientv3.Op{op}, nil); !errors.Is(err, ErrNotWriter) {
 					t.Errorf("%s: %s %s: %v, want ErrNotWriter", name, kind, k, err)
 				}
 			}
 			// Reading it is fine.
-			if _, err := routeTxn(topo, c.scope, []clientv3.Cmp{clientv3.Compare(clientv3.Version(k), ">", 0)},
+			if err := checkTxn(topo, c.scope, []clientv3.Cmp{clientv3.Compare(clientv3.Version(k), ">", 0)},
 				[]clientv3.Op{clientv3.OpGet(k)}, nil); err != nil {
 				t.Errorf("%s: reading %s: %v", name, k, err)
 			}
@@ -281,7 +276,7 @@ func TestWriteScope(t *testing.T) {
 	// Ranged deletes: within one writable prefix only; exact keys take no range.
 	rangeDel := func(scope writeScope) func(key string, opts ...clientv3.OpOption) error {
 		return func(key string, opts ...clientv3.OpOption) error {
-			_, err := routeTxn(topo, scope, nil, []clientv3.Op{clientv3.OpDelete(key, opts...)}, nil)
+			err := checkTxn(topo, scope, nil, []clientv3.Op{clientv3.OpDelete(key, opts...)}, nil)
 			return err
 		}
 	}
@@ -343,14 +338,14 @@ func TestSupersededWritesFail(t *testing.T) {
 		}},
 	}
 	insts := []string{"md-tw-1", "md-tw-2", "md-tw-3", "md-tw-4", "md-tw-5"}
-	s, topo := singleRegion(t, insts...)
+	s, topo := onShared(t, insts...)
 	raw := s.Client(t)
 
 	for i, w := range writes {
 		t.Run(w.name, func(t *testing.T) {
 			ctx := testCtx(t)
 			inst := insts[i] // a fresh instance per case: its writer key is bumped for good
-			cl := newClusters(t, topo, nil, as(t, topo, inst))
+			cl := newStore(t, topo, as(t, topo, inst))
 			term := campaign(t, ctx, cl, PlaneMD, inst, TermOptions{})
 			key := WorkerStatusKey(PlaneMD, inst, WorkerHash("md/BinanceUM/default/1"))
 			if _, err := raw.Put(ctx, key, "orig"); err != nil {
@@ -385,9 +380,6 @@ func TestSupersededWritesFail(t *testing.T) {
 					t.Fatalf("%s after the term ended: %v", again.name, err)
 				}
 			}
-			if _, err := term.Fence(ctx, "tw"); !errors.Is(err, ErrSuperseded) {
-				t.Fatalf("Fence after the term ended: %v", err)
-			}
 		})
 	}
 }
@@ -397,18 +389,18 @@ func TestSupersededWritesFail(t *testing.T) {
 // reaches etcd and is refused by the server-side fence alone.
 func TestSupersededByNewLeader(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
 	key := WorkerStatusKey(PlaneTD, "td-tw-1", WorkerHash("td/42"))
 
-	a := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{ID: "a"})
+	a := campaign(t, ctx, newStore(t, topo, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{ID: "a"})
 	if err := a.Put(ctx, key, "a"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := raw.Delete(ctx, a.election.Key()); err != nil {
 		t.Fatal(err)
 	}
-	b := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{ID: "b"})
+	b := campaign(t, ctx, newStore(t, topo, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{ID: "b"})
 	if b.Epoch() != a.Epoch()+1 {
 		t.Fatalf("epochs a=%d b=%d", a.Epoch(), b.Epoch())
 	}
@@ -437,11 +429,11 @@ func TestSupersededByNewLeader(t *testing.T) {
 // The other order: A's lease goes and A notices first. A stops writing on its own, before etcd is asked.
 func TestSessionLostThenNewLeader(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := privateRegion(t, "td-tw-1") // a non-default session TTL
+	s, topo := onPrivate(t, "td-tw-1") // a non-default session TTL
 	raw := s.Client(t)
 	key := WorkerStatusKey(PlaneTD, "td-tw-1", WorkerHash("td/42"))
 
-	a := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{ID: "a", SessionTTL: testSessionTTL})
+	a := campaign(t, ctx, newStore(t, topo, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{ID: "a", SessionTTL: testSessionTTL})
 	if err := a.Put(ctx, key, "a"); err != nil {
 		t.Fatal(err)
 	}
@@ -449,7 +441,7 @@ func TestSessionLostThenNewLeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitDone(t, a, 15*time.Second)
-	b := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{ID: "b"})
+	b := campaign(t, ctx, newStore(t, topo, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{ID: "b"})
 	if err := b.Put(ctx, key, "b"); err != nil {
 		t.Fatal(err)
 	}
@@ -463,9 +455,9 @@ func TestSessionLostThenNewLeader(t *testing.T) {
 
 func TestWrites(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "sts-tw-1")
+	s, topo := onShared(t, "sts-tw-1")
 	raw := s.Client(t)
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "sts-tw-1")), PlaneSTS, "sts-tw-1", TermOptions{})
+	term := campaign(t, ctx, newStore(t, topo, as(t, topo, "sts-tw-1")), PlaneSTS, "sts-tw-1", TermOptions{})
 	status := SessionStatusKey("sts-tw-1", "a1b2c3")
 	other := WorkerStatusKey(PlaneSTS, "sts-tw-1", WorkerHash("a1b2c3"))
 
@@ -558,80 +550,11 @@ func TestWrites(t *testing.T) {
 	}
 }
 
-func TestWritesTwoRegions(t *testing.T) {
-	ctx := testCtx(t)
-	tw, jp, topo := twoServers(t)
-	rawTW, rawJP := tw.Client(t), jp.Client(t)
-	spec := SessionSpecKey("sts-tw-1", "a1b2c3")
-	jpDemand := MDDemandKey("md-jp-1", "a1b2c3", "feed/trade.BinanceUM_Perp_BTCUSDT")
-
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, ControllerInstance)), PlaneCtl, ControllerInstance, TermOptions{})
-
-	// Cross-cluster: refused before any I/O, nothing written, jp not even fenced, term goes on.
-	_, err := term.Txn(ctx,
-		[]clientv3.Cmp{clientv3.Compare(clientv3.CreateRevision(spec), "=", 0)},
-		[]clientv3.Op{clientv3.OpPut(jpDemand, "demand")}, nil)
-	if !errors.Is(err, ErrCrossCluster) {
-		t.Fatalf("cross-cluster Txn: %v", err)
-	}
-	for _, key := range []string{spec, jpDemand} {
-		if kvs := mustGet(t, ctx, rawTW, key).Kvs; len(kvs) != 0 {
-			t.Fatalf("%s written in tw", key)
-		}
-	}
-	for _, key := range []string{spec, jpDemand, WriterKey(PlaneCtl, ControllerInstance)} {
-		if kvs := mustGet(t, ctx, rawJP, key).Kvs; len(kvs) != 0 {
-			t.Fatalf("%s written in jp", key)
-		}
-	}
-	if !running(term) {
-		t.Fatalf("a cross-cluster refusal ended the term: %v", term.Err())
-	}
-
-	// The controller writes a TW session's JP demand into JP's cluster, bound to no lease (PROTOCOL §3.3).
-	if err := term.Put(ctx, jpDemand, "demand"); err != nil {
-		t.Fatal(err)
-	}
-	kvs := mustGet(t, ctx, rawJP, jpDemand).Kvs
-	if len(kvs) != 1 || kvs[0].Lease != 0 {
-		t.Fatalf("jp demand entry: %v", kvs)
-	}
-	if kvs := mustGet(t, ctx, rawTW, jpDemand).Kvs; len(kvs) != 0 {
-		t.Fatal("jp demand entry also in tw")
-	}
-	if kvs := mustGet(t, ctx, rawJP, WriterKey(PlaneCtl, ControllerInstance)).Kvs; len(kvs) != 1 {
-		t.Fatal("jp writer key not acquired by the first jp write")
-	}
-
-	// An MD agent in tw writes nothing in jp: no key there is its to write (W1).
-	allowed, _ := AgentRegions(topo, PlaneMD, "md-tw-1")
-	md := campaign(t, ctx, newClusters(t, topo, allowed, as(t, topo, "md-tw-1")), PlaneMD, "md-tw-1", TermOptions{})
-	if err := md.Put(ctx, MDAckKey("md-jp-1", "a1b2c3", "feed/x"), "READY"); !errors.Is(err, ErrNotWriter) {
-		t.Fatalf("MD agent in tw writing jp's ack: %v", err)
-	}
-	if !running(md) {
-		t.Fatalf("a refused write ended the term: %v", md.Err())
-	}
-
-	// A key the controller may write, in a region its Clusters may not reach: refused by Clusters. The next
-	// controller campaigns once this one is gone.
-	if err := term.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
-	twOnly := campaign(t, ctx, newClusters(t, topo, []string{"tw"}, as(t, topo, ControllerInstance)), PlaneCtl, ControllerInstance, TermOptions{})
-	if err := twOnly.Put(ctx, MDDemandKey("md-jp-1", "a1b2c3", "feed/x"), "demand"); !errors.Is(err, ErrRegionNotAllowed) {
-		t.Fatalf("controller limited to tw writing a jp demand: %v", err)
-	}
-	if !running(twOnly) {
-		t.Fatalf("a refused region ended the term: %v", twOnly.Err())
-	}
-}
-
 // The reviewer's reproductions: a term can neither forge another agent's writer key nor wipe its own fencing
 // and incarnation keys.
 func TestWriteAPICannotTouchFencing(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "sts-tw-1", "md-tw-1", "td-tw-1")
+	s, topo := onShared(t, "sts-tw-1", "md-tw-1", "td-tw-1")
 	raw := s.Client(t)
 	snapshot := func(prefix string) map[string]int64 {
 		t.Helper()
@@ -646,9 +569,9 @@ func TestWriteAPICannotTouchFencing(t *testing.T) {
 		return m
 	}
 
-	md := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "md-tw-1")), PlaneMD, "md-tw-1", TermOptions{})
-	sts := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "sts-tw-1")), PlaneSTS, "sts-tw-1", TermOptions{})
-	td := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{})
+	md := campaign(t, ctx, newStore(t, topo, as(t, topo, "md-tw-1")), PlaneMD, "md-tw-1", TermOptions{})
+	sts := campaign(t, ctx, newStore(t, topo, as(t, topo, "sts-tw-1")), PlaneSTS, "sts-tw-1", TermOptions{})
+	td := campaign(t, ctx, newStore(t, topo, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{})
 	inc := loadIncarnations(t, ctx, td)
 	next(t, ctx, inc, "td/42", 1)
 

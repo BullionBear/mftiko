@@ -212,8 +212,8 @@ func ackKey(i int) string {
 }
 
 func TestNewMirrorArgs(t *testing.T) {
-	_, topo := singleRegion(t, "td-tw-1")
-	r, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	_, topo := onShared(t, "td-tw-1")
+	r, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,9 +231,9 @@ func TestNewMirrorArgs(t *testing.T) {
 
 func TestMirrorListThenWatch(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	r, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	r, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,9 +295,9 @@ func TestMirrorListThenWatch(t *testing.T) {
 // prefix changes between pages.
 func TestMirrorListIsOneRevision(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	direct, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	direct, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,9 +338,9 @@ func TestMirrorListIsOneRevision(t *testing.T) {
 // A compaction between pages makes the next page's revision unavailable: the list starts over.
 func TestMirrorCompactedMidList(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	direct, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	direct, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,8 +375,8 @@ func proxied(t *testing.T) (*etcdtest.Server, *etcdtest.Proxy, *clientv3.Client,
 	t.Helper()
 	s := shared.Take(t)
 	p := etcdtest.NewProxy(t, s)
-	topo := Topology{Regions: map[string]Region{"tw": {Endpoints: p.Endpoints()}}, Instances: map[string]string{"td-tw-1": "tw"}}
-	r, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	topo := Topology{Endpoints: p.Endpoints(), Instances: map[string]string{"td-tw-1": "tw"}}
+	r, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,9 +445,9 @@ func TestMirrorReconnects(t *testing.T) {
 // etcd itself restarts: same data, same endpoint. The mirror carries on and sees writes made afterwards.
 func TestMirrorServerRestart(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := privateRegion(t, "td-tw-1")
+	s, topo := onPrivate(t, "td-tw-1")
 	raw := s.Client(t)
-	r, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	r, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,9 +465,9 @@ func TestMirrorServerRestart(t *testing.T) {
 // Keys bound to a lease disappear when it expires: a delete the mirror must see like any other.
 func TestMirrorLeaseExpiry(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	r, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	r, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,13 +496,13 @@ func TestMirrorLeaseExpiry(t *testing.T) {
 
 func TestMirrorRunExits(t *testing.T) {
 	ctx := testCtx(t)
-	_, topo := singleRegion(t, "td-tw-1")
-	cl, err := NewClusters(topo, nil, as(t, topo, UserAPI))
+	_, topo := onShared(t, "td-tw-1")
+	cl, err := NewStore(topo, as(t, topo, UserAPI))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cl.Close()
-	r, err := cl.Reader("tw")
+	r, err := cl.Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,14 +525,14 @@ func TestMirrorRunExits(t *testing.T) {
 		t.Fatalf("Run took %s to return after cancel", d)
 	}
 
-	// The client closed under a live ctx: Run gives up with ErrClustersClosed instead of retrying forever.
+	// The client closed under a live ctx: Run gives up with ErrStoreClosed instead of retrying forever.
 	m2, _ := NewMirror(r, TDAckPrefix("td-tw-1"), MirrorOptions{})
 	go func() { done <- m2.Run(ctx) }()
 	<-m2.Synced()
 	cl.Close()
 	select {
 	case err := <-done:
-		if !errors.Is(err, ErrClustersClosed) {
+		if !errors.Is(err, ErrStoreClosed) {
 			t.Fatalf("Run after Clusters.Close: %v", err)
 		}
 	case <-time.After(30 * time.Second):
@@ -879,9 +879,9 @@ func (b *breakableReader) watchStarts() []int64 {
 // what changed in between arrives through the new watch.
 func TestMirrorRewatchesAfterBrokenWatch(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	direct, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	direct, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -917,8 +917,8 @@ func TestMirrorClusterReplaced(t *testing.T) {
 	b := etcdtest.Start(t)
 	rawB := b.Client(t)
 	// B is a cluster of the same deployment: it has the same users and roles.
-	topoB := Topology{Regions: map[string]Region{"tw": {Endpoints: b.Endpoints()}}, Instances: map[string]string{"td-tw-1": "tw"}}
-	if _, err := as(t, topoB, UserAPI)("tw", b.Endpoints()); err != nil {
+	topoB := Topology{Endpoints: b.Endpoints(), Instances: map[string]string{"td-tw-1": "tw"}}
+	if _, err := as(t, topoB, UserAPI)(b.Endpoints()); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 20 {
@@ -944,9 +944,9 @@ func TestMirrorClusterReplaced(t *testing.T) {
 // The cluster is rebuilt from nothing: same cluster ID, revisions start over. The probe sees the revision go back.
 func TestMirrorClusterRebuilt(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := privateRegion(t, "td-tw-1")
+	s, topo := onPrivate(t, "td-tw-1")
 	raw := s.Client(t)
-	r, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	r, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -958,7 +958,7 @@ func TestMirrorClusterRebuilt(t *testing.T) {
 
 	s.Rebuild(t)
 	// Users and roles went with the data: put them back, as deployment would for a rebuilt cluster.
-	if _, err := as(t, topo, UserAPI)("tw", s.Endpoints()); err != nil {
+	if _, err := as(t, topo, UserAPI)(s.Endpoints()); err != nil {
 		t.Fatal(err)
 	}
 	mustPut(t, ctx, raw, ackKey(3), "new")
@@ -978,9 +978,9 @@ const restoreBump = RestoreMargin
 // that has seen all of it. Its probe never runs: only the watch can tell the mirror the history changed.
 func restoredHistory(t *testing.T, ctx context.Context) (*etcdtest.Server, *clientv3.Client, *Mirror, string) {
 	t.Helper()
-	s, topo := privateRegion(t, "td-tw-1")
+	s, topo := onPrivate(t, "td-tw-1")
 	raw := s.Client(t)
-	r, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	r, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1094,9 +1094,9 @@ func TestMirrorLastContact(t *testing.T) {
 
 func TestMirrorWaitRev(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	r, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	r, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1125,9 +1125,9 @@ func TestMirrorWaitRev(t *testing.T) {
 // revision, and what was written meanwhile arrives.
 func TestMirrorStalledWatch(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	direct, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	direct, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1199,9 +1199,9 @@ func writeUntil(t *testing.T, ctx context.Context, raw *clientv3.Client, stop <-
 // watch at its next probe, while one that counts from the confirmation (less than the window ago) does not.
 func TestMirrorSlowWatchCreation(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	direct, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	direct, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1321,9 +1321,9 @@ func (h *heldReader) Watch(ctx context.Context, key string, opts ...clientv3.OpO
 // A watch etcd never confirms is reopened once the create timeout has passed, not before.
 func TestMirrorWatchNeverCreated(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	direct, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	direct, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1348,9 +1348,9 @@ func TestMirrorWatchNeverCreated(t *testing.T) {
 // must stay fresh, and neither watch may be reopened as stalled.
 func TestMirrorQuietSharedStream(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	r, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	r, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1429,9 +1429,9 @@ func (c *countGets) Get(ctx context.Context, key string, opts ...clientv3.OpOpti
 // revision is below the copy's by the time it answers. That is not a cluster going back: no relist.
 func TestMirrorProbeUnderLoad(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	direct, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	direct, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1549,9 +1549,9 @@ func TestMirrorQuietAfterReconnect(t *testing.T) {
 // reopened, and the copy catches up.
 func TestMirrorLaggingMember(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	direct, err := newClusters(t, topo, nil, as(t, topo, UserAPI)).Reader("tw")
+	direct, err := newStore(t, topo, as(t, topo, UserAPI)).Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -26,12 +26,12 @@ func gateSpec(timeout uint32) *sessionv1.SessionSpec {
 	}
 }
 
-func gateStack(t *testing.T) (context.Context, map[string]*etcdtest.Server, state.Topology, map[string]state.Plane) {
+func gateStack(t *testing.T) (context.Context, *etcdtest.Server, state.Topology, map[string]state.Plane) {
 	t.Helper()
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw")
+	srv := etcdtest.Start(t)
 	topo := state.Topology{
-		Regions: map[string]state.Region{"tw": {Endpoints: servers["tw"].Endpoints()}},
+		Endpoints: srv.Endpoints(),
 		Instances: map[string]string{
 			state.ControllerInstance: "tw",
 			"sts-tw-1":               "tw",
@@ -39,19 +39,19 @@ func gateStack(t *testing.T) (context.Context, map[string]*etcdtest.Server, stat
 		},
 	}
 	planes := map[string]state.Plane{"sts-tw-1": state.PlaneSTS, "md-tw-1": state.PlaneMD}
-	applyPlanes(t, ctx, topo, planes, servers)
-	return ctx, servers, topo, planes
+	applyPlanes(t, ctx, topo, planes, srv)
+	return ctx, srv, topo, planes
 }
 
 func startGate(t *testing.T, resync time.Duration) (context.Context, *etcdtest.Server, *Controller) {
 	t.Helper()
-	ctx, servers, topo, planes := gateStack(t)
+	ctx, srv, topo, planes := gateStack(t)
 	cfg := config(topo, strings.ReplaceAll(t.Name(), "/", "_"), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = resync
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
-	waitFresh(t, c, "tw")
-	return ctx, servers["tw"], c
+	waitFresh(t, c)
+	return ctx, srv, c
 }
 
 func gateSessionKey(id string) string { return state.SessionDemandKey("sts-tw-1", id) }
@@ -273,8 +273,7 @@ func TestGateDepsTimeoutWakesBeforeResync(t *testing.T) {
 }
 
 func TestGateTimeoutHandoff(t *testing.T) {
-	ctx, servers, topo, planes := gateStack(t)
-	srv := servers["tw"]
+	ctx, srv, topo, planes := gateStack(t)
 	const id = deriveSess
 	spec := gateSpec(60)
 	specKey := state.SessionSpecKey("sts-tw-1", id)
@@ -394,99 +393,5 @@ func TestGateSpecDeleted(t *testing.T) {
 	})
 	if _, ok := kvOf(t, ctx, srv, demandKey); !ok {
 		t.Fatal("ending deleted the demand entry")
-	}
-}
-
-func TestGateStaleReadyDoesNotStart(t *testing.T) {
-	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	proxy := etcdtest.NewProxy(t, servers["jp"])
-	topo, planes := mixedTopo(servers)
-	topo.Regions["jp"] = state.Region{Endpoints: proxy.Endpoints()}
-	applyPlanes(t, ctx, topo, planes, servers)
-	cfg := config(topo, t.Name(), testLog(t))
-	cfg.Planes = planes
-	cfg.StaleAfter = time.Second
-	cfg.Resync = 50 * time.Millisecond
-	cfg.Mirror = state.MirrorOptions{
-		ProbeInterval: 100 * time.Millisecond,
-		MinBackoff:    50 * time.Millisecond,
-		MaxBackoff:    200 * time.Millisecond,
-	}
-	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
-	waitFresh(t, c, "tw")
-	waitFresh(t, c, "jp")
-
-	const id = deriveSess
-	twFeed := "trade.BinanceUM_Perp_BTCUSDT"
-	jpFeed := "book.BinanceUM_Perp_ETHUSDT"
-	spec := &sessionv1.SessionSpec{
-		Name: "s", DesiredState: sessionv1.DesiredState_DESIRED_STATE_RUNNING, DepsTimeoutS: 3600,
-		Feeds: []*sessionv1.FeedDecl{
-			{Feed: twFeed, MdInstance: "md-tw-1"},
-			{Feed: jpFeed, MdInstance: "md-jp-1"},
-		},
-	}
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", id), spec)
-	twAck := state.MDAckKey("md-tw-1", id, "feed/"+twFeed)
-	jpAck := state.MDAckKey("md-jp-1", id, "feed/"+jpFeed)
-	sessKey := state.SessionDemandKey("sts-tw-1", id)
-	until(t, 20*time.Second, "assignment is waiting on both feeds", func() error {
-		d, _, ok := readGate(t, ctx, servers["tw"], id)
-		if !ok || d.GetStart() || len(d.GetBindings()) != 2 {
-			return fmt.Errorf("%+v", d)
-		}
-		return nil
-	})
-	putProto(t, ctx, servers["jp"], jpAck, &statev1.EntryStatus{
-		State: statev1.EntryState_ENTRY_STATE_READY, Reason: "jp",
-	})
-	until(t, 20*time.Second, "the fresh jp ack is copied and does not start alone", func() error {
-		d, _, ok := readGate(t, ctx, servers["tw"], id)
-		if !ok || d.GetStart() || d.GetBindings()[1].GetStatus().GetReason() != "jp" {
-			return fmt.Errorf("%+v", d)
-		}
-		return nil
-	})
-
-	proxy.Cut()
-	waitStable(t, c, "jp", func(r controller.Region) bool {
-		return r.Synced && r.Stale
-	}, "jp is stale")
-	putProto(t, ctx, servers["tw"], twAck, &statev1.EntryStatus{
-		State: statev1.EntryState_ENTRY_STATE_READY, Reason: "tw",
-	})
-	until(t, 20*time.Second, "a stale ready does not release start", func() error {
-		if !c.View().Regions["jp"].Stale {
-			return errors.New("jp went fresh")
-		}
-		d, _, ok := readGate(t, ctx, servers["tw"], id)
-		if !ok || d.GetStart() || d.GetDesired() != sessionv1.DesiredState_DESIRED_STATE_RUNNING ||
-			d.GetEndReason() != "" || d.GetBindings()[0].GetStatus().GetReason() != "tw" ||
-			d.GetBindings()[1].GetStatus().GetReason() != "jp" {
-			return fmt.Errorf("%+v", d)
-		}
-		return nil
-	})
-	settled(t, c)
-	d, _, ok := readGate(t, ctx, servers["tw"], id)
-	if !ok || d.GetStart() || d.GetEndReason() != "" {
-		t.Fatalf("stale ready started the session %+v", d)
-	}
-
-	proxy.Restore()
-	until(t, 20*time.Second, "both fresh readies release start", func() error {
-		r := c.View().Regions["jp"]
-		if !r.Synced || r.Stale {
-			return fmt.Errorf("jp %+v", r)
-		}
-		got, _, ok := readGate(t, ctx, servers["tw"], id)
-		if !ok || !got.GetStart() || got.GetDesired() != sessionv1.DesiredState_DESIRED_STATE_RUNNING {
-			return fmt.Errorf("%+v", got)
-		}
-		return nil
-	})
-	if _, ok := kvOf(t, ctx, servers["tw"], sessKey); !ok {
-		t.Fatal("assignment disappeared")
 	}
 }

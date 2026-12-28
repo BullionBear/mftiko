@@ -7,7 +7,6 @@ import (
 	"math"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
@@ -20,7 +19,6 @@ const DefaultSessionTTL = 15 * time.Second
 
 const (
 	epochAttempts  = 5               // epoch bumps tried before giving up (PROTOCOL §3.2 W2 step 2)
-	writerAttempts = 3               // writer acquisitions tried when the key vanishes in between
 	cleanupTimeout = 5 * time.Second // resign and revoke after a failed Campaign
 )
 
@@ -34,15 +32,12 @@ type TermOptions struct {
 
 // termHooks let tests act at points no real interleaving can be made to hit reliably. Nil outside tests.
 type termHooks struct {
-	// writerTxn may replace the outcome of a writer-key txn in region, e.g. drop the reply of a put that applied.
-	writerTxn func(region string, resp *clientv3.TxnResponse, err error) (*clientv3.TxnResponse, error)
 	// beforeEpochTxn runs between reading the epoch and the bump txn, attempt counting from 0.
 	beforeEpochTxn func(t *Term, attempt int)
 }
 
-// Term is this process's tenure as the agent of one (plane, instance): the election it won, the epoch E it
-// got, and the writer key it holds in each cluster it writes to (PROTOCOL §3.2 W2). Every write goes through
-// a Term and is conditioned on that cluster's writer key.
+// Term is this process's tenure as the agent of one (plane, instance): the election it won, the epoch E it got, and the
+// writer key it holds (PROTOCOL §3.2 W2). Every write goes through a Term and is conditioned on the writer key.
 //
 // A term ends once, for the first of: the keepalive deadline or the election session is lost (ErrSessionLost,
 // E01-D013, E01-D014), a writer key shows a newer epoch (ErrSuperseded), or Close (ErrClosed). From then on Done
@@ -51,12 +46,11 @@ type termHooks struct {
 //
 // Safe for concurrent use.
 type Term struct {
-	cl    *Clusters
-	plane Plane
-	inst  string
-	home  string // the region of inst: where the election and the epoch live
-	epoch int64
-	val   string // formatEpoch(epoch), the writer key's value
+	st        *Store
+	plane     Plane
+	inst      string
+	epoch     int64
+	writerRev int64 // R, the writer key's mod_revision after this term's put
 
 	session  *concurrency.Session
 	election *concurrency.Election
@@ -66,29 +60,19 @@ type Term struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	mu     sync.Mutex
-	err    error             // the first cause; set under mu before done is closed
-	fences map[string]*fence // region -> writer key held there
+	mu  sync.Mutex
+	err error // the first cause; set under mu before done is closed
 
 	closeOnce sync.Once
 	closeErr  error
 }
 
-// fence is the writer key this term holds in one cluster.
-type fence struct {
-	sem     chan struct{} // one slot, held while acquiring, so one term never races itself for the key
-	rev     atomic.Int64  // R, the writer key's mod_revision after our put; 0 until acquired
-	unknown bool          // under sem: a put of our epoch was sent here and no reply said whether it applied
-}
-
-// Campaign blocks until this process leads (plane, inst) in its home region (PROTOCOL §3.2 W2 steps 1-2), then
-// increments the persisted epoch and returns the Term. The home region is Topology.RegionOf(inst) and must be
-// allowed. The writer key in the home region is acquired before Campaign returns (W2 step 3); other regions on
-// first use (Fence).
+// Campaign blocks until this process leads (plane, inst), then increments the persisted epoch, takes the writer key and
+// returns the Term (PROTOCOL §3.2 W2 steps 1-3).
 //
 // ctx bounds the campaign only; the term outlives it. On error nothing is held: the candidacy is withdrawn and
 // the session's lease revoked.
-func Campaign(ctx context.Context, cl *Clusters, p Plane, inst string, opt TermOptions) (*Term, error) {
+func Campaign(ctx context.Context, st *Store, p Plane, inst string, opt TermOptions) (*Term, error) {
 	if !p.valid() {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownPlane, p)
 	}
@@ -106,11 +90,10 @@ func Campaign(ctx context.Context, cl *Clusters, p Plane, inst string, opt TermO
 		ttl = DefaultSessionTTL
 	}
 	secs := int64((ttl + time.Second - 1) / time.Second)
-	home, err := cl.topo.RegionOf(inst)
-	if err != nil {
+	if _, err := st.topo.RegionOf(inst); err != nil {
 		return nil, err
 	}
-	cli, err := cl.client(ctx, home)
+	cli, err := st.client(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -148,12 +131,11 @@ func Campaign(ctx context.Context, cl *Clusters, p Plane, inst string, opt TermO
 	}
 
 	t := &Term{
-		cl: cl, plane: p, inst: inst, home: home,
+		st: st, plane: p, inst: inst,
 		session:  sess,
 		election: concurrency.NewElection(sess, ElectionPrefix(p, inst)),
 		hooks:    opt.hooks,
 		done:     make(chan struct{}),
-		fences:   map[string]*fence{},
 	}
 	t.ctx, t.cancel = context.WithCancel(context.Background())
 	go t.watchSession(ka, grantAt, lease.TTL)
@@ -168,7 +150,7 @@ func Campaign(ctx context.Context, cl *Clusters, p Plane, inst string, opt TermO
 	return t, nil
 }
 
-// start runs W2 steps 1-3 in the home region.
+// start runs W2 steps 1-3.
 func (t *Term) start(ctx context.Context, cli *clientv3.Client, id string) error {
 	bctx, release := t.bind(ctx)
 	defer release()
@@ -178,8 +160,8 @@ func (t *Term) start(ctx context.Context, cli *clientv3.Client, id string) error
 	if err := t.bumpEpoch(bctx, cli); err != nil {
 		return t.cause(err)
 	}
-	if _, err := t.Fence(ctx, t.home); err != nil {
-		return err
+	if err := t.fence(bctx, cli); err != nil {
+		return t.cause(err)
 	}
 	return t.Err()
 }
@@ -218,7 +200,7 @@ func (t *Term) bumpEpoch(ctx context.Context, cli *clientv3.Client) error {
 			return fmt.Errorf("state: bump epoch %s: %w", key, err)
 		}
 		if resp.Succeeded {
-			t.epoch, t.val = e, formatEpoch(e)
+			t.epoch = e
 			return nil
 		}
 		if kvs := resp.Responses[0].GetResponseRange().GetKvs(); len(kvs) == 0 || kvs[0].CreateRevision != t.election.Rev() {
@@ -229,105 +211,41 @@ func (t *Term) bumpEpoch(ctx context.Context, cli *clientv3.Client) error {
 	return fmt.Errorf("%w: %s changed %d times while being bumped", ErrSuperseded, key, epochAttempts)
 }
 
-// Fence acquires (once per region, cached) the writer key in that region's cluster (W2 step 3) and returns its rev R.
-// If the writer key already holds an epoch at least E, the term ends with ErrSuperseded.
-func (t *Term) Fence(ctx context.Context, region string) (int64, error) {
-	if err := t.Err(); err != nil {
-		return 0, err
-	}
-	cli, err := t.cl.client(ctx, region)
-	if err != nil {
-		return 0, err
-	}
-	t.mu.Lock()
-	f := t.fences[region]
-	if f == nil {
-		f = &fence{sem: make(chan struct{}, 1)}
-		t.fences[region] = f
-	}
-	t.mu.Unlock()
-	if r := f.rev.Load(); r != 0 {
-		return r, nil
-	}
-
-	// Another call may be acquiring this region, possibly stuck on an unreachable cluster: wait for it only as
-	// long as ctx and the term allow.
-	if err := t.lock(ctx, f.sem, "fence "+region); err != nil {
-		return 0, err
-	}
-	defer func() { <-f.sem }()
-	if r := f.rev.Load(); r != 0 {
-		return r, nil
-	}
-	if err := t.Err(); err != nil {
-		return 0, err
-	}
-	bctx, release := t.bind(ctx)
-	defer release()
-	rev, err := t.acquire(bctx, cli, region, f)
-	if errors.Is(err, ErrSuperseded) {
-		t.end(err)
-		return 0, t.Err() // the first cause, if the term had ended meanwhile
-	}
-	if err != nil {
-		return 0, t.cause(err)
-	}
-	f.rev.Store(rev)
-	return rev, nil
-}
-
-// acquire puts E into the writer key if it is absent or holds a smaller epoch. etcd fails a Value compare on a
-// missing key, hence two txns.
+// fence is W2 step 3: put E into the writer key if the key is absent or holds a smaller epoch, and remember the revision
+// R of that put. etcd fails a Value compare on a missing key, hence two txns.
 //
-// A writer key that already holds exactly E is taken over only if this term sent a put here whose outcome it
-// never learned (the call failed after sending): then it is our own write. Otherwise it is another term's, and
-// it means epochs were not unique (an epoch key lost or restored, or topologies that disagree on the home
-// region); sharing its R would let two terms write as one, so that is ErrSuperseded too.
-func (t *Term) acquire(ctx context.Context, cli *clientv3.Client, region string, f *fence) (int64, error) {
-	key := WriterKey(t.plane, t.inst)
-	put := func(txn clientv3.Txn) (*clientv3.TxnResponse, error) {
-		before := f.unknown
-		f.unknown = true // from here until a reply says otherwise, the put may have applied
-		resp, err := txn.Commit()
-		if t.hooks != nil && t.hooks.writerTxn != nil {
-			resp, err = t.hooks.writerTxn(region, resp, err)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("state: fence %s: %w", region, err)
-		}
-		f.unknown = before // the reply settles this put: applied (we return R) or not
-		return resp, nil
+// A writer key that already holds E or more is another term's. Equal means that epochs were not unique, because an epoch
+// key was lost or restored; sharing its R would let two terms write as one, so that is ErrSuperseded too.
+func (t *Term) fence(ctx context.Context, cli *clientv3.Client) error {
+	key, val := WriterKey(t.plane, t.inst), formatEpoch(t.epoch)
+	resp, err := cli.Txn(ctx).
+		If(clientv3.Compare(clientv3.CreateRevision(key), "=", 0)).
+		Then(clientv3.OpPut(key, val)).
+		Commit()
+	if err != nil {
+		return fmt.Errorf("state: fence: %w", err)
 	}
-	for range writerAttempts {
-		resp, err := put(cli.Txn(ctx).
-			If(clientv3.Compare(clientv3.CreateRevision(key), "=", 0)).
-			Then(clientv3.OpPut(key, t.val)))
-		if err != nil {
-			return 0, err
-		}
-		if resp.Succeeded {
-			return resp.Header.Revision, nil
-		}
-		resp, err = put(cli.Txn(ctx).
-			If(clientv3.Compare(clientv3.Value(key), "<", t.val)).
-			Then(clientv3.OpPut(key, t.val)).
-			Else(clientv3.OpGet(key)))
-		if err != nil {
-			return 0, err
-		}
-		if resp.Succeeded {
-			return resp.Header.Revision, nil
-		}
-		kvs := resp.Responses[0].GetResponseRange().GetKvs()
-		if len(kvs) == 0 {
-			continue // deleted between the two txns: start over
-		}
-		if string(kvs[0].Value) == t.val && f.unknown {
-			return kvs[0].ModRevision, nil // our own put, whose reply was lost
-		}
-		return 0, fmt.Errorf("%w: writer key in %s holds epoch %q, this term has %d", ErrSuperseded, region, kvs[0].Value, t.epoch)
+	if resp.Succeeded {
+		t.writerRev = resp.Header.Revision
+		return nil
 	}
-	return 0, fmt.Errorf("state: fence %s: %s disappeared %d times", region, key, writerAttempts)
+	resp, err = cli.Txn(ctx).
+		If(clientv3.Compare(clientv3.Value(key), "<", val)).
+		Then(clientv3.OpPut(key, val)).
+		Else(clientv3.OpGet(key)).
+		Commit()
+	if err != nil {
+		return fmt.Errorf("state: fence: %w", err)
+	}
+	if resp.Succeeded {
+		t.writerRev = resp.Header.Revision
+		return nil
+	}
+	held := "nothing" // deleted between the two txns: nobody should, and the next term starts over
+	if kvs := resp.Responses[0].GetResponseRange().GetKvs(); len(kvs) > 0 {
+		held = fmt.Sprintf("epoch %q", kvs[0].Value)
+	}
+	return fmt.Errorf("%w: the writer key holds %s, this term has %d", ErrSuperseded, held, t.epoch)
 }
 
 // PutRecord writes this agent's (or the controller's) AgentRecord, bound to the election session's lease
@@ -373,8 +291,8 @@ func (t *Term) Err() error {
 
 // Close ends the term with ErrClosed (unless it had already ended), resigns and revokes the session's lease.
 // Errors from resigning and revoking are ignored once the session is lost, and a lease that is already gone
-// (expired or revoked before the session noticed) is not an error; with the cluster client already closed
-// (Clusters.Close) neither is tried. Resigning a key that is already gone is a no-op in etcd, not an error.
+// (expired or revoked before the session noticed) is not an error; with the client already closed
+// (Store.Close) neither is tried. Resigning a key that is already gone is a no-op in etcd, not an error.
 // Idempotent: later calls return the first call's result.
 func (t *Term) Close(ctx context.Context) error {
 	t.closeOnce.Do(func() {

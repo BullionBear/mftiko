@@ -169,7 +169,7 @@ func TestRetentionTwoReplicas(t *testing.T) {
 	se.s.haltBeforeDelete.Store(true)
 	other.haltBeforeDelete.Store(true)
 	se.putStatus(t, sess.Id, doneStatus(se.oldNS(), dataDig))
-	seen(t, other, "tw", state.SessionStatusKey("sts-tw-1", sess.Id))
+	seen(t, other, state.SessionStatusKey("sts-tw-1", sess.Id))
 	se.s.haltBeforeDelete.Store(false)
 	other.haltBeforeDelete.Store(false)
 
@@ -352,13 +352,13 @@ func (se *retentionEnv) putStatus(t *testing.T, id string, st *statev1.SessionSt
 		t.Fatal(err)
 	}
 	key := state.SessionStatusKey("sts-tw-1", id)
-	putKey(t, t.Context(), se.e.servers["tw"], key, string(raw))
-	seen(t, se.s, "tw", key)
+	putKey(t, t.Context(), se.e.server, key, string(raw))
+	seen(t, se.s, key)
 }
 
 func (se *retentionEnv) status(t *testing.T, id string) []byte {
 	t.Helper()
-	kv := se.e.get(t, "tw", state.SessionStatusKey("sts-tw-1", id))
+	kv := se.e.get(t, state.SessionStatusKey("sts-tw-1", id))
 	if kv == nil {
 		return nil
 	}

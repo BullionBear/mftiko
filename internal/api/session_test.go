@@ -259,11 +259,7 @@ func (se *sessionEnv) exec(t *testing.T, sql string, args ...any) {
 
 func (se *sessionEnv) spec(t *testing.T, sts, id string) []byte {
 	t.Helper()
-	region := "tw"
-	if strings.Contains(sts, "jp") {
-		region = "jp"
-	}
-	kv := se.e.get(t, region, state.SessionSpecKey(sts, id))
+	kv := se.e.get(t, state.SessionSpecKey(sts, id))
 	if kv == nil {
 		return nil
 	}
@@ -272,21 +268,17 @@ func (se *sessionEnv) spec(t *testing.T, sts, id string) []byte {
 
 func (se *sessionEnv) specCount(t *testing.T, sts string) int {
 	t.Helper()
-	region := "tw"
-	if strings.Contains(sts, "jp") {
-		region = "jp"
-	}
-	resp, err := se.e.servers[region].Client(t).Get(t.Context(), state.SessionSpecPrefix(sts), clientv3.WithPrefix())
+	resp, err := se.e.server.Client(t).Get(t.Context(), state.SessionSpecPrefix(sts), clientv3.WithPrefix())
 	if err != nil {
 		t.Fatal(err)
 	}
 	return len(resp.Kvs)
 }
 
-func (se *sessionEnv) waitValue(t *testing.T, region, key string, val []byte) {
+func (se *sessionEnv) waitValue(t *testing.T, key string, val []byte) {
 	t.Helper()
 	until(t, 10*time.Second, "mirror has "+key, func() error {
-		view, _ := se.s.snapshot(region)
+		view, _ := se.s.snapshot()
 		entry, ok := view.Entries[key]
 		if !ok || !bytes.Equal(entry.Value, val) {
 			return errors.New("not the value yet")
@@ -301,12 +293,8 @@ func (se *sessionEnv) putSpec(t *testing.T, sts, id string, spec *sessionv1.Sess
 	if err != nil {
 		t.Fatal(err)
 	}
-	region := "tw"
-	if strings.Contains(sts, "jp") {
-		region = "jp"
-	}
-	putKey(t, t.Context(), se.e.servers[region], state.SessionSpecKey(sts, id), string(raw))
-	se.waitValue(t, region, state.SessionSpecKey(sts, id), raw)
+	putKey(t, t.Context(), se.e.server, state.SessionSpecKey(sts, id), string(raw))
+	se.waitValue(t, state.SessionSpecKey(sts, id), raw)
 	return raw
 }
 
@@ -333,17 +321,13 @@ func (se *sessionEnv) withReconcilePaused(t *testing.T, fn func()) uint64 {
 
 func (se *sessionEnv) dropSpec(t *testing.T, sts, id string) {
 	t.Helper()
-	region := "tw"
-	if strings.Contains(sts, "jp") {
-		region = "jp"
-	}
 	key := state.SessionSpecKey(sts, id)
 	se.afterMirror(t, func() {
-		if _, err := se.e.servers[region].Client(t).Delete(t.Context(), key); err != nil {
+		if _, err := se.e.server.Client(t).Delete(t.Context(), key); err != nil {
 			t.Fatal(err)
 		}
 		until(t, 10*time.Second, "mirror dropped "+key, func() error {
-			view, _ := se.s.snapshot(region)
+			view, _ := se.s.snapshot()
 			if _, ok := view.Entries[key]; ok {
 				return errors.New("still present")
 			}
@@ -388,7 +372,7 @@ func TestSessionCreateRoundTrip(t *testing.T) {
 	if _, ok := raw["created_by"]; !ok {
 		t.Fatal("created_by omitted")
 	}
-	kv := se.e.get(t, "tw", state.SessionSpecKey("sts-tw-1", minimal.Id))
+	kv := se.e.get(t, state.SessionSpecKey("sts-tw-1", minimal.Id))
 	if kv == nil || kv.CreateRevision != minimal.Revision || kv.ModRevision != minimal.Revision {
 		t.Fatalf("etcd revision %+v response %d", kv, minimal.Revision)
 	}
@@ -446,7 +430,7 @@ func TestSessionCreateRoundTrip(t *testing.T) {
 	if got.Spec.Strategy.Digest != stratDig {
 		t.Fatalf("tag did not resolve: %+v", got.Spec.Strategy)
 	}
-	fullKV := se.e.get(t, "tw", state.SessionSpecKey("sts-tw-1", got.Id))
+	fullKV := se.e.get(t, state.SessionSpecKey("sts-tw-1", got.Id))
 	if err := proto.Unmarshal(fullKV.Value, &stored); err != nil {
 		t.Fatal(err)
 	}
@@ -477,10 +461,10 @@ func TestSessionCreateRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	putKey(t, t.Context(), se.e.servers["tw"], state.SessionStatusKey("sts-tw-1", got.Id), string(stRaw))
-	putKey(t, t.Context(), se.e.servers["tw"], state.SessionDemandKey("sts-tw-1", got.Id), string(demRaw))
-	seen(t, se.s, "tw", state.SessionStatusKey("sts-tw-1", got.Id))
-	seen(t, se.s, "tw", state.SessionDemandKey("sts-tw-1", got.Id))
+	putKey(t, t.Context(), se.e.server, state.SessionStatusKey("sts-tw-1", got.Id), string(stRaw))
+	putKey(t, t.Context(), se.e.server, state.SessionDemandKey("sts-tw-1", got.Id), string(demRaw))
+	seen(t, se.s, state.SessionStatusKey("sts-tw-1", got.Id))
+	seen(t, se.s, state.SessionDemandKey("sts-tw-1", got.Id))
 	code, _, body = se.call(t, http.MethodPost, "/api/v1/sessions/"+got.Id+"/end", `{}`, nil)
 	if code != http.StatusOK {
 		t.Fatalf("end %d %s", code, body)
@@ -693,7 +677,7 @@ func TestSessionValidation(t *testing.T) {
 	acct := `{"name":"n","sts_instance":"sts-tw-1","strategy":{"repository":"registry.example/mftiko/strategies","ref":"` + stratDig + `"},"accounts":[{"name":"a","api_id":42,"td_instance":"td-tw-1","algo_ids":[7]}]}`
 	code, hdr, body := se.post(t, acct, nil)
 	first := mustSession(t, code, hdr, body)
-	seen(t, se.s, "tw", state.SessionSpecKey("sts-tw-1", first.Id))
+	seen(t, se.s, state.SessionSpecKey("sts-tw-1", first.Id))
 	code, _, body = se.post(t, acct, nil)
 	if code != http.StatusConflict {
 		t.Fatalf("overlap %d %s", code, body)
@@ -703,8 +687,8 @@ func TestSessionValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	putKey(t, t.Context(), se.e.servers["tw"], state.SessionStatusKey("sts-tw-1", first.Id), string(st))
-	seen(t, se.s, "tw", state.SessionStatusKey("sts-tw-1", first.Id))
+	putKey(t, t.Context(), se.e.server, state.SessionStatusKey("sts-tw-1", first.Id), string(st))
+	seen(t, se.s, state.SessionStatusKey("sts-tw-1", first.Id))
 	code, _, body = se.post(t, acct, nil)
 	if code != http.StatusCreated {
 		t.Fatalf("terminal overlap %d %s", code, body)
@@ -721,7 +705,7 @@ func TestSessionValidation(t *testing.T) {
 	if onTW.Spec.Accounts[0].TdInstance != "td-tw-1" || onTW.Id == onJP.Id {
 		t.Fatalf("second %+v", onTW)
 	}
-	if se.e.get(t, "jp", state.AccountKey("td-jp-1", 77)) == nil || se.e.get(t, "tw", state.AccountKey("td-tw-1", 77)) == nil {
+	if se.e.get(t, state.AccountKey("td-jp-1", 77)) == nil || se.e.get(t, state.AccountKey("td-tw-1", 77)) == nil {
 		t.Fatal("same api_id was not projected onto both instances")
 	}
 
@@ -735,7 +719,7 @@ func TestSessionValidation(t *testing.T) {
 
 func TestSessionReplicaPubkey(t *testing.T) {
 	se := newSessionEnv(t, sessionOpt{})
-	if _, err := se.e.servers["jp"].Client(t).Delete(t.Context(), state.PubkeyKey("td-jp-1")); err != nil {
+	if _, err := se.e.server.Client(t).Delete(t.Context(), state.PubkeyKey("td-jp-1")); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 10*time.Second, "jp pubkey gone", func() error {
@@ -882,7 +866,7 @@ func TestSessionIdempotency(t *testing.T) {
 	}
 
 	se.exec(t, `UPDATE session_records SET state = 'closed' WHERE session_id = $1 AND idempotency_key = 'order'`, ordered.Id)
-	if _, err := se.e.servers["tw"].Client(t).Delete(t.Context(), state.SessionSpecKey("sts-tw-1", ordered.Id)); err != nil {
+	if _, err := se.e.server.Client(t).Delete(t.Context(), state.SessionSpecKey("sts-tw-1", ordered.Id)); err != nil {
 		t.Fatal(err)
 	}
 	code, _, raw = se.post(t, p1, keyHeader("order"))
@@ -901,7 +885,7 @@ func TestSessionIdempotency(t *testing.T) {
 
 	code, hdr, raw = se.post(t, body, keyHeader("gone"))
 	gone := mustSession(t, code, hdr, raw)
-	if _, err := se.e.servers["tw"].Client(t).Delete(t.Context(), state.SessionSpecKey("sts-tw-1", gone.Id)); err != nil {
+	if _, err := se.e.server.Client(t).Delete(t.Context(), state.SessionSpecKey("sts-tw-1", gone.Id)); err != nil {
 		t.Fatal(err)
 	}
 	code, _, raw = se.post(t, body, keyHeader("gone"))
@@ -1000,7 +984,7 @@ func TestSessionCreateFailures(t *testing.T) {
 	}
 	se.s.hook = nil
 	se.s.reconcileMu.Unlock()
-	seen(t, se.s, "tw", state.SessionSpecKey("sts-tw-1", held))
+	seen(t, se.s, state.SessionSpecKey("sts-tw-1", held))
 	se.s.reconcileOnce(t.Context())
 	var promoted sessionRecord
 	for _, row := range se.rows(t) {
@@ -1049,22 +1033,9 @@ func TestSessionCreateFailures(t *testing.T) {
 		t.Fatal("cut dropped the pending row")
 	}
 	se.s.hook = nil
-	se.e.proxy.Restore()
-	until(t, 15*time.Second, "jp back", func() error {
-		if ready, _ := se.s.readiness(time.Now()); len(ready.UnavailableRegions) != 0 {
-			return fmt.Errorf("%v", ready.UnavailableRegions)
-		}
-		return nil
-	})
+	se.e.restore(t, se.s)
 
-	se.e.proxy.Cut()
-	until(t, 15*time.Second, "jp down", func() error {
-		ready, _ := se.s.readiness(time.Now())
-		if len(ready.UnavailableRegions) == 0 {
-			return errors.New("still up")
-		}
-		return nil
-	})
+	se.e.cut(t, se.s)
 	before := len(se.rows(t))
 	code, _, body = se.post(t, minBody("sts-jp-1"), nil)
 	if code != http.StatusServiceUnavailable {
@@ -1072,7 +1043,7 @@ func TestSessionCreateFailures(t *testing.T) {
 	}
 	mustProblem(t, body, http.StatusServiceUnavailable, "region_unavailable")
 	if len(se.rows(t)) != before || se.specCount(t, "sts-jp-1") != 0 {
-		t.Fatal("unavailable region left a row or a spec")
+		t.Fatal("an unavailable store left a row or a spec")
 	}
 
 	dead := newSessionEnv(t, sessionOpt{dsn: deadDSN})
@@ -1157,15 +1128,15 @@ func TestSessionEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	putKey(t, t.Context(), se.e.servers["tw"], state.SessionStatusKey("sts-tw-1", term.Id), string(st))
-	seen(t, se.s, "tw", state.SessionStatusKey("sts-tw-1", term.Id))
+	putKey(t, t.Context(), se.e.server, state.SessionStatusKey("sts-tw-1", term.Id), string(st))
+	seen(t, se.s, state.SessionStatusKey("sts-tw-1", term.Id))
 	code, _, body = se.call(t, http.MethodPost, "/api/v1/sessions/"+term.Id+"/end", `{}`, nil)
 	if code != http.StatusOK {
 		t.Fatalf("terminal end %d %s", code, body)
 	}
 
-	putKey(t, t.Context(), se.e.servers["tw"], state.AgentKey(state.PlaneCtl, state.ControllerInstance), "agent")
-	seen(t, se.s, "tw", state.AgentKey(state.PlaneCtl, state.ControllerInstance))
+	putKey(t, t.Context(), se.e.server, state.AgentKey(state.PlaneCtl, state.ControllerInstance), "agent")
+	seen(t, se.s, state.AgentKey(state.PlaneCtl, state.ControllerInstance))
 	code, _, body = se.call(t, http.MethodPost, "/api/v1/sessions/"+sess.Id+"/end", `{}`, nil)
 	var detail apiv1.SessionDetail
 	if err := json.Unmarshal(body, &detail); err != nil || code != http.StatusOK || detail.Freshness.ControllerAbsent {
@@ -1174,6 +1145,7 @@ func TestSessionEnd(t *testing.T) {
 
 	code, hdr, body = se.post(t, minBody("sts-tw-1"), nil)
 	closed := mustSession(t, code, hdr, body)
+	seen(t, se.s, state.SessionSpecKey("sts-tw-1", closed.Id))
 	se.s.audit.pool.Close()
 	code, _, body = se.call(t, http.MethodPost, "/api/v1/sessions/"+closed.Id+"/end", `{}`, nil)
 	if code != http.StatusOK {
@@ -1209,8 +1181,8 @@ func TestSessionReconcile(t *testing.T) {
 	}
 	miss := se.s.missingRecord.Load()
 	se.afterMirror(t, func() {
-		putKey(t, t.Context(), se.e.servers["tw"], state.SessionSpecKey("sts-tw-1", "dddddd"), string(bad))
-		se.waitValue(t, "tw", state.SessionSpecKey("sts-tw-1", "dddddd"), bad)
+		putKey(t, t.Context(), se.e.server, state.SessionSpecKey("sts-tw-1", "dddddd"), string(bad))
+		se.waitValue(t, state.SessionSpecKey("sts-tw-1", "dddddd"), bad)
 	})
 	if se.s.missingRecord.Load() <= miss || !strings.Contains(se.e.log.String(), "session spec could not be decoded") {
 		t.Fatalf("decode missing %d", se.s.missingRecord.Load())
@@ -1232,8 +1204,8 @@ func TestSessionReconcile(t *testing.T) {
 	}
 	hash := se.s.hashMismatch.Load()
 	se.afterMirror(t, func() {
-		putKey(t, t.Context(), se.e.servers["tw"], state.SessionSpecKey("sts-tw-1", sess.Id), string(changed))
-		se.waitValue(t, "tw", state.SessionSpecKey("sts-tw-1", sess.Id), changed)
+		putKey(t, t.Context(), se.e.server, state.SessionSpecKey("sts-tw-1", sess.Id), string(changed))
+		se.waitValue(t, state.SessionSpecKey("sts-tw-1", sess.Id), changed)
 	})
 	if se.s.hashMismatch.Load() <= hash || !strings.Contains(se.e.log.String(), "session spec hash does not match session_records") {
 		t.Fatalf("hash %d", se.s.hashMismatch.Load())
@@ -1262,8 +1234,8 @@ func TestSessionReconcile(t *testing.T) {
 	se.dropSpec(t, "sts-tw-1", sess.Id)
 	hash = se.s.hashMismatch.Load()
 	se.afterMirror(t, func() {
-		putKey(t, t.Context(), se.e.servers["tw"], state.SessionSpecKey("sts-tw-1", only.Id), string(ended))
-		se.waitValue(t, "tw", state.SessionSpecKey("sts-tw-1", only.Id), ended)
+		putKey(t, t.Context(), se.e.server, state.SessionSpecKey("sts-tw-1", only.Id), string(ended))
+		se.waitValue(t, state.SessionSpecKey("sts-tw-1", only.Id), ended)
 	})
 	if se.s.hashMismatch.Load() != hash {
 		t.Fatal("desired_state change counted as a hash mismatch")
@@ -1276,8 +1248,8 @@ func TestSessionReconcile(t *testing.T) {
 
 	miss = se.s.missingRecord.Load()
 	se.afterMirror(t, func() {
-		putKey(t, t.Context(), se.e.servers["tw"], state.SessionSpecKey("sts-tw-1", only.Id), string(bad))
-		se.waitValue(t, "tw", state.SessionSpecKey("sts-tw-1", only.Id), bad)
+		putKey(t, t.Context(), se.e.server, state.SessionSpecKey("sts-tw-1", only.Id), string(bad))
+		se.waitValue(t, state.SessionSpecKey("sts-tw-1", only.Id), bad)
 	})
 	if se.s.missingRecord.Load() != miss {
 		t.Fatal("paired undecodable spec incremented the missing counter")
@@ -1327,7 +1299,7 @@ func TestSessionReconcile(t *testing.T) {
 	}
 	var raw []byte
 	se.afterMirror(t, func() { raw = se.putSpec(t, "sts-tw-1", "aaaaaa", &revived) })
-	kv := se.e.get(t, "tw", state.SessionSpecKey("sts-tw-1", "aaaaaa"))
+	kv := se.e.get(t, state.SessionSpecKey("sts-tw-1", "aaaaaa"))
 	for _, item := range se.rows(t) {
 		if item.ID == abandoned.ID {
 			if item.State != recCreated || item.CreateRevision == nil || *item.CreateRevision != kv.CreateRevision || !bytes.Equal(item.Spec, raw) {
@@ -1370,7 +1342,7 @@ func TestSessionReconcile(t *testing.T) {
 	}
 }
 
-func TestSessionAbandonSkipsDownRegion(t *testing.T) {
+func TestSessionAbandonSkipsWhileStoreIsDown(t *testing.T) {
 	se := newSessionEnv(t, sessionOpt{})
 	se.s.hook = func(step string) error {
 		if step == "before-etcd" {
@@ -1384,23 +1356,14 @@ func TestSessionAbandonSkipsDownRegion(t *testing.T) {
 	}
 	se.s.hook = nil
 	se.exec(t, `UPDATE session_records SET created_at = now() - interval '3 minutes' WHERE sts_instance = 'sts-jp-1' AND state = 'pending'`)
-	se.e.proxy.Cut()
-	until(t, 15*time.Second, "jp unavailable", func() error {
-		ready, _ := se.s.readiness(time.Now())
-		for _, name := range ready.UnavailableRegions {
-			if name == "jp" {
-				return nil
-			}
-		}
-		return fmt.Errorf("%v", ready.UnavailableRegions)
-	})
+	se.e.cut(t, se.s)
 	se.s.reconcileOnce(t.Context())
 	var got string
 	if err := se.s.audit.pool.QueryRow(t.Context(), `SELECT state FROM session_records WHERE sts_instance = 'sts-jp-1'`).Scan(&got); err != nil {
 		t.Fatal(err)
 	}
 	if got != recPending {
-		t.Fatalf("down region abandoned the row: %s", got)
+		t.Fatalf("the row was abandoned while the store was down: %s", got)
 	}
 }
 
@@ -1410,7 +1373,7 @@ func TestSessionReconcileReplicas(t *testing.T) {
 	other.catalog = se.cat
 	code, hdr, body := se.post(t, minBody("sts-tw-1"), nil)
 	sess := mustSession(t, code, hdr, body)
-	seen(t, other, "tw", state.SessionSpecKey("sts-tw-1", sess.Id))
+	seen(t, other, state.SessionSpecKey("sts-tw-1", sess.Id))
 	se.s.reconcileOnce(t.Context())
 	other.reconcileOnce(t.Context())
 	if n := len(se.rows(t)); n != 1 {

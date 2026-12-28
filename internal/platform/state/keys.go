@@ -24,9 +24,8 @@ const (
 	PlaneCtl Plane = "ctl"
 )
 
-// ControllerInstance is the controller's instance name. Every controller process uses it, so two of them fence
-// each other in every cluster even when their topologies disagree on the home region (PROTOCOL §3.2 W2, E09-D007).
-// Topology.Instances[ControllerInstance] is the home region.
+// ControllerInstance is the controller's instance name. Every controller process uses it, so two of them fence each other
+// (PROTOCOL §3.2 W2, E09-D007).
 const ControllerInstance = "controller"
 
 func (p Plane) valid() bool { return p.agent() || p == PlaneCtl }
@@ -116,13 +115,13 @@ func SessionDemandKey(stsInst, sessionID string) string {
 	return DemandPrefix(PlaneSTS, stsInst) + sessionID
 }
 
-// MDDemandKey is an MD demand entry, written by the controller into the MD instance's cluster (PROTOCOL §3.1, E00-D005).
+// MDDemandKey is an MD demand entry, written by the controller (PROTOCOL §3.1).
 // entry is feed/{feed key} or select/{name}, appended verbatim.
 func MDDemandKey(mdInst, sessionID, entry string) string {
 	return DemandPrefix(PlaneMD, mdInst) + sessionID + "/" + entry
 }
 
-// TDDemandKey is a TD demand entry, written by the controller into the TD instance's cluster (PROTOCOL §3.1, E00-D005).
+// TDDemandKey is a TD demand entry, written by the controller (PROTOCOL §3.1).
 func TDDemandKey(tdInst, sessionID string, apiID int64) string {
 	return DemandPrefix(PlaneTD, tdInst) + sessionID + "/" + apiIDString(apiID)
 }
@@ -150,7 +149,7 @@ func ElectionPrefix(p Plane, inst string) string { return instPrefix(p, inst) + 
 // EpochKey holds the instance's epoch, 20-digit zero-padded decimal (PROTOCOL §2, §3.2 W2).
 func EpochKey(p Plane, inst string) string { return instPrefix(p, inst) + "epoch" }
 
-// WriterKey is the fencing key, one copy in every cluster the instance writes to (PROTOCOL §3.2 W2).
+// WriterKey is the fencing key (PROTOCOL §3.2 W2).
 func WriterKey(p Plane, inst string) string { return instPrefix(p, inst) + "writer" }
 
 // AgentKey is the AgentRecord of an agent or of the controller (PROTOCOL §3.1).
@@ -161,8 +160,7 @@ func AgentKey(p Plane, inst string) string { return instPrefix(p, inst) + "agent
 const RetiredPrefix = Root + "/retired/"
 
 // RetiredKey is the permanent marker that inst is retired. The value is the
-// instance name; readers care only that the key exists. It lives in inst's
-// home region. The API writes it and does not delete it (E12-D033, E12-D036).
+// instance name; readers care only that the key exists. The API writes it and does not delete it (E12-D033, E12-D036).
 func RetiredKey(inst string) string { return RetiredPrefix + inst }
 
 // RetiredInstance reports the instance named by an exact retirement key.

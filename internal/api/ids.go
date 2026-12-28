@@ -66,22 +66,21 @@ func allocate[T comparable](attempts int, draw func() (T, error), taken func(T) 
 // createSession allocates a session_id and creates the spec of it under stsInst, create-only (W10, E10-D007, E10-D042). It
 // returns the id and the spec's revision.
 //
-// The region of stsInst must be available (E10-D014), or it is errRegionUnavailable before any write: its mirror is what
-// the check of that region's ids reads. Other regions are checked when available and skipped when not; an id that
-// lives only in an unavailable region can be drawn again, at odds of the order E10-D007 accepts for two replicas racing.
+// The store must be available (E10-D014), or it is errRegionUnavailable before any write: the mirror is what the check of
+// the ids reads.
 // An id is taken while any key names it (state.SessionOf): its spec, and also a status, demand or ack left without
 // one, such as a status the STS put back after W5 deleted the spec.
 func (s *Server) createSession(ctx context.Context, stsInst string, spec []byte) (string, int64, error) {
 	if p := s.cfg.Planes[stsInst]; p != state.PlaneSTS {
 		return "", 0, fmt.Errorf("api: %q is not an STS instance", stsInst)
 	}
-	views, err := s.availableViews(stsInst)
+	view, err := s.availableView()
 	if err != nil {
 		return "", 0, err
 	}
-	taken := sessionIDs(views)
+	taken := sessionIDs(view)
 	src := s.ids()
-	w := s.cl.APIWriter()
+	w := s.st.APIWriter()
 	var rev int64
 	id, err := allocate(idAttempts,
 		func() (string, error) { return newSessionID(src) },
@@ -96,35 +95,21 @@ func (s *Server) createSession(ctx context.Context, stsInst string, spec []byte)
 	return id, rev, nil
 }
 
-// availableViews is the mirror copy of every available region, by name. It is errRegionUnavailable when the region of
-// inst is not one of them.
-func (s *Server) availableViews(inst string) (map[string]state.View, error) {
-	home, err := s.cfg.Topology.RegionOf(inst)
-	if err != nil {
-		return nil, err
+// availableView is the copy a write is checked against, or errRegionUnavailable.
+func (s *Server) availableView() (state.View, error) {
+	rd := s.read()
+	if !rd.ok {
+		return state.View{}, errRegionUnavailable
 	}
-	now := s.now()
-	views := make(map[string]state.View, len(s.clusters))
-	for _, c := range s.clusters {
-		view, contact, synced := c.observe()
-		if (regionSnap{synced: synced, contact: contact}).available(now, s.cfg.UnavailableAfter) {
-			views[c.name] = view
-		}
-	}
-	if _, ok := views[home]; !ok {
-		return nil, fmt.Errorf("%w: %s, the region of %s", errRegionUnavailable, home, inst)
-	}
-	return views, nil
+	return rd.view, nil
 }
 
-// sessionIDs is every session_id a key names in views.
-func sessionIDs(views map[string]state.View) map[string]struct{} {
+// sessionIDs is every session_id a key names in view.
+func sessionIDs(view state.View) map[string]struct{} {
 	out := map[string]struct{}{}
-	for _, v := range views {
-		for key := range v.Entries {
-			if id, ok := state.SessionOf(key); ok {
-				out[id] = struct{}{}
-			}
+	for key := range view.Entries {
+		if id, ok := state.SessionOf(key); ok {
+			out[id] = struct{}{}
 		}
 	}
 	return out

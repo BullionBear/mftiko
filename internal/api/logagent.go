@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -136,20 +135,16 @@ func parseRetryAfter(v string) time.Duration {
 
 // lookupLogAddr reads the live leader of the session's STS instance (E14-D015). It does not
 // consult the last-known AgentRecord (E10-D096). A missing record or an empty log_addr is
-// errLogNoLeader. The session's region being down is errRegionUnavailable, and a missing
+// errLogNoLeader. The store being down is errRegionUnavailable, and a missing
 // session is errNotFound.
 func (s *Server) lookupLogAddr(id string) (string, error) {
 	sts, err := s.findSpec(id)
 	if err != nil {
 		return "", err
 	}
-	region, err := s.cfg.Topology.RegionOf(sts)
-	if err != nil {
-		return "", fmt.Errorf("%w: %s", errRegionUnavailable, sts)
-	}
-	view, ok := s.snapshot(region)
-	if !ok {
-		return "", fmt.Errorf("%w: %s", errRegionUnavailable, region)
+	view, snap := s.observe()
+	if !snap.synced {
+		return "", errRegionUnavailable
 	}
 	entry, ok := view.Entries[state.AgentKey(state.PlaneSTS, sts)]
 	if !ok {

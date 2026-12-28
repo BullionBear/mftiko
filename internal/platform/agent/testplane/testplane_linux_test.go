@@ -123,22 +123,18 @@ func testCtx(t *testing.T) context.Context {
 	return ctx
 }
 
-// setup starts etcd, applies the auth tables of a one-region topology with the agent td-tw-1, and configures the
+// setup starts etcd, applies the roles of a topology with the agent td-tw-1, and configures the
 // agent to dial as its own user.
-func setup(t *testing.T, regions map[string]state.Region) *env {
+func setup(t *testing.T) *env {
 	t.Helper()
 	s := etcdtest.Start(t)
-	if regions == nil {
-		regions = map[string]state.Region{}
-	}
-	regions["tw"] = state.Region{Endpoints: s.Endpoints()}
-	topo := state.Topology{Regions: regions, Instances: map[string]string{inst: "tw", state.ControllerInstance: "tw"}}
-	tables, err := state.AuthTables(topo, map[string]state.Plane{inst: plane})
+	topo := state.Topology{Endpoints: s.Endpoints(), Instances: map[string]string{inst: "tw", state.ControllerInstance: "tw"}}
+	roles, err := state.AuthRoles(topo, map[string]state.Plane{inst: plane})
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := s.Client(t)
-	if err := state.EnsureAuth(testCtx(t), root, tables["tw"], etcdtest.Password); err != nil {
+	if err := state.EnsureAuth(testCtx(t), root, roles, etcdtest.Password); err != nil {
 		t.Fatal(err)
 	}
 	self, err := os.Executable()
@@ -325,7 +321,7 @@ func (e *env) waitRecord() *statev1.AgentRecord {
 // initialized and started; a new live config is pushed; WorkerStatus is written as the phase changes and not on
 // every Beat; the entry's removal stops the worker, releases its shim and deletes its status.
 func TestStartsAndStops(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	e.run()
 	if rec := e.waitRecord(); rec.GetEpoch() != 1 || rec.GetInstance() != inst || rec.GetPlane() != string(plane) {
 		t.Fatalf("AgentRecord %v", rec)
@@ -365,7 +361,7 @@ func TestStartsAndStops(t *testing.T) {
 
 // A worker that ends on its own is spawned again, as a new incarnation; a held one is initialized and not started.
 func TestRestartsAndHolds(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	e.run()
 	e.want("crash", Worker{Script: fakeworker.Script{Exit: fakeworker.ExitCrashed, ExitAfterMS: 200}})
 	e.want("held", Worker{Hold: true})
@@ -386,7 +382,7 @@ func TestRestartsAndHolds(t *testing.T) {
 
 // When the term ends the agent stops and returns ErrTermEnded; the worker goes on under its shim (E01-D002).
 func TestTermEnds(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	done, ret := e.run()
 	e.waitRecord()
 	e.want("a", Worker{})
@@ -421,23 +417,6 @@ func TestTermEnds(t *testing.T) {
 	}
 }
 
-// The agent connects to its own region only: the other cluster in the topology is never dialled.
-func TestOwnRegionOnly(t *testing.T) {
-	e := setup(t, map[string]state.Region{"jp": {Endpoints: []string{"127.0.0.1:1"}}})
-	cl, term, err := runner.Connect(testCtx(t), e.cfg.Topology, plane, inst, e.cfg.Dial, state.TermOptions{ID: t.Name()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cl.Close()
-	defer term.Close(context.Background())
-	if _, err := cl.Reader("jp"); !errors.Is(err, state.ErrRegionNotAllowed) {
-		t.Fatalf("Reader(jp): %v, want ErrRegionNotAllowed", err)
-	}
-	if _, err := cl.Reader("tw"); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // workerPid is the pid the last incarnation of the worker named name journalled.
 func (e *env) workerPid(name string) int {
 	e.t.Helper()
@@ -469,7 +448,7 @@ func (e *env) shimPids() []int {
 // ignores SIGTERM and EOF, which E01-D004 forbids, so that the case can be made) holds its next incarnation back until
 // it is gone; then the next one starts.
 func TestOneIncarnationAtATime(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	e.run()
 	e.want("a", Worker{Script: fakeworker.Script{IgnoreSIGTERM: true, IgnoreEOF: true}})
 	e.waitStatus("a", "RUNNING", phase(runner.PhaseRunning, 1))
@@ -529,7 +508,7 @@ func (e *env) count(name, event string) int {
 // hands the Policy the end of one that ended while no agent was there, keeps the WorkerStatus of a shim it cannot
 // attach, and controls what it adopted.
 func TestAdoptAfterKill9(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	b := make([]byte, 8)
 	rand.Read(b) //nolint:errcheck
 	marker := "MFTIKO_TEST_RUN=" + hex.EncodeToString(b)
@@ -637,7 +616,7 @@ func TestAdoptAfterKill9(t *testing.T) {
 // A worker that stops beating is reported to the Policy past its timeout (E1-18); this Policy has it stopped, and
 // it comes back as the next incarnation.
 func TestBeatTimeout(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	e.cfg.Policy = agent.Always{Backoff: agent.Backoff{Min: 100 * time.Millisecond, Max: time.Second},
 		Beat: 2 * time.Second, StopSilent: true}
 	e.run()
@@ -667,7 +646,7 @@ func (e *env) countDowns(name string, ok func(*workerv1.WorkerDown) bool) int {
 // A live config the worker does not apply is sent again after LiveRetry; once the worker applies one, none is sent
 // (E1-22, E01-D011).
 func TestLiveApplied(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	e.cfg.LiveRetry = 300 * time.Millisecond
 	e.run()
 	isLive := func(m *workerv1.WorkerDown) bool { return m.GetLive() != nil }

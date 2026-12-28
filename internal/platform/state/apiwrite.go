@@ -19,30 +19,26 @@ import (
 //   - delete: specs, accounts, and the session statuses of STS instances (W5). The retirement key is not
 //     deleted. etcd RBAC cannot keep the api user from putting a status, since one prefix grant covers both
 //     (E10-D040); this scope is what does.
-//
-// Every key of a txn must route to one cluster (ErrCrossCluster): there are no cross-cluster writes.
-type APIWriter struct{ cl *Clusters }
+type APIWriter struct{ st *Store }
 
-// APIWriter is c's write path for the API server. c should be dialled as the api user (AuthDial(UserAPI, …)), so
-// that etcd enforces the same rows the scope does.
-func (c *Clusters) APIWriter() *APIWriter { return &APIWriter{cl: c} }
+// APIWriter is s's write path for the API server. s should be dialled as the api user (AuthDial(UserAPI, …)), so that the
+// store enforces the same rows the scope does.
+func (s *Store) APIWriter() *APIWriter { return &APIWriter{st: s} }
 
-// Txn runs If(cmps) Then(then) Else(els) in the one cluster every key routes to, and returns etcd's response:
-// Succeeded says whether cmps held. A key outside the API's scope is ErrNotWriter, keys in two clusters are
-// ErrCrossCluster, an unknown instance is ErrUnknownInstance; all before any I/O. Otherwise the error is the dial's
-// or etcd's, wrapped.
+// Txn runs If(cmps) Then(then) Else(els) and returns the store's response: Succeeded says whether cmps held. A key
+// outside the API's scope is ErrNotWriter, an unknown instance is ErrUnknownInstance; both before any I/O. Otherwise the
+// error is the dial's or the store's, wrapped.
 func (w *APIWriter) Txn(ctx context.Context, cmps []clientv3.Cmp, then, els []clientv3.Op) (*clientv3.TxnResponse, error) {
-	region, err := routeTxn(w.cl.topo, apiScope{}, cmps, then, els)
-	if err != nil {
+	if err := checkTxn(w.st.topo, apiScope{}, cmps, then, els); err != nil {
 		return nil, err
 	}
-	cli, err := w.cl.client(ctx, region)
+	cli, err := w.st.client(ctx)
 	if err != nil {
 		return nil, err
 	}
 	resp, err := cli.Txn(ctx).If(cmps...).Then(then...).Else(els...).Commit()
 	if err != nil {
-		return nil, fmt.Errorf("state: txn in %s: %w", region, err)
+		return nil, fmt.Errorf("state: txn: %w", err)
 	}
 	return resp, nil
 }

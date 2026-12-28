@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,16 +10,15 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
-// Put, Delete and Txn route by key to the owning region (RegionOfKey), acquire that region's Fence if needed, and
-// make the write one txn conditioned on ModRevision(WriterKey) == R (PROTOCOL §3.2 W2 step 4). If the condition
-// fails, another agent has taken over: the term ends with ErrSuperseded and the write is not retried (the agent
-// exits and systemd restarts it). The only other write path is APIWriter, for the API server, which does not
-// campaign (W10, E10-D042): Clusters otherwise hands out readers only.
+// Put, Delete and Txn make the write one txn conditioned on ModRevision(WriterKey) == R (PROTOCOL §3.2 W2 step 4). If the
+// condition fails, another agent has taken over: the term ends with ErrSuperseded and the write is not retried (the agent
+// exits and systemd restarts it). The only other write path is APIWriter, for the API server, which does not campaign
+// (W10, E10-D042): Store otherwise hands out readers only.
 //
 // They also enforce W1 (PROTOCOL §3.2, the writer column of §3.1): a term puts and deletes only keys its agent is
 // the writer of, so it can neither touch the keys fencing relies on nor another agent's or the API's keys. Of its
 // own keys, the incarnations and the AgentRecord are left to Incarnations and PutRecord.
-// Reads (gets and compares) may name any key in the same cluster.
+// Reads (gets and compares) may name the key of any known instance.
 
 // Put writes key behind the writer condition. opts are put options. None of the keys Put may write is bound to a
 // lease (PROTOCOL §3.1): the one that is, the AgentRecord, has PutRecord.
@@ -53,8 +53,8 @@ func (t *Term) Delete(ctx context.Context, key string, opts ...clientv3.OpOption
 //	If(writer rev == R) Then(Txn(If(cmps) Then(then) Else(els))) Else(Get WriterKey)
 //
 // It returns the inner response (Succeeded says whether the caller's compares held; Header is the outer txn's).
-// All keys in cmps, then and els, nested txns included, must route to the same region, else ErrCrossCluster;
-// every put and delete must be the agent's to write (W1), else ErrNotWriter. Both are checked before any I/O.
+// Every key in cmps, then and els, nested txns included, must belong to a known instance, and every put and delete must be
+// the agent's to write (W1), else ErrNotWriter. Both are checked before any I/O.
 func (t *Term) Txn(ctx context.Context, cmps []clientv3.Cmp, then, els []clientv3.Op) (*clientv3.TxnResponse, error) {
 	return t.txn(ctx, writeScope{plane: t.plane, inst: t.inst}, cmps, then, els)
 }
@@ -64,15 +64,10 @@ func (t *Term) txn(ctx context.Context, scope writeScope, cmps []clientv3.Cmp, t
 	if err := t.Err(); err != nil {
 		return nil, err
 	}
-	region, err := routeTxn(t.cl.topo, scope, cmps, then, els)
-	if err != nil {
+	if err := checkTxn(t.st.topo, scope, cmps, then, els); err != nil {
 		return nil, err
 	}
-	rev, err := t.Fence(ctx, region)
-	if err != nil {
-		return nil, err
-	}
-	cli, err := t.cl.client(ctx, region)
+	cli, err := t.st.client(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -80,25 +75,25 @@ func (t *Term) txn(ctx context.Context, scope writeScope, cmps []clientv3.Cmp, t
 	defer release()
 	writer := WriterKey(t.plane, t.inst)
 	resp, err := cli.Txn(bctx).
-		If(clientv3.Compare(clientv3.ModRevision(writer), "=", rev)).
+		If(clientv3.Compare(clientv3.ModRevision(writer), "=", t.writerRev)).
 		Then(clientv3.OpTxn(cmps, then, els)).
 		Else(clientv3.OpGet(writer)).
 		Commit()
 	if err != nil {
-		return nil, t.cause(fmt.Errorf("state: txn in %s: %w", region, err))
+		return nil, t.cause(fmt.Errorf("state: txn: %w", err))
 	}
 	if !resp.Succeeded {
 		held := "nothing"
 		if kvs := resp.Responses[0].GetResponseRange().GetKvs(); len(kvs) > 0 {
 			held = fmt.Sprintf("epoch %q at rev %d", kvs[0].Value, kvs[0].ModRevision)
 		}
-		t.end(fmt.Errorf("%w: writer key in %s holds %s, this term has epoch %d at rev %d",
-			ErrSuperseded, region, held, t.epoch, rev))
+		t.end(fmt.Errorf("%w: the writer key holds %s, this term has epoch %d at rev %d",
+			ErrSuperseded, held, t.epoch, t.writerRev))
 		return nil, t.Err() // the first cause, if the term had ended meanwhile
 	}
 	inner := resp.Responses[0].GetResponseTxn()
 	if inner == nil {
-		return nil, fmt.Errorf("state: txn in %s: no inner response", region)
+		return nil, errors.New("state: txn: no inner response")
 	}
 	inner.Header = resp.Header // etcd leaves the nested header empty
 	return (*clientv3.TxnResponse)(inner), nil
@@ -114,16 +109,17 @@ func buildOp(f func() clientv3.Op) (op clientv3.Op, err error) {
 	return f(), nil
 }
 
-// routeTxn is the one region every key of a txn routes to; every put and delete must also lie in scope.
-func routeTxn(topo Topology, scope scope, cmps []clientv3.Cmp, then, els []clientv3.Op) (string, error) {
-	r := router{topo: topo, scope: scope}
-	if err := r.txn(cmps, then, els); err != nil {
-		return "", err
+// checkTxn checks that a txn names only keys of known instances, at least one, and that every put and delete lies in
+// scope.
+func checkTxn(topo Topology, scope scope, cmps []clientv3.Cmp, then, els []clientv3.Op) error {
+	c := checker{topo: topo, scope: scope}
+	if err := c.txn(cmps, then, els); err != nil {
+		return err
 	}
-	if r.region == "" {
-		return "", fmt.Errorf("%w: txn touches no key", ErrBadKey)
+	if c.keys == 0 {
+		return fmt.Errorf("%w: txn touches no key", ErrBadKey)
 	}
-	return r.region, nil
+	return nil
 }
 
 // scope is what a writer may put and delete. del tells a delete from a put: the API may delete keys it may not put
@@ -132,32 +128,31 @@ type scope interface {
 	check(key, end []byte, del bool) error
 }
 
-type router struct {
-	topo   Topology
-	scope  scope
-	region string
-	first  string // the key that fixed region, for the error message
+type checker struct {
+	topo  Topology
+	scope scope
+	keys  int
 }
 
-func (r *router) txn(cmps []clientv3.Cmp, then, els []clientv3.Op) error {
-	for _, c := range cmps {
-		if err := r.key(c.KeyBytes(), c.GetCompare().GetRangeEnd()); err != nil {
+func (c *checker) txn(cmps []clientv3.Cmp, then, els []clientv3.Op) error {
+	for _, cmp := range cmps {
+		if err := c.key(cmp.KeyBytes(), cmp.GetCompare().GetRangeEnd()); err != nil {
 			return err
 		}
 	}
 	for _, ops := range [][]clientv3.Op{then, els} {
 		for _, op := range ops {
 			if op.IsTxn() {
-				if err := r.txn(op.Txn()); err != nil {
+				if err := c.txn(op.Txn()); err != nil {
 					return err
 				}
 				continue
 			}
-			if err := r.key(op.KeyBytes(), op.RangeBytes()); err != nil {
+			if err := c.key(op.KeyBytes(), op.RangeBytes()); err != nil {
 				return err
 			}
 			if op.IsPut() || op.IsDelete() {
-				if err := r.scope.check(op.KeyBytes(), op.RangeBytes(), op.IsDelete()); err != nil {
+				if err := c.scope.check(op.KeyBytes(), op.RangeBytes(), op.IsDelete()); err != nil {
 					return err
 				}
 			}
@@ -166,49 +161,31 @@ func (r *router) txn(cmps []clientv3.Cmp, then, els []clientv3.Op) error {
 	return nil
 }
 
-// key routes one key, or the range [key, end) when end is set. A range must stay inside its instance's
-// subtree: past it lie other instances, possibly in other clusters.
-func (r *router) key(key, end []byte) error {
+// key checks one key, or the range [key, end) when end is set. A range must stay inside its instance's subtree: past it
+// lie other instances.
+func (c *checker) key(key, end []byte) error {
+	c.keys++
 	k := string(key)
 	if inst, ok := RetiredInstance(k); ok {
-		// One exact key in the instance's home region. It is not a prefix, and a
-		// range would walk into the next key (E12-D033).
+		// One exact key. It is not a prefix, and a range would walk into the next instance's (E12-D033).
 		if len(end) > 0 {
 			return fmt.Errorf("%w: %q is one key, not a range", ErrBadKey, k)
 		}
-		region, err := r.topo.RegionOf(inst)
-		if err != nil {
-			return err
-		}
-		switch r.region {
-		case "":
-			r.region, r.first = region, k
-		case region:
-		default:
-			return fmt.Errorf("%w: %q is in %s, %q in %s", ErrCrossCluster, r.first, r.region, k, region)
-		}
-		return nil
+		_, err := c.topo.RegionOf(inst)
+		return err
 	}
 	p, inst, err := Owner(k)
 	if err != nil {
 		return err
 	}
-	region, err := r.topo.RegionOf(inst)
-	if err != nil {
+	if _, err := c.topo.RegionOf(inst); err != nil {
 		return err
 	}
 	if len(end) > 0 {
 		limit := clientv3.GetPrefixRangeEnd(instPrefix(p, inst))
 		if string(end) == "\x00" || string(end) > limit {
-			return fmt.Errorf("%w: range [%q, %q) leaves %s", ErrCrossCluster, k, end, instPrefix(p, inst))
+			return fmt.Errorf("%w: [%q, %q) leaves %s", ErrBadRange, k, end, instPrefix(p, inst))
 		}
-	}
-	switch r.region {
-	case "":
-		r.region, r.first = region, k
-	case region:
-	default:
-		return fmt.Errorf("%w: %q is in %s, %q in %s", ErrCrossCluster, r.first, r.region, k, region)
 	}
 	return nil
 }
@@ -243,7 +220,7 @@ func (w writeScope) areas(p Plane, inst string) (prefixes, exact []string) {
 		}
 	case w.plane == PlaneCtl:
 		if p.agent() {
-			// Every agent instance's demands, in every region: the controller is their only writer (PROTOCOL §3.3).
+			// Every agent instance's demands: the controller is their only writer (PROTOCOL §3.3).
 			prefixes = []string{DemandPrefix(p, inst)}
 		}
 	case own:

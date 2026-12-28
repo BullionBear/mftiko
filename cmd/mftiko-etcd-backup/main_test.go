@@ -21,9 +21,9 @@ import (
 func writeDeployment(t *testing.T, endpoints []string) string {
 	t.Helper()
 	d := map[string]any{
-		"regions":   map[string]any{"tw": map[string]any{"endpoints": endpoints}, "jp": map[string]any{"endpoints": []string{"http://127.0.0.1:1"}}},
-		"instances": map[string]string{"controller": "tw", "md-tw-1": "tw", "sts-tw-1": "tw", "sts-jp-1": "jp"},
-		"planes":    map[string]string{"md-tw-1": "md", "sts-tw-1": "sts", "sts-jp-1": "sts"},
+		"endpoints": endpoints,
+		"instances": map[string]string{"controller": "tw", "md-tw-1": "tw", "sts-tw-1": "tw"},
+		"planes":    map[string]string{"md-tw-1": "md", "sts-tw-1": "sts"},
 	}
 	b, err := json.Marshal(d)
 	if err != nil {
@@ -58,7 +58,7 @@ func snapshots(t *testing.T, dir string) []string {
 	return names
 }
 
-// Saves, prunes to -keep, and the saved file restores: after which -raise-epochs puts every epoch of the region
+// Saves, prunes to -keep, and the saved file restores: after which -raise-epochs puts every epoch
 // above any it reached after the snapshot.
 func TestSaveRestoreRaise(t *testing.T) {
 	ctx := t.Context()
@@ -81,22 +81,22 @@ func TestSaveRestoreRaise(t *testing.T) {
 	for i := range 3 {
 		at := t0.Add(time.Duration(i) * time.Hour)
 		var out bytes.Buffer
-		if err := runSave(ctx, dep, secrets, "tw", dir, 2, func() time.Time { return at }, nil, &out); err != nil {
+		if err := runSave(ctx, dep, secrets, dir, 2, func() time.Time { return at }, nil, &out); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out.String(), "region tw: saved "+filepath.Join(dir, "tw", snapshotName(at))) {
+		if !strings.Contains(out.String(), "saved "+filepath.Join(dir, snapshotName(at))) {
 			t.Fatalf("save %d printed:\n%s", i, out.String())
 		}
-		savedRevs[filepath.Join(dir, "tw", snapshotName(at))] = revision(t, raw)
+		savedRevs[filepath.Join(dir, snapshotName(at))] = revision(t, raw)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "tw", "notes.txt"), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := prune(filepath.Join(dir, "tw"), 2, &bytes.Buffer{}); err != nil {
+	if err := prune(dir, 2, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"20261026T020000Z.db", "20261026T030000Z.db", "notes.txt"}
-	if got := snapshots(t, filepath.Join(dir, "tw")); !slices.Equal(got, want) {
+	if got := snapshots(t, dir); !slices.Equal(got, want) {
 		t.Fatalf("snapshots %v, want %v", got, want)
 	}
 
@@ -105,14 +105,14 @@ func TestSaveRestoreRaise(t *testing.T) {
 	put(sts, fmt.Sprintf("%020d", 1))
 	put("/mftiko/v1/md/md-tw-1/demand/s1/feed/x", "after")
 
-	snap := filepath.Join(dir, "tw", "20261026T030000Z.db")
+	snap := filepath.Join(dir, "20261026T030000Z.db")
 	bump := restoreBump(t, raw, savedRevs[snap])
 	s.Restore(t, snap, bump)
 	if got := string(mustGet(t, raw, "/mftiko/v1/md/md-tw-1/demand/s1/feed/x")); got != "before" {
 		t.Fatalf("restored demand %q", got)
 	}
 	var out bytes.Buffer
-	if err := runRaise(ctx, dep, secrets, "tw", bump, nil, &out); err != nil {
+	if err := runRaise(ctx, dep, secrets, bump, nil, &out); err != nil {
 		t.Fatal(err)
 	}
 	wantOut := fmt.Sprintf("%s: 3 -> %d\n%s: 5 -> %d\n%s: 0 -> %d\n", ctl, 3+bump, md, 5+bump, sts, bump)
@@ -172,10 +172,10 @@ func TestRepeatedRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 10, 26, 0, 5, 14, 0, time.UTC)
-	if err := runSave(ctx, dep, secrets, "tw", dir, 1, func() time.Time { return at }, nil, &bytes.Buffer{}); err != nil {
+	if err := runSave(ctx, dep, secrets, dir, 1, func() time.Time { return at }, nil, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	snap := filepath.Join(dir, "tw", snapshotName(at))
+	snap := filepath.Join(dir, snapshotName(at))
 	rs := revision(t, raw)
 
 	highest := int64(5) // elections after the snapshot
@@ -189,7 +189,7 @@ func TestRepeatedRestore(t *testing.T) {
 		if got := revision(t, raw); got <= rOld {
 			t.Fatalf("round %d: revision %d after the restore, %d before", round, got, rOld)
 		}
-		if err := runRaise(ctx, dep, secrets, "tw", bump, nil, &bytes.Buffer{}); err != nil {
+		if err := runRaise(ctx, dep, secrets, bump, nil, &bytes.Buffer{}); err != nil {
 			t.Fatal(err)
 		}
 		e, err := strconv.ParseInt(string(mustGet(t, raw, ctl)), 10, 64)
@@ -214,20 +214,17 @@ func TestArgs(t *testing.T) {
 	dep, secrets := writeDeployment(t, []string{"http://127.0.0.1:1"}), rootSecrets(t)
 	now := time.Now
 	for name, err := range map[string]error{
-		"no dir":       runSave(ctx, dep, secrets, "", "", 1, now, nil, &bytes.Buffer{}),
-		"keep 0":       runSave(ctx, dep, secrets, "", t.TempDir(), 0, now, nil, &bytes.Buffer{}),
-		"no secrets":   runSave(ctx, dep, "", "", t.TempDir(), 1, now, nil, &bytes.Buffer{}),
-		"bad region":   runSave(ctx, dep, secrets, "eu", t.TempDir(), 1, now, nil, &bytes.Buffer{}),
-		"raise all":    runRaise(ctx, dep, secrets, "", 1, nil, &bytes.Buffer{}),
-		"raise no by":  runRaise(ctx, dep, secrets, "jp", 0, nil, &bytes.Buffer{}),
-		"raise region": runRaise(ctx, dep, secrets, "eu", 1, nil, &bytes.Buffer{}),
+		"no dir":      runSave(ctx, dep, secrets, "", 1, now, nil, &bytes.Buffer{}),
+		"keep 0":      runSave(ctx, dep, secrets, t.TempDir(), 0, now, nil, &bytes.Buffer{}),
+		"no secrets":  runSave(ctx, dep, "", t.TempDir(), 1, now, nil, &bytes.Buffer{}),
+		"raise no by": runRaise(ctx, dep, secrets, 0, nil, &bytes.Buffer{}),
 	} {
 		if err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
 	d := input{Topology: state.Topology{Instances: map[string]string{"x-tw-1": "tw"}}}
-	if _, err := epochKeys(d, "tw"); err == nil {
+	if _, err := epochKeys(d); err == nil {
 		t.Error("instance without a plane: no error")
 	}
 }

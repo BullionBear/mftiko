@@ -27,16 +27,12 @@ type Delete struct {
 // the resync repeats the same check.
 //
 // N4 removes the MD and TD demands first. SessionDemand is named only on a
-// later round, once the view no longer contains those demands, so the order
-// holds across regions (E13-D033). Any provider region that is not synced, or is
-// stale, holds SessionDemand back even when this round can see no demands
-// there. A stale region is never subtracted from (E13-D006): its own demands
-// stay, and a session whose STS region is stale is left entirely, including
-// demands that live in some other region.
+// later round, once the view no longer contains those demands (E13-D033). v must
+// be Fresh: a store that is not is never subtracted from (E13-D006).
 //
 // The worker is gone when its WorkerStatus key is absent (E13-D009). The key is
 // deleted only after the worker is confirmed gone, and it is not on a lease,
-// so a fresh region reporting it absent is the current state. An absent
+// so its absence is the current state. An absent
 // AgentRecord does not stand in for that: a WorkerStatus still in the view is
 // the last value, and N4 keeps waiting. The exception is a retired STS
 // instance (E12-D034): /retired/{inst} in the view already satisfies both the
@@ -47,13 +43,12 @@ type Delete struct {
 // A session counts as present when any STS instance has it in the view, as a
 // spec, a status or a SessionDemand. The demand key carries only the session
 // id (E13-D034), so every instance is checked. A spec that is already visible
-// while its SessionDemand is not yet, which happens because the two regions
-// are not one commit (E13-D025), is still that session: deleting the demand
-// would fight the derive that is about to write it. An undecodable spec,
+// while its SessionDemand is not yet (E13-D025) is still that session: deleting
+// the demand would fight the derive that is about to write it. An undecodable spec,
 // status or SessionDemand for the id is not read as "no session" (E13-D021).
-func Lifecycle(v View, inst map[string]Placement, full bool) []Delete {
-	b := newLife(v, inst)
-	if full && b.stsFresh() {
+func Lifecycle(v View, full bool) []Delete {
+	b := newLife(v)
+	if full {
 		b.orphans()
 	}
 	for _, id := range slices.Sorted(maps.Keys(b.groups)) {
@@ -63,24 +58,20 @@ func Lifecycle(v View, inst map[string]Placement, full bool) []Delete {
 }
 
 type life struct {
-	v               View
-	bad             map[string]struct{}
-	groups          map[string][]Session // session id -> every STS instance that has it
-	byDemand        map[string][]Demand  // session id -> MD and TD demands
-	stsRegions      map[string]struct{}
-	providerRegions map[string]struct{}
-	drop            map[string]struct{}
+	v        View
+	bad      map[string]struct{}
+	groups   map[string][]Session // session id -> every STS instance that has it
+	byDemand map[string][]Demand  // session id -> MD and TD demands
+	drop     map[string]struct{}
 }
 
-func newLife(v View, inst map[string]Placement) *life {
+func newLife(v View) *life {
 	b := &life{
-		v:               v,
-		bad:             make(map[string]struct{}, len(v.Undecodable)),
-		groups:          map[string][]Session{},
-		byDemand:        map[string][]Demand{},
-		stsRegions:      map[string]struct{}{},
-		providerRegions: map[string]struct{}{},
-		drop:            map[string]struct{}{},
+		v:        v,
+		bad:      make(map[string]struct{}, len(v.Undecodable)),
+		groups:   map[string][]Session{},
+		byDemand: map[string][]Demand{},
+		drop:     map[string]struct{}{},
 	}
 	for _, key := range v.Undecodable {
 		b.bad[key] = struct{}{}
@@ -91,35 +82,22 @@ func newLife(v View, inst map[string]Placement) *life {
 	for _, d := range v.Demands {
 		b.byDemand[d.Session] = append(b.byDemand[d.Session], d)
 	}
-	for _, p := range inst {
-		switch p.Plane {
-		case planeSTS:
-			if p.Region != "" {
-				b.stsRegions[p.Region] = struct{}{}
-			}
-		case planeMD, planeTD:
-			if p.Region != "" {
-				b.providerRegions[p.Region] = struct{}{}
-			}
-		}
-	}
 	return b
 }
 
 // orphans removes demands whose session id is on no STS instance (E13-D034).
-// The caller has already required every STS region to be fresh.
 func (b *life) orphans() {
 	for _, d := range b.v.Demands {
 		if _, owned := b.groups[d.Session]; owned || b.hiddenSession(d.Session) {
 			continue
 		}
-		b.remove(d.Key, d.Region)
+		b.remove(d.Key)
 	}
 }
 
 // ended removes one session id. Every instance that has it must be ready:
 // the demand key does not say which instance it belongs to, so one instance
-// that is still live, or whose region is stale, keeps the demands.
+// that is still live keeps the demands.
 func (b *life) ended(group []Session) {
 	for _, sess := range group {
 		if !b.ready(sess) {
@@ -128,29 +106,28 @@ func (b *life) ended(group []Session) {
 	}
 	id := group[0].ID
 	for _, d := range b.byDemand[id] {
-		b.remove(d.Key, d.Region)
+		b.remove(d.Key)
 	}
 	// The demands just named are still in this view. SessionDemand waits
-	// until a later view shows them gone, and until every provider region
-	// can be seen (E13-D033).
-	if b.demandsLeft(id) || !b.providersFresh() {
+	// until a later view shows them gone (E13-D033).
+	if b.demandsLeft(id) {
 		return
 	}
 	for _, sess := range group {
 		if sess.Demand == nil {
 			continue
 		}
-		b.remove(sessionDemandKey(sess.Instance, sess.ID), sess.Region)
+		b.remove(sessionDemandKey(sess.Instance, sess.ID))
 	}
 }
 
 func (b *life) ready(sess Session) bool {
 	if _, retired := b.v.Retired[sess.Instance]; retired {
 		// The retirement key stands in for a terminal status and a gone worker
-		// (E12-D034). A stale or unsynced home region still waits (W9).
-		return b.open(sess.Region)
+		// (E12-D034).
+		return true
 	}
-	return terminal(sess.Status) && b.open(sess.Region) && b.workerGone(sess)
+	return terminal(sess.Status) && b.workerGone(sess)
 }
 
 // workerGone reports that this session's WorkerStatus is confirmed absent.
@@ -192,37 +169,14 @@ func (b *life) hiddenSession(id string) bool {
 	return false
 }
 
-func (b *life) remove(key, region string) {
-	if key == "" || !b.open(region) {
+func (b *life) remove(key string) {
+	if key == "" {
 		return
 	}
 	if _, undecodable := b.bad[key]; undecodable {
 		return
 	}
 	b.drop[key] = struct{}{}
-}
-
-func (b *life) open(region string) bool {
-	r, ok := b.v.Regions[region]
-	return ok && r.Synced && !r.Stale
-}
-
-func (b *life) stsFresh() bool {
-	for region := range b.stsRegions {
-		if !b.open(region) {
-			return false
-		}
-	}
-	return true
-}
-
-func (b *life) providersFresh() bool {
-	for region := range b.providerRegions {
-		if !b.open(region) {
-			return false
-		}
-	}
-	return true
 }
 
 func (b *life) list() []Delete {

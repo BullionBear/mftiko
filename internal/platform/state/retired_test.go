@@ -9,33 +9,26 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
-func TestRetiredRouting(t *testing.T) {
-	topo := twoRegions()
+func TestRetiredKey(t *testing.T) {
+	topo := someInstances()
 	key := RetiredKey("sts-tw-1")
-	region, err := routeTxn(topo, apiScope{},
+	err := checkTxn(topo, apiScope{},
 		[]clientv3.Cmp{clientv3.Compare(clientv3.Version(AgentKey(PlaneSTS, "sts-tw-1")), "=", 0)},
 		[]clientv3.Op{clientv3.OpPut(key, "sts-tw-1")}, nil)
-	if err != nil || region != "tw" {
-		t.Fatalf("region %s err %v", region, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := routeTxn(topo, apiScope{}, nil, []clientv3.Op{clientv3.OpDelete(key)}, nil); !errors.Is(err, ErrNotWriter) {
+	if err := checkTxn(topo, apiScope{}, nil, []clientv3.Op{clientv3.OpDelete(key)}, nil); !errors.Is(err, ErrNotWriter) {
 		t.Fatalf("delete %v", err)
 	}
-	if _, err := routeTxn(topo, apiScope{}, nil, []clientv3.Op{clientv3.OpDelete(key, clientv3.WithPrefix())}, nil); !errors.Is(err, ErrBadKey) {
+	if err := checkTxn(topo, apiScope{}, nil, []clientv3.Op{clientv3.OpDelete(key, clientv3.WithPrefix())}, nil); !errors.Is(err, ErrBadKey) {
 		t.Fatalf("range %v", err)
 	}
-	if _, err := routeTxn(topo, apiScope{}, nil, []clientv3.Op{clientv3.OpPut(RetiredKey("sts-nope"), "sts-nope")}, nil); !errors.Is(err, ErrUnknownInstance) {
+	if err := checkTxn(topo, apiScope{}, nil, []clientv3.Op{clientv3.OpPut(RetiredKey("sts-nope"), "sts-nope")}, nil); !errors.Is(err, ErrUnknownInstance) {
 		t.Fatalf("unknown %v", err)
-	}
-	got, err := routeTxn(topo, apiScope{}, nil, []clientv3.Op{clientv3.OpPut(RetiredKey("td-jp-1"), "td-jp-1")}, nil)
-	if err != nil || got != "jp" {
-		t.Fatalf("jp region %s err %v", got, err)
 	}
 	if _, ok := SessionOf(key); ok {
 		t.Fatal("a retirement key named a session")
-	}
-	if home, err := topo.RegionOfKey(key); err != nil || home != "tw" {
-		t.Fatalf("RegionOfKey %s %v", home, err)
 	}
 	if _, ok := RetiredInstance(RetiredPrefix); ok {
 		t.Fatal("the prefix is an instance")

@@ -79,7 +79,7 @@ func wantErr(t *testing.T, done <-chan struct{}, got *error, what string, ok fun
 // Rotation: the agent stops, a new one takes over. The workers do not die and are not spawned again; the new
 // agent has their state from their shims' Attached, an ended one's exit included, and controls them.
 func TestRotation(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	e.cfg.Policy = &recordPolicy{}
 	done, ret, stop := e.runWith(e.cfg)
 	e.want("a", Worker{})
@@ -128,7 +128,7 @@ func TestRotation(t *testing.T) {
 // An agent superseded at a shim: a newer term attaches, the old agent is preempted and ends at once without
 // touching the worker, and its epoch is refused from then on.
 func TestPreempted(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	done, ret := e.run()
 	e.want("a", Worker{})
 	e.waitStatus("a", "RUNNING at its stage running", func(st *statev1.WorkerStatus) bool { // nothing more to write
@@ -170,7 +170,7 @@ func TestPreempted(t *testing.T) {
 // An agent superseded in etcd: a newer term has taken the writer key (PROTOCOL §3.2 W2 step 3). The old agent's
 // next write fails with ErrSuperseded, and it ends without touching the worker.
 func TestSuperseded(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	done, ret := e.run()
 	e.want("a", Worker{})
 	e.waitStatus("a", "RUNNING", phase(runner.PhaseRunning, 1))
@@ -195,7 +195,7 @@ func TestSuperseded(t *testing.T) {
 // incarnation once the last is gone. SIGTERM is ignored because Pdeathsig is SIGTERM and arrives with the
 // EOF; otherwise the worker can stop on the signal and never journal the EOF (TestShimKilledWorkerSeesEOF).
 func TestShimKilled(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	e.run()
 	e.want("a", Worker{Script: fakeworker.Script{IgnoreSIGTERM: true}})
 	e.waitStatus("a", "RUNNING", phase(runner.PhaseRunning, 1))
@@ -218,7 +218,7 @@ func TestShimKilled(t *testing.T) {
 
 // The host shuts down: SIGTERM to the shim, which sends the worker Stop and waits for its OnStop (PROTOCOL §4.3).
 func TestHostSIGTERM(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	e.cfg.Policy = &recordPolicy{}
 	e.run()
 	e.want("a", Worker{})

@@ -100,11 +100,10 @@ func collectReplicas(rows pgx.Rows) ([]replicaRow, error) {
 }
 
 // replicasReachable is E21-D029 for every replica. No replicas is success:
-// an account that has never been placed does not depend on a TD region.
+// an account that has never been placed does not depend on the store.
 func (s *Server) replicasReachable(reps []replicaRow) error {
 	for _, rep := range reps {
-		region, err := s.cfg.Topology.RegionOf(rep.Inst)
-		if err != nil || !s.regionAvailable(region) {
+		if !s.reachable(rep.Inst) {
 			return fmt.Errorf("%w: %s", errRegionUnavailable, rep.Inst)
 		}
 	}
@@ -149,7 +148,7 @@ ORDER BY r.td_instance, r.api_id`)
 
 // ensureSessionReplicas seals each spec account onto its td_instance and projects it
 // before the caller writes the session spec (E21-D005, E21-D051). A missing public
-// key or a down region returns before any replica or spec write. An existing sealbox
+// key or an unavailable store returns before any replica or spec write. An existing sealbox
 // that already matches the adopted key is reused, so the worker is not restarted.
 func (s *Server) ensureSessionReplicas(ctx context.Context, spec *sessionv1.SessionSpec) error {
 	accts := spec.GetAccounts()
@@ -164,8 +163,7 @@ func (s *Server) ensureSessionReplicas(ctx context.Context, spec *sessionv1.Sess
 	items := make([]item, 0, len(accts))
 	for _, a := range accts {
 		inst := a.GetTdInstance()
-		region, err := s.cfg.Topology.RegionOf(inst)
-		if err != nil || !s.regionAvailable(region) {
+		if !s.reachable(inst) {
 			return fmt.Errorf("%w: %s", errRegionUnavailable, inst)
 		}
 		pub, err := s.pubkeyFor(ctx, inst)

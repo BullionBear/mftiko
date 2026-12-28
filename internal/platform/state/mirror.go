@@ -74,7 +74,7 @@ type MirrorStats struct {
 	Errors  int // failed lists, broken watches, and stalled watches that were reopened
 }
 
-// Mirror keeps an in-memory copy of every key under one prefix of one cluster (PROTOCOL §3.2 W4).
+// Mirror keeps an in-memory copy of every key under one prefix (PROTOCOL §3.2 W4).
 //
 // Run lists the prefix in pages, all at the first page's revision, then watches and applies each watch response
 // whole, so a view never shows half of a txn. As W4 says, the watch starts at the list's revision itself, not + 1,
@@ -266,8 +266,8 @@ func (m *Mirror) Stats() MirrorStats {
 }
 
 // Run keeps the copy current until ctx is done, then returns ctx's error. Failures are retried with exponential
-// backoff and jitter, never returned, except one: once the reader's client is closed (Clusters.Close), Run returns
-// an error matching ErrClustersClosed.
+// backoff and jitter, never returned, except one: once the reader's client is closed (Store.Close), Run returns
+// an error matching ErrStoreClosed.
 func (m *Mirror) Run(ctx context.Context) error {
 	if !m.ran.CompareAndSwap(false, true) {
 		return fmt.Errorf("state: mirror %s: Run called twice", m.prefix)
@@ -289,7 +289,7 @@ func (m *Mirror) Run(ctx context.Context) error {
 		}
 		select {
 		case <-m.r.Done():
-			return fmt.Errorf("%w: mirror %s", ErrClustersClosed, m.prefix)
+			return fmt.Errorf("%w: mirror %s", ErrStoreClosed, m.prefix)
 		default:
 			return nil
 		}

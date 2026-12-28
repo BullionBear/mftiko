@@ -16,7 +16,7 @@ const incarnationRetries = 3
 
 // Incarnations hands out incarnation numbers for one agent's workers (PROTOCOL §3.2 W6).
 //
-// A worker key's counter is IncarnationKey(plane, inst, WorkerHash(worker key)) in the home region: decimal, not
+// A worker key's counter is IncarnationKey(plane, inst, WorkerHash(worker key)): decimal, not
 // bound to any lease, written only by this agent and only behind its writer key (E01-D006). Safe for concurrent use.
 type Incarnations struct {
 	t   *Term
@@ -26,7 +26,7 @@ type Incarnations struct {
 	cur map[string]uint32 // WorkerHash -> last number taken or loaded
 }
 
-// LoadIncarnations lists IncarnationPrefix(plane, inst) in the home region into memory (W6.1). Call once per Term,
+// LoadIncarnations lists IncarnationPrefix(plane, inst) into memory (W6.1). Call once per Term,
 // before the first spawn. The prefix has a single writer (this agent), so no watch. A stored value that is not a
 // uint32 in canonical decimal form fails the load with ErrBadIncarnation.
 func LoadIncarnations(ctx context.Context, t *Term) (*Incarnations, error) {
@@ -36,7 +36,7 @@ func LoadIncarnations(ctx context.Context, t *Term) (*Incarnations, error) {
 	if err := t.Err(); err != nil {
 		return nil, err
 	}
-	cli, err := t.cl.client(ctx, t.home)
+	cli, err := t.st.client(ctx)
 	if err != nil {
 		return nil, err
 	}

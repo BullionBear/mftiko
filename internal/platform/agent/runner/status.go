@@ -25,7 +25,7 @@ const (
 	PhaseLost     = "LOST"
 )
 
-// Lister reads the agent's own worker/ prefix: a state.Reader of its region.
+// Lister reads the agent's own worker/ prefix: a state.Reader.
 type Lister interface {
 	Get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error)
 }

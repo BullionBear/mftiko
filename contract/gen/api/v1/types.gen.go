@@ -384,7 +384,7 @@ type APIIDValue = int64
 
 // Account 不含憑證、密文或指紋（E10-D063）。沒有 `td_instance`：同一個帳號可以在多個 TD instance 上各有一份副本（E21-D052、E21-D006）。
 // 沒有 `region`：它以前是單一 `td_instance` 的 region（E21-D054）。
-// `revision` 是 Postgres 的 CAS 序號，從 1 起，成功的更新與軟刪除加 1，不是 etcd 的 `mod_revision`（E21-D027）。
+// `revision` 是 Postgres 的 CAS 序號，從 1 起，成功的更新與軟刪除加 1，不是 store 的 revision（E21-D027）。
 // `exchange` 由 kind 的 registry 推出，不另存（E21-D008、E21-D031）；平台不認得的 kind 是建立時寫的（E24-D024）。
 // 回應會帶 `exchange` 與 `exch_account_uid`。
 // `deleted_at` 只有軟刪除之後才有。
@@ -406,7 +406,7 @@ type Account struct {
 	// ReferencedBy 引用它的非 terminal session。不為空時刪除回 409。
 	ReferencedBy []SessionIDValue `json:"referenced_by"`
 
-	// Revision etcd 的 `mod_revision`。只在同一個資源上比較有意義。
+	// Revision store 的 `mod_revision`。只在同一個資源上比較有意義。
 	Revision Revision        `json:"revision"`
 	Settings AccountSettings `json:"settings"`
 
@@ -505,7 +505,7 @@ type AccountUpdate struct {
 	ExchAccountUid *string `json:"exch_account_uid,omitempty"`
 	Name           *string `json:"name,omitempty"`
 
-	// Revision etcd 的 `mod_revision`。只在同一個資源上比較有意義。
+	// Revision store 的 `mod_revision`。只在同一個資源上比較有意義。
 	Revision Revision         `json:"revision"`
 	Settings *AccountSettings `json:"settings,omitempty"`
 
@@ -698,7 +698,7 @@ type Freshness struct {
 	// ControllerAbsent `/ctl/controller/agent` 不存在：指派與依賴的狀態可能過期。
 	ControllerAbsent bool `json:"controller_absent"`
 
-	// UnavailableRegions 尚未完成首次同步，或斷線超過門檻的 region。這些 region 的資源不在這次的結果裡。
+	// UnavailableRegions 空的，或是每個 region：所有 region 用同一個 store，它尚未完成首次同步，或斷線超過門檻時就全部列出（E25-D010）。這時來自 store 的資源不在這次的結果裡。
 	UnavailableRegions []string `json:"unavailable_regions"`
 }
 
@@ -870,7 +870,7 @@ type RestartPolicy struct {
 	WindowS *int         `json:"window_s,omitempty"`
 }
 
-// Revision etcd 的 `mod_revision`。只在同一個資源上比較有意義。
+// Revision store 的 `mod_revision`。只在同一個資源上比較有意義。
 type Revision = int64
 
 // Scope 一個帳號在一個商品上開始交易的時間（E21-D009、E21-D010）。商品是 SYM 的 UID。
@@ -878,7 +878,7 @@ type Scope struct {
 	// ApiId API 隨機配發，1 到 2⁵³−1（E10-D008）。
 	ApiId APIIDValue `json:"api_id"`
 
-	// Since 最早一筆會送出的單的時間，UTC，奈秒精度。對應 etcd 的十進位 `since_ns`（E21-D068）。
+	// Since 最早一筆會送出的單的時間，UTC，奈秒精度。對應 store 的十進位 `since_ns`（E21-D068）。
 	// 同一個 `(api_id, uid)` 在多個 instance 上時取較早的那個。
 	Since time.Time `json:"since"`
 
@@ -915,10 +915,10 @@ type Session struct {
 	Logs   *LogLocation `json:"logs,omitempty"`
 	Region string       `json:"region"`
 
-	// Revision etcd 的 `mod_revision`。只在同一個資源上比較有意義。
+	// Revision store 的 `mod_revision`。只在同一個資源上比較有意義。
 	Revision Revision `json:"revision"`
 
-	// Spec etcd 裡的 spec，以 API 的型別呈現。策略已解析成 digest；帳號的 `td_instance` 來自建立 session 的請求（E21-D005）。
+	// Spec store 裡的 spec，以 API 的型別呈現。策略已解析成 digest；帳號的 `td_instance` 來自建立 session 的請求（E21-D005）。
 	Spec SessionSpecView `json:"spec"`
 
 	// Status STS 寫的 `SessionStatus`。STS 還沒寫過時省略整個物件。
@@ -926,7 +926,7 @@ type Session struct {
 	StsInstance InstanceName   `json:"sts_instance"`
 }
 
-// SessionCreate API 自己的請求型別，轉成 `SessionSpec` 寫進 etcd（E10-D002）。沒有 `desired_state`：建立時一律是 running。
+// SessionCreate API 自己的請求型別，轉成 `SessionSpec` 寫進 store（E10-D002）。沒有 `desired_state`：建立時一律是 running。
 // 沒有 `selectors`（一期不收，E08-D022）。
 type SessionCreate struct {
 	Accounts *[]AccountDeclInput `json:"accounts,omitempty"`
@@ -988,10 +988,10 @@ type SessionDetail struct {
 	Logs   *LogLocation `json:"logs,omitempty"`
 	Region string       `json:"region"`
 
-	// Revision etcd 的 `mod_revision`。只在同一個資源上比較有意義。
+	// Revision store 的 `mod_revision`。只在同一個資源上比較有意義。
 	Revision Revision `json:"revision"`
 
-	// Spec etcd 裡的 spec，以 API 的型別呈現。策略已解析成 digest；帳號的 `td_instance` 來自建立 session 的請求（E21-D005）。
+	// Spec store 裡的 spec，以 API 的型別呈現。策略已解析成 digest；帳號的 `td_instance` 來自建立 session 的請求（E21-D005）。
 	Spec SessionSpecView `json:"spec"`
 
 	// Status STS 寫的 `SessionStatus`。STS 還沒寫過時省略整個物件。
@@ -1024,11 +1024,11 @@ type SessionRecord struct {
 	// SessionId 6 個小寫 hex，API 隨機配發（E10-D007）。
 	SessionId SessionIDValue `json:"session_id"`
 
-	// Spec etcd 裡的 spec，以 API 的型別呈現。策略已解析成 digest；帳號的 `td_instance` 來自建立 session 的請求（E21-D005）。
+	// Spec store 裡的 spec，以 API 的型別呈現。策略已解析成 digest；帳號的 `td_instance` 來自建立 session 的請求（E21-D005）。
 	Spec SessionSpecView `json:"spec"`
 
-	// State `pending`：已寫 Postgres、etcd 還沒確認。`created`：etcd 已有 spec。`abandoned`：超過 2 分鐘仍沒有對應 spec（E10-D069）。
-	// `closed`：etcd 的 spec 已刪除，`final` 是最後的狀態（E10-D031）。
+	// State `pending`：已寫 Postgres、store 還沒確認。`created`：store 已有 spec。`abandoned`：超過 2 分鐘仍沒有對應 spec（E10-D069）。
+	// `closed`：store 的 spec 已刪除，`final` 是最後的狀態（E10-D031）。
 	State       SessionRecordState `json:"state"`
 	StsInstance InstanceName       `json:"sts_instance"`
 
@@ -1043,8 +1043,8 @@ type SessionRecordList struct {
 	NextCursor *string         `json:"next_cursor,omitempty"`
 }
 
-// SessionRecordState `pending`：已寫 Postgres、etcd 還沒確認。`created`：etcd 已有 spec。`abandoned`：超過 2 分鐘仍沒有對應 spec（E10-D069）。
-// `closed`：etcd 的 spec 已刪除，`final` 是最後的狀態（E10-D031）。
+// SessionRecordState `pending`：已寫 Postgres、store 還沒確認。`created`：store 已有 spec。`abandoned`：超過 2 分鐘仍沒有對應 spec（E10-D069）。
+// `closed`：store 的 spec 已刪除，`final` 是最後的狀態（E10-D031）。
 type SessionRecordState string
 
 // SessionRemovedEvent defines model for SessionRemovedEvent.
@@ -1053,7 +1053,7 @@ type SessionRemovedEvent struct {
 	SessionId SessionIDValue `json:"session_id"`
 }
 
-// SessionSpecView etcd 裡的 spec，以 API 的型別呈現。策略已解析成 digest；帳號的 `td_instance` 來自建立 session 的請求（E21-D005）。
+// SessionSpecView store 裡的 spec，以 API 的型別呈現。策略已解析成 digest；帳號的 `td_instance` 來自建立 session 的請求（E21-D005）。
 type SessionSpecView struct {
 	Accounts     []AccountDecl `json:"accounts"`
 	DepsTimeoutS int           `json:"deps_timeout_s"`

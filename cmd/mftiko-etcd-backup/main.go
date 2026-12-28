@@ -1,20 +1,17 @@
-// Command mftiko-etcd-backup saves a snapshot of each region's etcd cluster, keeping the newest -keep per region
-// (E12-D054), and with -raise-epochs prepares a restored cluster for its agents (E12-D056).
+// Command mftiko-etcd-backup saves a snapshot of etcd, keeping the newest -keep (E12-D054), and with -raise-epochs prepares a restored cluster for its agents (E12-D056).
 //
 // -in is the same deployment JSON as mftiko-etcd-roles. It connects as root: -secrets is the directory with root's
 // password in "root", as for mftiko-etcd-roles -apply.
 //
-// Saving writes <dir>/<region>/<UTC time>.db, through a .part file renamed once complete, then deletes the oldest
-// .db files of that region beyond -keep. -region limits it to one region. A region that fails does not stop the
-// others; the command still exits 1.
+// Saving writes <dir>/<UTC time>.db, through a .part file renamed once complete, then deletes the oldest .db files beyond
+// -keep.
 //
 //	mftiko-etcd-backup -in deploy.json -secrets /etc/mftiko/etcd -dir /var/backups/mftiko/etcd
 //
-// -raise-epochs, after etcdutl snapshot restore and before any agent of the region or the controller starts again,
-// adds -by to the epoch of every instance whose epoch lives in -region, the controller's included when that region is
-// its home. -by is the --bump-revision of that restore (E12-D055); -region and -by are required.
+// -raise-epochs, after etcdutl snapshot restore and before any agent or the controller starts again, adds -by to
+// the epoch of every instance, the controller's included. -by is the --bump-revision of that restore (E12-D055).
 //
-//	mftiko-etcd-backup -in deploy.json -secrets /etc/mftiko/etcd -raise-epochs -region tw -by 1000000123
+//	mftiko-etcd-backup -in deploy.json -secrets /etc/mftiko/etcd -raise-epochs -by 1000000123
 package main
 
 import (
@@ -24,7 +21,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,7 +34,7 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
-// DefaultKeep is how many snapshots of each region are kept: three days of hourly ones (E12-D054).
+// DefaultKeep is how many snapshots are kept: three days of hourly ones (E12-D054).
 const DefaultKeep = 72
 
 type input struct {
@@ -50,10 +46,9 @@ func main() {
 	version := flag.Bool("version", false, "print the release and exit")
 	in := flag.String("in", "-", "deployment JSON, the same file as mftiko-etcd-roles; - for stdin")
 	secrets := flag.String("secrets", "", "directory holding root's etcd password in the file root")
-	region := flag.String("region", "", "only this region; required with -raise-epochs")
-	dir := flag.String("dir", "", "where snapshots go, one subdirectory per region")
-	keep := flag.Int("keep", DefaultKeep, "snapshots kept per region")
-	raise := flag.Bool("raise-epochs", false, "after a restore: raise the epochs whose key is in -region")
+	dir := flag.String("dir", "", "where snapshots go")
+	keep := flag.Int("keep", DefaultKeep, "snapshots kept")
+	raise := flag.Bool("raise-epochs", false, "after a restore: raise every epoch")
 	by := flag.Int64("by", 0, "with -raise-epochs, the --bump-revision of the restore")
 	flag.Parse()
 	if *version {
@@ -62,9 +57,9 @@ func main() {
 	}
 	var err error
 	if *raise {
-		err = runRaise(context.Background(), *in, *secrets, *region, *by, os.Stdin, os.Stdout)
+		err = runRaise(context.Background(), *in, *secrets, *by, os.Stdin, os.Stdout)
 	} else {
-		err = runSave(context.Background(), *in, *secrets, *region, *dir, *keep, time.Now, os.Stdin, os.Stdout)
+		err = runSave(context.Background(), *in, *secrets, *dir, *keep, time.Now, os.Stdin, os.Stdout)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mftiko-etcd-backup:", err)
@@ -72,8 +67,8 @@ func main() {
 	}
 }
 
-// runSave snapshots each region (or only region) into dir/<region>/ and prunes it to keep files.
-func runSave(ctx context.Context, in, secrets, region, dir string, keep int, now func() time.Time, stdin io.Reader, out io.Writer) error {
+// runSave takes a snapshot into dir and prunes it to keep files.
+func runSave(ctx context.Context, in, secrets, dir string, keep int, now func() time.Time, stdin io.Reader, out io.Writer) error {
 	switch {
 	case dir == "":
 		return errors.New("-dir is required")
@@ -84,22 +79,12 @@ func runSave(ctx context.Context, in, secrets, region, dir string, keep int, now
 	if err != nil {
 		return err
 	}
-	regions, err := pick(d, region)
+	path, err := save(ctx, d.Endpoints, rootPass, dir, now().UTC())
 	if err != nil {
 		return err
 	}
-	var errs []error
-	for _, r := range regions {
-		path, err := save(ctx, d.Regions[r].Endpoints, rootPass, filepath.Join(dir, r), now().UTC())
-		if err == nil {
-			fmt.Fprintf(out, "region %s: saved %s\n", r, path)
-			err = prune(filepath.Join(dir, r), keep, out)
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("region %s: %w", r, err))
-		}
-	}
-	return errors.Join(errs...)
+	fmt.Fprintf(out, "saved %s\n", path)
+	return prune(dir, keep, out)
 }
 
 // snapshotName is the file name of a snapshot taken at t (UTC): names sort in time order.
@@ -187,26 +172,20 @@ func isSnapshotName(name string) bool {
 	return err == nil && snapshotName(t) == name
 }
 
-// runRaise raises, in region's cluster, the epoch of every instance whose epoch is kept there (E12-D056).
-func runRaise(ctx context.Context, in, secrets, region string, by int64, stdin io.Reader, out io.Writer) error {
-	switch {
-	case region == "":
-		return errors.New("-region is required with -raise-epochs")
-	case by < 1:
+// runRaise raises the epoch of every instance (E12-D056).
+func runRaise(ctx context.Context, in, secrets string, by int64, stdin io.Reader, out io.Writer) error {
+	if by < 1 {
 		return errors.New("-by is required with -raise-epochs: the --bump-revision of the restore")
 	}
 	d, rootPass, err := load(in, secrets, stdin)
 	if err != nil {
 		return err
 	}
-	if _, err := pick(d, region); err != nil {
-		return err
-	}
-	keys, err := epochKeys(d, region)
+	keys, err := epochKeys(d)
 	if err != nil {
 		return err
 	}
-	c, err := dial(d.Regions[region].Endpoints, rootPass)
+	c, err := dial(d.Endpoints, rootPass)
 	if err != nil {
 		return err
 	}
@@ -223,14 +202,11 @@ func runRaise(ctx context.Context, in, secrets, region string, by int64, stdin i
 	return nil
 }
 
-// epochKeys are the epoch keys in region's cluster, sorted: each agent instance of the region, and the controller's
-// if region is its home. An instance without a plane in the deployment is an error.
-func epochKeys(d input, region string) ([]string, error) {
+// epochKeys are the epoch keys, sorted: each agent instance's and the controller's. An instance without a plane in the
+// deployment is an error.
+func epochKeys(d input) ([]string, error) {
 	var keys []string
-	for inst, r := range d.Instances {
-		if r != region {
-			continue
-		}
+	for inst := range d.Instances {
 		p := state.PlaneCtl
 		if inst != state.ControllerInstance {
 			var ok bool
@@ -261,17 +237,6 @@ func load(in, secrets string, stdin io.Reader) (input, string, error) {
 		return input{}, "", fmt.Errorf("%s is empty", filepath.Join(secrets, state.UserRoot))
 	}
 	return d, p, nil
-}
-
-// pick is region, checked against the deployment, or every region when it is "".
-func pick(d input, region string) ([]string, error) {
-	if region == "" {
-		return slices.Sorted(maps.Keys(d.Regions)), nil
-	}
-	if _, ok := d.Regions[region]; !ok {
-		return nil, fmt.Errorf("region %q is not in the deployment", region)
-	}
-	return []string{region}, nil
 }
 
 func dial(endpoints []string, rootPass string) (*clientv3.Client, error) {

@@ -6,13 +6,14 @@
 // Writes go to etcd under the shared "api" user, guarded by create-only and mod_revision conditions instead of an
 // election (PROTOCOL §3.2 W10, E10-D006). They go through state.APIWriter, whose scope lets the API put specs and accounts
 // and delete statuses, never put them (E10-D042). A lost condition is 409 conflict; etcd not reached is 503
-// region_unavailable. session_id is drawn at random and checked against the mirrors of the available
-// regions, then created create-only; the region written to must be available (E10-D007, E10-D042).
+// region_unavailable. session_id is drawn at random and checked against the mirror, which must be
+// available, then created create-only (E10-D007, E10-D042).
 // api_id is drawn at random and is unique by the Postgres primary key, with no mirror scan (E10-D008, E21-D002, E21-D030).
 // Account rows are the authority. The etcd account key is a projection written after the Postgres commit (E21-D022).
 // Account reads come from Postgres (E21-D029). Session and instance reads are answered
-// from one Mirror per cluster (E10-D014). Session and instance reads, session records, and SSE are E10-D092–E10-D097.
-// Each SSE connection watches etcd from Last-Event-ID and does not read the mirror's history (E10-D094).
+// from one Mirror of the whole keyspace (E10-D014, E10-D025). Session and instance reads, session records, and SSE are E10-D092–E10-D097.
+// SSE reads that Mirror too: Last-Event-ID is a revision, and a client that resumes gets the current state and the
+// sessions deleted since (E25-D010).
 // Every /api request is authenticated, except POST /api/v1/auth/login
 // (E10-D009, E10-D051). Cookie writes and login need Content-Type: application/json; bearer writes do not (E10-D110). On reply the audit row is queued and written to Postgres; /healthz, /readyz, and /metrics are not
 // (E10-D010, E10-D049, E12-D038). GET /api/v1/sessions/{id}/logs and .../logs/export call the STS
@@ -35,7 +36,7 @@
 //	registry_creds                        Docker config.json path; empty is anonymous (E10-D123)
 //	plain_http_hosts                      hosts that use http; empty uses https (E10-D124)
 //	retention                             W5 retention, Go duration, default 168h (E10-D017)
-//	unavailable_after                     region unavailable threshold, Go duration, default 15s (E10-D014)
+//	unavailable_after                     store unavailable threshold, Go duration, default 15s (E10-D014)
 //	listen                                listen address, default :8080 (E10-D029)
 //	shutdown_timeout                      drain limit after SIGTERM, Go duration, default 10s (E10-D027)
 //	td_replica_grace                      how long a replica stays after its last session, Go duration, default 10s; must be >= the TD agent's -linger (E21-D050, E21-D058)
@@ -62,10 +63,9 @@
 // etcd only. Session create returns 503 and does not write etcd when Postgres is down (E10-D031). Catalog requests are what dial the registry (E10-D057). A token should be at least 32 random bytes; the
 // file stores only the SHA-256, so a shorter value that was hashed in is still accepted (E10-D055). The README has
 // the generation command.
-// Run dials every region and keeps one Mirror per cluster on the whole /mftiko/v1/ keyspace, not one mirror per
-// prefix (E10-D025). /healthz is 200 while the process is up. /readyz is 200 when any region is available; the body
-// lists every region and unavailable_regions. It is 503 only when every region is unavailable, and during shutdown
-// (E10-D026, E10-D027). GET and HEAD /metrics are Prometheus text for this process, matched before static files,
+// Run dials the store and keeps one Mirror on the whole /mftiko/v1/ keyspace, not one mirror per prefix (E10-D025).
+// /healthz is 200 while the process is up. /readyz is 200 while the store is available and 503 otherwise, and during
+// shutdown; the body lists every region, all with the state of the one store (E10-D026, E10-D027, E25-D002). GET and HEAD /metrics are Prometheus text for this process, matched before static files,
 // unauthenticated, and not in the OpenAPI document (E12-D038). SIGTERM marks readiness 503, stops accepting, waits for in-flight requests up to
 // shutdown_timeout and returns nil so the process exits 0. SIGINT takes that same path.
 //

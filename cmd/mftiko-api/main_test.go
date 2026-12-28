@@ -197,7 +197,7 @@ func TestRunCanceled(t *testing.T) {
 	ln.Close()
 	dir := t.TempDir()
 	deploy := filepath.Join(dir, "deploy.json")
-	body := `{"regions":{"tw":{"endpoints":["` + endpoint + `"]}},"instances":{"controller":"tw"},"planes":{}}`
+	body := `{"endpoints":["` + endpoint + `"],"instances":{"controller":"tw"},"planes":{}}`
 	if err := os.WriteFile(deploy, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestRunRejectsAccountKeys(t *testing.T) {
 	ln.Close()
 	dir := t.TempDir()
 	deploy := filepath.Join(dir, "deploy.json")
-	body := `{"regions":{"tw":{"endpoints":["` + endpoint + `"]}},"instances":{"controller":"tw"},"planes":{}}`
+	body := `{"endpoints":["` + endpoint + `"],"instances":{"controller":"tw"},"planes":{}}`
 	if err := os.WriteFile(deploy, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -454,27 +454,22 @@ func getJSON(t *testing.T, url string, out any) (int, []byte) {
 
 func TestChildFollowsAndShutsDown(t *testing.T) {
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
+	server := etcdtest.Start(t)
 	topo := state.Topology{
-		Regions: map[string]state.Region{},
+		Endpoints: server.Endpoints(),
 		Instances: map[string]string{
 			state.ControllerInstance: "tw",
 			"md-tw-1":                "tw",
 			"md-jp-1":                "jp",
 		},
 	}
-	for region, srv := range servers {
-		topo.Regions[region] = state.Region{Endpoints: srv.Endpoints()}
-	}
 	planes := map[string]state.Plane{"md-tw-1": state.PlaneMD, "md-jp-1": state.PlaneMD}
-	tables, err := state.AuthTables(topo, planes)
+	roles, err := state.AuthRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for region, srv := range servers {
-		if err := state.EnsureAuth(ctx, srv.Client(t), tables[region], etcdtest.Password); err != nil {
-			t.Fatalf("auth %s: %v", region, err)
-		}
+	if err := state.EnsureAuth(ctx, server.Client(t), roles, etcdtest.Password); err != nil {
+		t.Fatalf("auth: %v", err)
 	}
 	dir := t.TempDir()
 	dep, err := json.Marshal(struct {
@@ -520,7 +515,7 @@ func TestChildFollowsAndShutsDown(t *testing.T) {
 		addr = got
 		return nil
 	})
-	until(t, 30*time.Second, "both regions ready", func() error {
+	until(t, 30*time.Second, "the store is available", func() error {
 		if !c.running() {
 			return fmt.Errorf("exited\n%s", c.out.String())
 		}
@@ -537,7 +532,7 @@ func TestChildFollowsAndShutsDown(t *testing.T) {
 		return nil
 	})
 	key := state.AgentKey(state.PlaneMD, "md-tw-1")
-	resp, err := servers["tw"].Client(t).Put(ctx, key, "1")
+	resp, err := server.Client(t).Put(ctx, key, "1")
 	if err != nil {
 		t.Fatal(err)
 	}
