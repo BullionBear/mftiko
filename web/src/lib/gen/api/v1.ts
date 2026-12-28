@@ -97,10 +97,10 @@ export interface paths {
         put?: never;
         /**
          * 部署 session
-         * @description 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 store 的 spec，最後標成 `created`（E10-D031）。
+         * @description 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
          *     `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-         *     Postgres 或 store 不可用時回 503，不寫 spec。
-         *     可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+         *     Postgres 不可用時回 503。
+         *     可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
          */
         post: operations["createSession"];
         delete?: never;
@@ -122,7 +122,7 @@ export interface paths {
         post?: never;
         /**
          * 刪除 terminal 的 session
-         * @description 相當於 `docker rm`（E10-D017）。先把最後的 status 寫進 `session_records` 並關閉那一列，再以 txn 刪 store 的 spec 與 status（E10-D031）。
+         * @description 相當於 `docker rm`（E10-D017）。在同一個 transaction 裡把最後的 status 寫進 `session_records`、關閉那一列，並刪掉 store 的 spec 與 status（E10-D031、E25-D017）。
          *     之後 STS 清掉主機上的 log 與目錄（E10-D016）。非 terminal 的回 409（`not_terminal`）：要結束 session 用 `POST /sessions/{session_id}/end`。
          *     保留期到了 API 也會自己刪。
          */
@@ -320,7 +320,7 @@ export interface paths {
         post?: never;
         /**
          * 刪除帳號
-         * @description 軟刪除：Postgres 列留下並設 `deleted_at`，每個副本的 store 投影刪掉；副本列留下，由 reconcile 再試 store 刪除（E21-D012、E21-D024）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。
+         * @description 軟刪除：Postgres 列留下並設 `deleted_at`，它的副本與 store 裡的帳號一起刪掉（E21-D012、E21-D024、E25-D017）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。
          */
         delete: operations["deleteAccount"];
         options?: never;
@@ -704,7 +704,7 @@ export interface components {
              * @description 來自 `session_records`（E10-D031）。Postgres 不可用時省略。
              */
             created_at?: string;
-            /** @description 建立這個 session 的使用者（E10-D031）。沒有對應的 `session_records` 列，或 Postgres 不可用時省略。E10-D072 修改 E10-D031：reconcile 不補列。 */
+            /** @description 建立這個 session 的使用者（E10-D031）。沒有對應的 `session_records` 列，或 Postgres 不可用時省略。 */
             created_by?: string | null;
             spec: components["schemas"]["SessionSpecView"];
             status?: components["schemas"]["SessionStatus"];
@@ -810,8 +810,8 @@ export interface components {
             stderr: string;
         };
         /**
-         * @description `pending`：已寫 Postgres、store 還沒確認。`created`：store 已有 spec。`abandoned`：超過 2 分鐘仍沒有對應 spec（E10-D069）。
-         *     `closed`：store 的 spec 已刪除，`final` 是最後的狀態（E10-D031）。
+         * @description `created`：store 有 spec。`closed`：store 的 spec 已刪除，`final` 是最後的狀態（E10-D031）。
+         *     `pending` 與 `abandoned` 只出現在 E25 之前的紀錄：當時紀錄與 spec 分兩次寫，`abandoned` 是 spec 一直沒有寫成的（E10-D069、E25-D017）。
          * @enum {string}
          */
         SessionRecordState: "pending" | "created" | "abandoned" | "closed";

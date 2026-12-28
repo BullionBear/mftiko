@@ -137,7 +137,7 @@ type ClientInterface interface {
 
 	// DeleteAccount 刪除帳號
 	//
-	// 軟刪除：Postgres 列留下並設 `deleted_at`，每個副本的 store 投影刪掉；副本列留下，由 reconcile 再試 store 刪除（E21-D012、E21-D024）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。.
+	// 軟刪除：Postgres 列留下並設 `deleted_at`，它的副本與 store 裡的帳號一起刪掉（E21-D012、E21-D024、E25-D017）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。.
 	//
 	// Corresponds with DELETE /accounts/{api_id} (the `DeleteAccount` operationId).
 	DeleteAccount(ctx context.Context, apiId APIID, params *DeleteAccountParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -274,10 +274,10 @@ type ClientInterface interface {
 
 	// CreateSessionWithBody 部署 session
 	//
-	// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 store 的 spec，最後標成 `created`（E10-D031）。
+	// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 	// `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-	// Postgres 或 store 不可用時回 503，不寫 spec。
-	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+	// Postgres 不可用時回 503。
+	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -286,10 +286,10 @@ type ClientInterface interface {
 
 	// CreateSession 部署 session
 	//
-	// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 store 的 spec，最後標成 `created`（E10-D031）。
+	// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 	// `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-	// Postgres 或 store 不可用時回 503，不寫 spec。
-	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+	// Postgres 不可用時回 503。
+	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -298,7 +298,7 @@ type ClientInterface interface {
 
 	// DeleteSession 刪除 terminal 的 session
 	//
-	// 相當於 `docker rm`（E10-D017）。先把最後的 status 寫進 `session_records` 並關閉那一列，再以 txn 刪 store 的 spec 與 status（E10-D031）。
+	// 相當於 `docker rm`（E10-D017）。在同一個 transaction 裡把最後的 status 寫進 `session_records`、關閉那一列，並刪掉 store 的 spec 與 status（E10-D031、E25-D017）。
 	// 之後 STS 清掉主機上的 log 與目錄（E10-D016）。非 terminal 的回 409（`not_terminal`）：要結束 session 用 `POST /sessions/{session_id}/end`。
 	// 保留期到了 API 也會自己刪。
 	//
@@ -452,7 +452,7 @@ func (c *Client) CreateAccount(ctx context.Context, body CreateAccountJSONReques
 
 // DeleteAccount 刪除帳號
 //
-// 軟刪除：Postgres 列留下並設 `deleted_at`，每個副本的 store 投影刪掉；副本列留下，由 reconcile 再試 store 刪除（E21-D012、E21-D024）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。.
+// 軟刪除：Postgres 列留下並設 `deleted_at`，它的副本與 store 裡的帳號一起刪掉（E21-D012、E21-D024、E25-D017）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。.
 //
 // Corresponds with DELETE /accounts/{api_id} (the `DeleteAccount` operationId).
 func (c *Client) DeleteAccount(ctx context.Context, apiId APIID, params *DeleteAccountParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -749,10 +749,10 @@ func (c *Client) ListSessions(ctx context.Context, params *ListSessionsParams, r
 
 // CreateSessionWithBody 部署 session
 //
-// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 store 的 spec，最後標成 `created`（E10-D031）。
+// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 // `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-// Postgres 或 store 不可用時回 503，不寫 spec。
-// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+// Postgres 不可用時回 503。
+// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 //
 // Takes any type of body and a specified content type.
 //
@@ -771,10 +771,10 @@ func (c *Client) CreateSessionWithBody(ctx context.Context, params *CreateSessio
 
 // CreateSession 部署 session
 //
-// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 store 的 spec，最後標成 `created`（E10-D031）。
+// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 // `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-// Postgres 或 store 不可用時回 503，不寫 spec。
-// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+// Postgres 不可用時回 503。
+// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 //
 // Takes a body of the `application/json` content type.
 //
@@ -793,7 +793,7 @@ func (c *Client) CreateSession(ctx context.Context, params *CreateSessionParams,
 
 // DeleteSession 刪除 terminal 的 session
 //
-// 相當於 `docker rm`（E10-D017）。先把最後的 status 寫進 `session_records` 並關閉那一列，再以 txn 刪 store 的 spec 與 status（E10-D031）。
+// 相當於 `docker rm`（E10-D017）。在同一個 transaction 裡把最後的 status 寫進 `session_records`、關閉那一列，並刪掉 store 的 spec 與 status（E10-D031、E25-D017）。
 // 之後 STS 清掉主機上的 log 與目錄（E10-D016）。非 terminal 的回 409（`not_terminal`）：要結束 session 用 `POST /sessions/{session_id}/end`。
 // 保留期到了 API 也會自己刪。
 //
@@ -2326,7 +2326,7 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteAccountWithResponse 刪除帳號
 	//
-	// 軟刪除：Postgres 列留下並設 `deleted_at`，每個副本的 store 投影刪掉；副本列留下，由 reconcile 再試 store 刪除（E21-D012、E21-D024）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。.
+	// 軟刪除：Postgres 列留下並設 `deleted_at`，它的副本與 store 裡的帳號一起刪掉（E21-D012、E21-D024、E25-D017）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -2487,10 +2487,10 @@ type ClientWithResponsesInterface interface {
 
 	// CreateSessionWithBodyWithResponse 部署 session
 	//
-	// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 store 的 spec，最後標成 `created`（E10-D031）。
+	// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 	// `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-	// Postgres 或 store 不可用時回 503，不寫 spec。
-	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+	// Postgres 不可用時回 503。
+	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2499,10 +2499,10 @@ type ClientWithResponsesInterface interface {
 
 	// CreateSessionWithResponse 部署 session
 	//
-	// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 store 的 spec，最後標成 `created`（E10-D031）。
+	// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 	// `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-	// Postgres 或 store 不可用時回 503，不寫 spec。
-	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+	// Postgres 不可用時回 503。
+	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2511,7 +2511,7 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteSessionWithResponse 刪除 terminal 的 session
 	//
-	// 相當於 `docker rm`（E10-D017）。先把最後的 status 寫進 `session_records` 並關閉那一列，再以 txn 刪 store 的 spec 與 status（E10-D031）。
+	// 相當於 `docker rm`（E10-D017）。在同一個 transaction 裡把最後的 status 寫進 `session_records`、關閉那一列，並刪掉 store 的 spec 與 status（E10-D031、E25-D017）。
 	// 之後 STS 清掉主機上的 log 與目錄（E10-D016）。非 terminal 的回 409（`not_terminal`）：要結束 session 用 `POST /sessions/{session_id}/end`。
 	// 保留期到了 API 也會自己刪。
 	//
@@ -4111,7 +4111,7 @@ func (c *ClientWithResponses) CreateAccountWithResponse(ctx context.Context, bod
 
 // DeleteAccountWithResponse 刪除帳號
 //
-// 軟刪除：Postgres 列留下並設 `deleted_at`，每個副本的 store 投影刪掉；副本列留下，由 reconcile 再試 store 刪除（E21-D012、E21-D024）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。.
+// 軟刪除：Postgres 列留下並設 `deleted_at`，它的副本與 store 裡的帳號一起刪掉（E21-D012、E21-D024、E25-D017）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -4368,10 +4368,10 @@ func (c *ClientWithResponses) ListSessionsWithResponse(ctx context.Context, para
 
 // CreateSessionWithBodyWithResponse 部署 session
 //
-// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 store 的 spec，最後標成 `created`（E10-D031）。
+// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 // `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-// Postgres 或 store 不可用時回 503，不寫 spec。
-// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+// Postgres 不可用時回 503。
+// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -4386,10 +4386,10 @@ func (c *ClientWithResponses) CreateSessionWithBodyWithResponse(ctx context.Cont
 
 // CreateSessionWithResponse 部署 session
 //
-// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 store 的 spec，最後標成 `created`（E10-D031）。
+// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 // `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-// Postgres 或 store 不可用時回 503，不寫 spec。
-// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+// Postgres 不可用時回 503。
+// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -4404,7 +4404,7 @@ func (c *ClientWithResponses) CreateSessionWithResponse(ctx context.Context, par
 
 // DeleteSessionWithResponse 刪除 terminal 的 session
 //
-// 相當於 `docker rm`（E10-D017）。先把最後的 status 寫進 `session_records` 並關閉那一列，再以 txn 刪 store 的 spec 與 status（E10-D031）。
+// 相當於 `docker rm`（E10-D017）。在同一個 transaction 裡把最後的 status 寫進 `session_records`、關閉那一列，並刪掉 store 的 spec 與 status（E10-D031、E25-D017）。
 // 之後 STS 清掉主機上的 log 與目錄（E10-D016）。非 terminal 的回 409（`not_terminal`）：要結束 session 用 `POST /sessions/{session_id}/end`。
 // 保留期到了 API 也會自己刪。
 //

@@ -902,7 +902,7 @@ type Session struct {
 	// CreatedAt 來自 `session_records`（E10-D031）。Postgres 不可用時省略。
 	CreatedAt *time.Time `json:"created_at,omitempty"`
 
-	// CreatedBy 建立這個 session 的使用者（E10-D031）。沒有對應的 `session_records` 列，或 Postgres 不可用時省略。E10-D072 修改 E10-D031：reconcile 不補列。
+	// CreatedBy 建立這個 session 的使用者（E10-D031）。沒有對應的 `session_records` 列，或 Postgres 不可用時省略。
 	CreatedBy *string `json:"created_by,omitempty"`
 
 	// Dependencies 執行中取自指派的 `bindings`；terminal 之後取自 status 的 `dependency` condition（E10-D014）。
@@ -972,7 +972,7 @@ type SessionDetail struct {
 	// CreatedAt 來自 `session_records`（E10-D031）。Postgres 不可用時省略。
 	CreatedAt *time.Time `json:"created_at,omitempty"`
 
-	// CreatedBy 建立這個 session 的使用者（E10-D031）。沒有對應的 `session_records` 列，或 Postgres 不可用時省略。E10-D072 修改 E10-D031：reconcile 不補列。
+	// CreatedBy 建立這個 session 的使用者（E10-D031）。沒有對應的 `session_records` 列，或 Postgres 不可用時省略。
 	CreatedBy *string `json:"created_by,omitempty"`
 
 	// Dependencies 執行中取自指派的 `bindings`；terminal 之後取自 status 的 `dependency` condition（E10-D014）。
@@ -1027,8 +1027,8 @@ type SessionRecord struct {
 	// Spec store 裡的 spec，以 API 的型別呈現。策略已解析成 digest；帳號的 `td_instance` 來自建立 session 的請求（E21-D005）。
 	Spec SessionSpecView `json:"spec"`
 
-	// State `pending`：已寫 Postgres、store 還沒確認。`created`：store 已有 spec。`abandoned`：超過 2 分鐘仍沒有對應 spec（E10-D069）。
-	// `closed`：store 的 spec 已刪除，`final` 是最後的狀態（E10-D031）。
+	// State `created`：store 有 spec。`closed`：store 的 spec 已刪除，`final` 是最後的狀態（E10-D031）。
+	// `pending` 與 `abandoned` 只出現在 E25 之前的紀錄：當時紀錄與 spec 分兩次寫，`abandoned` 是 spec 一直沒有寫成的（E10-D069、E25-D017）。
 	State       SessionRecordState `json:"state"`
 	StsInstance InstanceName       `json:"sts_instance"`
 
@@ -1043,8 +1043,8 @@ type SessionRecordList struct {
 	NextCursor *string         `json:"next_cursor,omitempty"`
 }
 
-// SessionRecordState `pending`：已寫 Postgres、store 還沒確認。`created`：store 已有 spec。`abandoned`：超過 2 分鐘仍沒有對應 spec（E10-D069）。
-// `closed`：store 的 spec 已刪除，`final` 是最後的狀態（E10-D031）。
+// SessionRecordState `created`：store 有 spec。`closed`：store 的 spec 已刪除，`final` 是最後的狀態（E10-D031）。
+// `pending` 與 `abandoned` 只出現在 E25 之前的紀錄：當時紀錄與 spec 分兩次寫，`abandoned` 是 spec 一直沒有寫成的（E10-D069、E25-D017）。
 type SessionRecordState string
 
 // SessionRemovedEvent defines model for SessionRemovedEvent.
