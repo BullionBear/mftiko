@@ -11,7 +11,7 @@ import (
 // Record is the controller's AgentRecord (E13-D014): plane ctl, instance
 // controller, the term's epoch, the release, and when this process became
 // leader. The strings match state.PlaneCtl and state.ControllerInstance; this
-// package does not import state, because state links etcd (E13-D001).
+// package does not import state, because state links the Postgres driver (E13-D001).
 func Record(epoch int64, release string, startedAtNs int64) *statev1.AgentRecord {
 	return &statev1.AgentRecord{
 		Plane: "ctl", Instance: "controller", Epoch: epoch,

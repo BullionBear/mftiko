@@ -150,6 +150,18 @@ func (s *Server) Apply(t testing.TB, roles []kv.Role) {
 	}
 }
 
+// TakeOver is another process winning inst's lease, unknown to the one that holds it.
+func (s *Server) TakeOver(t testing.TB, inst string) {
+	t.Helper()
+	s.Exec(t, `UPDATE cp.lease SET epoch = epoch + 1, holder = 'another', expires_at = clock_timestamp() + interval '1 minute' WHERE inst = $1`, inst)
+}
+
+// RunOut is inst's lease running out, unknown to the process that holds it. The next reader clears it.
+func (s *Server) RunOut(t testing.TB, inst string) {
+	t.Helper()
+	s.Exec(t, `UPDATE cp.lease SET expires_at = clock_timestamp() - interval '1 second' WHERE inst = $1`, inst)
+}
+
 // Stop kills Postgres. Only a server from Start: others use a shared one.
 func (s *Server) Stop(t testing.TB) {
 	t.Helper()

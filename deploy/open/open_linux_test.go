@@ -1,5 +1,5 @@
 // Package open_test runs the whole way of a session whose market data and trading end are its author's own programs
-// (EPIC E24): the real API, controller, agents and shims as processes of their own, with etcd under RBAC, PostgreSQL,
+// (EPIC E24): the real API, controller, agents and shims as processes of their own, with PostgreSQL,
 // a NATS server that enforces every user's permissions, and a registry. The exchanges are in this process or in the
 // workers, and SYM is a stand-in.
 package open_test
@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,7 +33,6 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/natsdev"
 	"github.com/BullionBear/mftiko/internal/platform/pgtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 const (
@@ -145,6 +145,7 @@ func readOrders(t *testing.T, path string) []venueOrder {
 type stack struct {
 	t                  *testing.T
 	dir, bin, registry string
+	pg                 string // the DSN of its owner
 }
 
 func (d *stack) path(name string) string { return filepath.Join(d.dir, name) }
@@ -169,13 +170,13 @@ func must[T any](t *testing.T) func(T, error) T {
 // deployment builds the platform and starts it: one region, one instance of each plane.
 func deployment(t *testing.T) *stack {
 	t.Helper()
-	etcd, pg := etcdtest.Start(t), pgtest.Start(t)        // both skip when their server is not there
+	pg := pgtest.Start(t)                                 // it skips when there is no postgres
 	dir := must[string](t)(os.MkdirTemp("/tmp", "open-")) // the shims' sockets need a short path
-	d := &stack{t: t, dir: dir, bin: filepath.Join(dir, "bin"), registry: artifacttest.New(t).Addr()}
+	d := &stack{t: t, dir: dir, bin: filepath.Join(dir, "bin"), registry: artifacttest.New(t).Addr(), pg: pg.DSN()}
 	t.Cleanup(func() { killUnder(dir); os.RemoveAll(dir) })
 	root := must[string](t)(filepath.Abs("../.."))
 	build := exec.Command("go", "build", "-o", d.bin+"/")
-	for _, p := range []string{"", "-api", "-controller", "-sts-agent", "-md-agent", "-td-agent", "-shim", "-md-conn", "-td-account", "-migrate", "-seal", "-pack"} {
+	for _, p := range []string{"", "-api", "-controller", "-sts-agent", "-md-agent", "-td-agent", "-shim", "-md-conn", "-td-account", "-migrate", "-store", "-seal", "-pack"} {
 		build.Args = append(build.Args, "./cmd/mftiko"+p)
 	}
 	build.Args = append(build.Args, "./examples/strategies/hello", "./examples/md/go", "./examples/td/paper")
@@ -185,19 +186,16 @@ func deployment(t *testing.T) *stack {
 	}
 
 	instances := map[string]state.Plane{"md1": state.PlaneMD, "td1": state.PlaneTD, "sts1": state.PlaneSTS}
-	topo := state.Topology{Endpoints: etcd.Endpoints(), Instances: map[string]string{"controller": "tw"}}
+	regions := map[string]string{"controller": "tw"}
 	for name := range instances {
-		topo.Instances[name] = "tw"
+		regions[name] = "tw"
 	}
-	roles := must[[]state.Role](t)(state.AuthRoles(topo, instances))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := state.EnsureAuth(ctx, etcd.Client(t), roles, etcdtest.Password); err != nil {
+	d.file("deployment.json", string(must[[]byte](t)(json.Marshal(map[string]any{"instances": regions, "planes": instances}))))
+	d.once("mftiko-migrate", "-database", d.pg, "up")
+	if err := os.Mkdir(d.path("pg"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	d.file("deployment.json", string(must[[]byte](t)(json.Marshal(map[string]any{
-		"endpoints": etcd.Endpoints(), "instances": topo.Instances, "planes": instances,
-	}))))
+	d.once("mftiko-store", "-database", d.pg, "roles", "-in", d.path("deployment.json"), "-apply", "-secrets", d.path("pg"))
 
 	nats := must[*conform.NATS](t)(conform.StartNATS(natsdev.Options{MDInsts: []string{"md1"}}))
 	t.Cleanup(nats.Close)
@@ -217,7 +215,6 @@ func deployment(t *testing.T) *stack {
 	binance := httptest.NewServer(exchangetest.NewBinanceSpot())
 	t.Cleanup(binance.Close)
 
-	d.once("mftiko-migrate", "-database", pg.DSN(), "up")
 	d.once("mftiko-seal", "keygen", "-key", d.path("seal.key"))
 	listen := freeAddr(t)
 	sum := sha256.Sum256([]byte(token))
@@ -232,15 +229,15 @@ func deployment(t *testing.T) *stack {
 
 	secret := func(b byte) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)) }
 	d.run("mftiko-api", "api", []string{
-		"MFTIKO_POSTGRES_DSN=" + pg.DSN(), "MFTIKO_COOKIE_KEY=" + secret(1), "MFTIKO_ACCOUNT_KEYS=v1:" + secret(2),
+		"MFTIKO_POSTGRES_DSN=" + d.pg, "MFTIKO_COOKIE_KEY=" + secret(1), "MFTIKO_ACCOUNT_KEYS=v1:" + secret(2),
 	}, "-in", d.path("deployment.json"), "-config", d.path("api.json"))
-	d.run("mftiko-controller", "controller", nil, "-in", d.path("deployment.json"))
+	d.run("mftiko-controller", "controller", d.store("controller"), "-in", d.path("deployment.json"))
 	agent := func(plane, name string, args ...string) {
 		work := d.path(name)
 		if err := os.Mkdir(work, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		d.run("mftiko-"+plane+"-agent", name, nil, append([]string{
+		d.run("mftiko-"+plane+"-agent", name, d.store(name), append([]string{
 			"-instance", name, "-topology", d.path("deployment.json"), "-work-dir", work, "-data", work, "-shim", d.bin + "/mftiko-shim",
 			"-nats", nats.URL(), "-nats-account", nats.Manifest.Account, "-plain-http-hosts", d.registry,
 		}, args...)...)
@@ -291,12 +288,21 @@ func killUnder(dir string) {
 	}
 }
 
-// run starts a server as the etcd user of that name, and ends it with the test.
-func (d *stack) run(name, user string, env []string, args ...string) {
+// store is the environment of the server that has role at Postgres.
+func (d *stack) store(role string) []string {
 	d.t.Helper()
-	log := must[*os.File](d.t)(os.Create(d.path(user + ".log")))
+	u := must[*url.URL](d.t)(url.Parse(d.pg))
+	secret := must[[]byte](d.t)(os.ReadFile(filepath.Join(d.path("pg"), role)))
+	u.User = url.UserPassword(role, strings.TrimSpace(string(secret)))
+	return []string{"MFTIKO_POSTGRES_DSN=" + u.String()}
+}
+
+// run starts a server, and ends it with the test.
+func (d *stack) run(name, as string, env []string, args ...string) {
+	d.t.Helper()
+	log := must[*os.File](d.t)(os.Create(d.path(as + ".log")))
 	cmd := exec.Command(filepath.Join(d.bin, name), args...)
-	cmd.Env = append(append(os.Environ(), "MFTIKO_ETCD_PASSWORD="+etcdtest.Password(user)), env...)
+	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
 		d.t.Fatal(err)
@@ -313,7 +319,7 @@ func (d *stack) run(name, user string, env []string, args ...string) {
 		}
 		log.Close()
 		if d.t.Failed() {
-			b, _ := os.ReadFile(d.path(user + ".log"))
+			b, _ := os.ReadFile(d.path(as + ".log"))
 			d.t.Logf("%s:\n%s", name, b[max(0, len(b)-6000):])
 		}
 	})

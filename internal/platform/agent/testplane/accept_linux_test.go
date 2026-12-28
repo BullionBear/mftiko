@@ -3,7 +3,6 @@ package testplane
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"slices"
 	"strconv"
@@ -167,7 +166,7 @@ func TestPreempted(t *testing.T) {
 	}
 }
 
-// An agent superseded in etcd: a newer term has taken the writer key (PROTOCOL §3.2 W2 step 3). The old agent's
+// An agent superseded in the store: another process has won its lease (PROTOCOL §3.2 W2). The old agent's
 // next write fails with ErrSuperseded, and it ends without touching the worker.
 func TestSuperseded(t *testing.T) {
 	e := setup(t)
@@ -176,9 +175,7 @@ func TestSuperseded(t *testing.T) {
 	e.waitStatus("a", "RUNNING", phase(runner.PhaseRunning, 1))
 	pid := e.workerPid("a")
 
-	if _, err := e.root.Put(testCtx(t), state.WriterKey(plane, inst), fmt.Sprintf("%020d", 2)); err != nil {
-		t.Fatal(err)
-	}
+	e.s.TakeOver(t, inst)
 	e.want("b", Worker{}) // its incarnation is a fenced write
 	wantErr(t, done, ret, "ErrSuperseded", func(err error) bool {
 		return errors.Is(err, runner.ErrTermEnded) && errors.Is(err, state.ErrSuperseded)

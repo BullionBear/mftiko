@@ -16,16 +16,16 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
-// shutdownTimeout bounds the revoke and the close of the store after the term ends.
+// shutdownTimeout bounds the resignation and the close of the store after the term ends.
 const shutdownTimeout = 5 * time.Second
 
 // Config is one controller process.
 type Config struct {
 	Topology state.Topology
 	// Planes is the deployment's plane of every instance except the controller,
-	// the same map mftiko-etcd-roles reads (E13-D017).
+	// the same map mftiko-store roles reads (E13-D017).
 	Planes  map[string]state.Plane
-	Dial    state.DialFunc // authenticated as the etcd user "controller"
+	DSN     string // the store, as the role "controller"
 	Term    state.TermOptions
 	Release string // AgentRecord.release
 	// StaleAfter is how old the store's LastContact may be before the view is
@@ -54,7 +54,7 @@ type Controller struct {
 }
 
 // Run campaigns, writes the AgentRecord, and blocks until ctx is canceled or
-// the term ends. A canceled ctx revokes and returns nil (E13-D015). ErrSuperseded
+// the term ends. A canceled ctx resigns and returns nil (E13-D015). ErrSuperseded
 // and ErrSessionLost are returned as themselves.
 func Run(ctx context.Context, cfg Config) error {
 	c, err := Start(ctx, cfg)
@@ -71,7 +71,7 @@ func Start(ctx context.Context, cfg Config) (*Controller, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	st, err := state.NewStore(cfg.Topology, cfg.Dial)
+	st, err := state.NewStore(cfg.Topology, cfg.DSN, &cfg.Log)
 	if err != nil {
 		return nil, fmt.Errorf("controller: %w", err)
 	}
@@ -126,8 +126,8 @@ func (cfg Config) validate() error {
 		return err
 	}
 	switch {
-	case cfg.Dial == nil:
-		return errors.New("controller: dial is required")
+	case cfg.DSN == "":
+		return errors.New("controller: the store's DSN is required")
 	case cfg.Term.ID == "":
 		return errors.New("controller: term ID is required")
 	case cfg.Term.SessionTTL < 0:
@@ -207,15 +207,13 @@ func (c *Controller) shutdown() {
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if err := c.term.Close(ctx); err != nil {
-		c.log.Warn().Err(err).Msg("revoke")
+		c.log.Warn().Err(err).Msg("resign")
 	}
 	if c.intake != nil {
 		c.intake.stop()
 	}
 	c.writes.stop()
-	if err := c.st.Close(); err != nil {
-		c.log.Warn().Err(err).Msg("close the store")
-	}
+	c.st.Close()
 }
 
 func release(term *state.Term, st *state.Store) {

@@ -25,6 +25,7 @@ import (
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 )
 
 // E10-D061: the catalog is checked against registry:2, the image CI already runs.
@@ -47,8 +48,12 @@ var (
 	stopRegistry func()
 )
 
+// shared is the one Postgres of these tests, each of which takes a store of its own on it.
+var shared kvtest.Shared
+
 func TestMain(m *testing.M) {
 	code := m.Run()
+	shared.Close()
 	if stopRegistry != nil {
 		stopRegistry()
 	}

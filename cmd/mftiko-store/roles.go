@@ -169,7 +169,7 @@ func runClean(ctx context.Context, e env, args []string) error {
 	if err != nil {
 		return err
 	}
-	prefixes, exact := state.RetireCleanTargets(d.Planes[inst], inst)
+	prefixes := state.RetireCleanTargets(d.Planes[inst], inst)
 	if len(prefixes) == 0 {
 		return fmt.Errorf("instance %q is not an sts, md or td agent of the deployment", inst)
 	}
@@ -180,9 +180,6 @@ func runClean(ctx context.Context, e env, args []string) error {
 	var ops []kv.Op
 	for _, p := range prefixes {
 		ops = append(ops, kv.OpDelete(p, kv.WithPrefix()))
-	}
-	for _, k := range exact {
-		ops = append(ops, kv.OpDelete(k))
 	}
 	resp, err := kv.Txn{
 		If: []kv.Cmp{

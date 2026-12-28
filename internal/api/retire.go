@@ -4,15 +4,14 @@ import (
 	"errors"
 	"net/http"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
-
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
 // RetireInstance permanently retires one agent instance (E12-D033).
 //
-// The etcd marker is written first, and only when that instance's AgentRecord
+// The marker in the store is written first, and only when that instance's AgentRecord
 // is absent. A present record is 409 and writes nothing, including the Postgres
 // row. The marker is not deleted. A repeat call while the agent is still absent
 // is 204. Postgres is inserted after the marker so a retry covers a lost insert;
@@ -35,8 +34,8 @@ func (s *Server) RetireInstance(w http.ResponseWriter, r *http.Request, name api
 		return
 	}
 	resp, err := txn(r.Context(), s.st.APIWriter(),
-		[]clientv3.Cmp{clientv3.Compare(clientv3.Version(state.AgentKey(plane, inst)), "=", 0)},
-		[]clientv3.Op{clientv3.OpPut(state.RetiredKey(inst), inst)},
+		[]kv.Cmp{kv.Compare(kv.Version(state.AgentKey(plane, inst)), "=", 0)},
+		[]kv.Op{kv.OpPut(state.RetiredKey(inst), inst)},
 		nil,
 	)
 	if err != nil {

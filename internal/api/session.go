@@ -7,12 +7,11 @@ import (
 	"io"
 	"net/http"
 
-	"go.etcd.io/etcd/api/v3/mvccpb"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
@@ -290,7 +289,7 @@ func (s *Server) EndSession(w http.ResponseWriter, r *http.Request, id apiv1.Ses
 	var createRev int64
 	var ended []byte
 	key := state.SessionSpecKey(sts, sessionID)
-	rev, err := update(ctx, s.st.APIWriter(), key, endAttempts, func(cur *mvccpb.KeyValue) ([]byte, bool, error) {
+	rev, err := update(ctx, s.st.APIWriter(), key, endAttempts, func(cur *kv.KeyValue) ([]byte, bool, error) {
 		if cur == nil {
 			return nil, false, errNotFound
 		}
@@ -432,17 +431,12 @@ func (s *Server) rowForView(ctx context.Context, sessionID string, createRev int
 	return pairRecord(rows, sessionID, createRev, spec), nil
 }
 
-func getKV(ctx context.Context, w txner, key string) (*mvccpb.KeyValue, error) {
-	resp, err := txn(ctx, w, nil, []clientv3.Op{clientv3.OpGet(key)}, nil)
+func getKV(ctx context.Context, w txner, key string) (*kv.KeyValue, error) {
+	resp, err := txn(ctx, w, nil, []kv.Op{kv.OpGet(key)}, nil)
 	if err != nil {
 		return nil, err
 	}
-	kv := firstKV(resp, 0)
-	if kv == nil {
-		return nil, nil
-	}
-	// The txn response owns these bytes. Clone keeps a copy the caller can use after it returns.
-	return proto.Clone(kv).(*mvccpb.KeyValue), nil
+	return firstKV(resp, 0), nil
 }
 
 func (s *Server) writeSessionProblem(w http.ResponseWriter, err error) {

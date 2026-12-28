@@ -2,11 +2,11 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
-
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
@@ -74,44 +74,18 @@ func (s *Server) available() bool {
 // runMirror keeps the one mirror of the whole keyspace, for the life of the process.
 func (s *Server) runMirror() {
 	defer s.wg.Done()
-	bo := s.minBackoff
-	for {
-		if s.stopped() {
-			return
-		}
-		r, err := s.st.Reader(s.ctx)
-		if s.stopped() {
-			return
-		}
-		if err != nil {
-			s.log.Warn().Err(err).Msg("mirror dial")
-			if !s.sleep(bo) {
-				return
-			}
-			bo = min(bo*2, s.maxBackoff)
-			continue
-		}
-		opt := s.cfg.Mirror
-		opt.Log = &s.log
-		m, err := state.NewMirror(r, keyPrefix, opt)
-		if err != nil {
-			s.log.Error().Err(err).Msg("mirror")
-			return
-		}
-		s.mirror.Store(m)
-		ctx, cancel := context.WithCancel(s.ctx)
-		s.wg.Add(1)
-		go s.watchMirror(ctx, m)
-		err = m.Run(s.ctx)
-		cancel()
-		if s.stopped() {
-			return
-		}
-		s.log.Warn().Err(err).Msg("mirror stopped")
-		if !s.sleep(bo) {
-			return
-		}
-		bo = min(bo*2, s.maxBackoff)
+	opt := s.cfg.Mirror
+	opt.Log = &s.log
+	m, err := state.NewMirror(s.st.Reader(), keyPrefix, opt)
+	if err != nil {
+		s.log.Error().Err(err).Msg("mirror")
+		return
+	}
+	s.mirror.Store(m)
+	s.wg.Add(1)
+	go s.watchMirror(s.ctx, m)
+	if err := m.Run(s.ctx); err != nil && !s.stopped() {
+		s.log.Error().Err(err).Msg("mirror stopped")
 	}
 }
 
@@ -134,14 +108,16 @@ func (s *Server) ring() {
 	}
 }
 
-const listPage int64 = 500
-
-// sessionsDeletedSince is the sessions that existed at rev and do not in the mirror, sorted. It fails when the store no
-// longer has that revision.
+// sessionsDeletedSince is the sessions deleted after rev that the mirror does not have, sorted. It fails when the store
+// has already forgotten some of them, or has never been at rev.
 func (s *Server) sessionsDeletedSince(ctx context.Context, rev int64) ([]string, error) {
-	r, err := s.st.Reader(ctx)
+	ch, err := s.st.Reader().Changes(ctx, keyPrefix, kv.PrefixEnd(keyPrefix), rev)
 	if err != nil {
 		return nil, err
+	}
+	if rev < ch.Compacted || rev > ch.Revision {
+		return nil, fmt.Errorf("api: nothing is known since revision %d: the store is at %d and forgot what was deleted up to %d",
+			rev, ch.Revision, ch.Compacted)
 	}
 	rd := s.read()
 	if !rd.ok {
@@ -149,28 +125,20 @@ func (s *Server) sessionsDeletedSince(ctx context.Context, rev int64) ([]string,
 	}
 	now := sessionIDs(rd.view)
 	var out []string
-	key, end := keyPrefix, clientv3.GetPrefixRangeEnd(keyPrefix)
-	for {
-		resp, err := r.Get(ctx, key, clientv3.WithRange(end), clientv3.WithRev(rev), clientv3.WithLimit(listPage), clientv3.WithKeysOnly())
+	for _, e := range ch.Events {
+		if !e.Deleted {
+			continue
+		}
+		_, inst, err := state.Owner(e.Key)
 		if err != nil {
-			return nil, err
+			continue
 		}
-		for _, kv := range resp.Kvs {
-			_, inst, err := state.Owner(string(kv.Key))
-			if err != nil {
-				continue
-			}
-			if id := sessionIDOfSpec(string(kv.Key), inst); id != "" {
-				if _, ok := now[id]; !ok {
-					out = append(out, id)
-				}
+		if id := sessionIDOfSpec(e.Key, inst); id != "" {
+			if _, ok := now[id]; !ok {
+				out = append(out, id)
 			}
 		}
-		if !resp.More || len(resp.Kvs) == 0 {
-			break
-		}
-		key = string(resp.Kvs[len(resp.Kvs)-1].Key) + "\x00"
 	}
 	slices.Sort(out)
-	return out, nil
+	return slices.Compact(out), nil
 }

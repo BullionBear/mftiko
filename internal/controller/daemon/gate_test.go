@@ -11,8 +11,8 @@ import (
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/controller"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 const gateFeed = "trade.BinanceUM_Perp_BTCUSDT"
@@ -26,12 +26,11 @@ func gateSpec(timeout uint32) *sessionv1.SessionSpec {
 	}
 }
 
-func gateStack(t *testing.T) (context.Context, *etcdtest.Server, state.Topology, map[string]state.Plane) {
+func gateStack(t *testing.T) (context.Context, *kvtest.Server, state.Topology, map[string]state.Plane) {
 	t.Helper()
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
+	srv := shared.Take(t)
 	topo := state.Topology{
-		Endpoints: srv.Endpoints(),
 		Instances: map[string]string{
 			state.ControllerInstance: "tw",
 			"sts-tw-1":               "tw",
@@ -39,14 +38,14 @@ func gateStack(t *testing.T) (context.Context, *etcdtest.Server, state.Topology,
 		},
 	}
 	planes := map[string]state.Plane{"sts-tw-1": state.PlaneSTS, "md-tw-1": state.PlaneMD}
-	applyPlanes(t, ctx, topo, planes, srv)
+	applyPlanes(t, topo, planes, srv)
 	return ctx, srv, topo, planes
 }
 
-func startGate(t *testing.T, resync time.Duration) (context.Context, *etcdtest.Server, *Controller) {
+func startGate(t *testing.T, resync time.Duration) (context.Context, *kvtest.Server, *Controller) {
 	t.Helper()
 	ctx, srv, topo, planes := gateStack(t)
-	cfg := config(topo, strings.ReplaceAll(t.Name(), "/", "_"), testLog(t))
+	cfg := config(srv, topo, strings.ReplaceAll(t.Name(), "/", "_"), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = resync
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
@@ -61,13 +60,13 @@ func gateFeedKey(id string) (demand, ack string) {
 	return state.MDDemandKey("md-tw-1", id, entry), state.MDAckKey("md-tw-1", id, entry)
 }
 
-func putGateAck(t *testing.T, ctx context.Context, srv *etcdtest.Server, id string, st statev1.EntryState, reason string) {
+func putGateAck(t *testing.T, ctx context.Context, srv *kvtest.Server, id string, st statev1.EntryState, reason string) {
 	t.Helper()
 	_, ack := gateFeedKey(id)
 	putProto(t, ctx, srv, ack, &statev1.EntryStatus{State: st, Reason: reason, Subject: "md.v1.f.md-tw-1.trade.X"})
 }
 
-func readGate(t *testing.T, ctx context.Context, srv *etcdtest.Server, id string) (*statev1.SessionDemand, stored, bool) {
+func readGate(t *testing.T, ctx context.Context, srv *kvtest.Server, id string) (*statev1.SessionDemand, stored, bool) {
 	t.Helper()
 	st, ok := kvOf(t, ctx, srv, gateSessionKey(id))
 	if !ok {
@@ -302,7 +301,7 @@ func TestGateTimeoutHandoff(t *testing.T) {
 		t.Fatal("assignment missing")
 	}
 
-	cfg := config(topo, t.Name(), testLog(t))
+	cfg := config(srv, topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = time.Hour
 	startAsync(t, ctx, cfg).ready(30 * time.Second)

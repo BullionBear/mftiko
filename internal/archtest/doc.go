@@ -8,7 +8,7 @@
 //     fasthttp, coder/websocket or sonic: they belong to the workers and exchange/transport, and sonic also to
 //     exchange/internal/codec (DECISIONS E03-D002).
 //   - sdk depends only on contract and pkg/logger. pkg/logger depends only on zerolog and the standard library.
-//     Nothing sdk links may be etcd, a PostgreSQL driver, exchange or internal (E15-D018), nor connect, grpc or
+//     Nothing sdk links may be a PostgreSQL driver, exchange or internal (E15-D018), nor connect, grpc or
 //     symv1connect (E22-D006).
 //   - examples use only sdk and contract, as an outside author would.
 //   - internal/platform imports no plane and no exchange.
@@ -16,7 +16,7 @@
 //     interfaces and exchange/transport only; cmd registers the exchanges. The API and the controller import no
 //     exchange at all and do not use sym.v1 or its symv1connect (DECISIONS E13-D001, E09-D007, E22-D006).
 //   - The agent planes' root packages (internal/sts, md, td), the controller's decisions (internal/controller)
-//     and the skeleton's decisions (internal/platform/agent) link no etcd, NATS, state, natsx, shim, or the
+//     and the skeleton's decisions (internal/platform/agent) link no PostgreSQL driver, NATS, kv, state, natsx, shim, or the
 //     skeleton's I/O (agent/c3, fleet, runner, testplane): they hold the decisions, testable without a cluster.
 //     The wiring is in internal/{plane}/daemon (DECISIONS E01-D010, E13-D001).
 //   - SYM's logic layer, the internal/sym root package, links no protocol: natsx, nats.go, connect, grpc or net/http.

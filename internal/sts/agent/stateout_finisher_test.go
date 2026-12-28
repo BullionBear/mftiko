@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
@@ -25,7 +24,7 @@ type putRecorder struct {
 	keys []string
 }
 
-func (w *putRecorder) Put(_ context.Context, key, _ string, _ ...clientv3.OpOption) error {
+func (w *putRecorder) Put(_ context.Context, key, _ string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.keys = append(w.keys, key)

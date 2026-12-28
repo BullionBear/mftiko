@@ -42,7 +42,7 @@ const dockerMediaTypeManifestList = "application/vnd.docker.distribution.manifes
 // (E10-D126). An empty Address means each repository name is already host[:port]/path; the host is taken
 // from that name (E10-D122). PlainHTTPHosts lists the hosts that use http. Credentials is one Docker
 // config.json, read with oras-go's credentials store, or empty for anonymous. A host with no auth entry
-// is anonymous (E10-D123). The file stays on the host: it is not in etcd or in a spec (E09-D010).
+// is anonymous (E10-D123). The file stays on the host: it is not in the store or in a spec (E09-D010).
 type Registry struct {
 	Address        string
 	Credentials    string

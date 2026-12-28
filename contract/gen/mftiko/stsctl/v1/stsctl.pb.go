@@ -25,7 +25,7 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// 綁定的狀態，對應 provider 的 ack（§3.5）。值與 state.v1.EntryState 相同；stsctl 自己定義，策略的契約才不綁在 etcd 的
+// 綁定的狀態，對應 provider 的 ack（§3.5）。值與 state.v1.EntryState 相同；stsctl 自己定義，策略的契約才不綁在 store 的
 // schema 上（DECISIONS E00-D007）。
 type BindingState int32
 
@@ -450,7 +450,7 @@ func (x *Fail) GetReason() string {
 // ack 的完整快照：controller 整理進 SessionDemand.bindings（§3.3），STS agent 轉成這個格式送給 worker。
 type Bindings struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Version       *v11.Version           `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"` // STS agent 為每個 session 產生，不是 etcd revision
+	Version       *v11.Version           `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"` // STS agent 為每個 session 產生，不是 store 的 revision
 	Feeds         []*FeedBinding         `protobuf:"bytes,2,rep,name=feeds,proto3" json:"feeds,omitempty"`
 	Selectors     []*SelectorBinding     `protobuf:"bytes,3,rep,name=selectors,proto3" json:"selectors,omitempty"`
 	Accounts      []*AccountBinding      `protobuf:"bytes,4,rep,name=accounts,proto3" json:"accounts,omitempty"`

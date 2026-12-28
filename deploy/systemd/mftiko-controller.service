@@ -4,7 +4,7 @@
 
 [Unit]
 Description=mftiko controller
-After=network-online.target etcd.service
+After=network-online.target postgresql.service
 Wants=network-online.target
 StartLimitIntervalSec=0
 

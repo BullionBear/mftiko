@@ -22,7 +22,7 @@ import (
 )
 
 // instanceNameRe is the instance name syntax (PROTOCOL §2). state keeps its copy unexported.
-var instanceNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+var instanceNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
 var (
 	errNameTaken  = errors.New("api: name is already in use")

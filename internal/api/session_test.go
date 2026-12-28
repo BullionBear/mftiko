@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
@@ -22,9 +21,8 @@ import (
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/platform/accountkey"
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
-	"github.com/BullionBear/mftiko/internal/platform/pgtest"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/migrations"
 )
 
 var (
@@ -35,7 +33,6 @@ var (
 type sessionEnv struct {
 	e     *writeEnv
 	s     *Server
-	pg    *pgtest.Server
 	clock *testClock
 	cat   *fakeCatalog
 }
@@ -63,40 +60,12 @@ func testCatalog() *fakeCatalog {
 	}
 }
 
-func applySchema(t *testing.T, dsn string) {
-	t.Helper()
-	ctx := t.Context()
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	for _, name := range []string{
-		"0003_audit.up.sql", "0004_session_records.up.sql", "0005_session_records_final.up.sql", "0006_retired_instances.up.sql",
-		"0008_accounts.up.sql", "0009_account_projection.up.sql", "0010_td_pubkeys.up.sql", "0011_account_replicas.up.sql",
-		"0012_session_record_api_ids.up.sql", "0014_account_worker.up.sql",
-	} {
-		b, err := migrations.FS.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := pgtest.ExecSQL(ctx, conn, string(b)); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-	}
-}
-
 func newSessionEnv(t *testing.T, opt sessionOpt) *sessionEnv {
 	t.Helper()
-	var pg *pgtest.Server
-	dsn := opt.dsn
-	if dsn == "" {
-		pg = pgtest.Start(t)
-		dsn = pg.DSN()
-		applySchema(t, dsn)
-	}
 	e := newWriteEnv(t)
-	e.cfg.PostgresDSN = dsn
+	if opt.dsn != "" {
+		e.cfg.PostgresDSN = opt.dsn
+	}
 	e.cfg.Users = []User{{Name: "ada", Token: sha256.Sum256([]byte(tokenAda))}}
 	e.cfg.ReconcileEvery = time.Hour
 	e.cfg.Kinds = testKinds() // of the accounts seeded below
@@ -113,10 +82,10 @@ func newSessionEnv(t *testing.T, opt sessionOpt) *sessionEnv {
 	cat := testCatalog()
 	s.catalog = cat
 	s.cfg.Allow = []string{"registry.example/mftiko"}
-	se := &sessionEnv{e: e, s: s, pg: pg, clock: opt.clock, cat: cat}
-	if pg != nil {
+	se := &sessionEnv{e: e, s: s, clock: opt.clock, cat: cat}
+	if opt.dsn == "" {
 		for _, id := range []int64{42, 43} {
-			seedSessionAccount(t, dsn, id)
+			seedSessionAccount(t, e.server.DSN(), id)
 		}
 	}
 	return se
@@ -268,7 +237,7 @@ func (se *sessionEnv) spec(t *testing.T, sts, id string) []byte {
 
 func (se *sessionEnv) specCount(t *testing.T, sts string) int {
 	t.Helper()
-	resp, err := se.e.server.Client(t).Get(t.Context(), state.SessionSpecPrefix(sts), clientv3.WithPrefix())
+	resp, err := se.e.server.Client(t).Get(t.Context(), state.SessionSpecPrefix(sts), kv.WithPrefix())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -694,7 +663,7 @@ func TestSessionValidation(t *testing.T) {
 		t.Fatalf("terminal overlap %d %s", code, body)
 	}
 
-	seedSessionAccount(t, se.pg.DSN(), 77)
+	seedSessionAccount(t, se.e.server.DSN(), 77)
 	code, _, body = se.post(t, `{"name":"n","sts_instance":"sts-tw-1","strategy":{"repository":"registry.example/mftiko/strategies","ref":"`+stratDig+`"},"accounts":[{"name":"a","api_id":77,"td_instance":"td-jp-1","algo_ids":[4]}]}`, nil)
 	onJP := mustSession(t, code, nilHdr(t, code, body), body)
 	if onJP.Spec.Accounts[0].TdInstance != "td-jp-1" {
@@ -737,7 +706,7 @@ func TestSessionReplicaPubkey(t *testing.T) {
 	}
 	mustProblem(t, body, http.StatusConflict, "td_pubkey_unavailable")
 	ctx := t.Context()
-	conn, err := pgx.Connect(ctx, se.pg.DSN())
+	conn, err := pgx.Connect(ctx, se.e.server.DSN())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1053,7 +1022,7 @@ func TestSessionCreateFailures(t *testing.T) {
 	}
 	mustProblem(t, body, http.StatusServiceUnavailable, "storage_unavailable")
 	if dead.specCount(t, "sts-tw-1") != 0 {
-		t.Fatal("postgres down wrote etcd")
+		t.Fatal("a spec was written without its record")
 	}
 }
 
@@ -1339,6 +1308,54 @@ func TestSessionReconcile(t *testing.T) {
 	}
 	if n != 2 {
 		t.Fatalf("collision rows %d", n)
+	}
+}
+
+// As deployed the store and the tables are one Postgres: with it gone every replica says so and stays up, and nothing it
+// answers looks like a session that is not there.
+func TestPostgresDown(t *testing.T) {
+	se := newSessionEnv(t, sessionOpt{})
+	cfg := se.e.cfg
+	cfg.PostgresDSN, cfg.storeDSN = se.e.proxy.DSN(se.e.server), ""
+	r := startRunning(t, cfg, se.e.log)
+	r.s.catalog = se.cat
+	one := &sessionEnv{e: se.e, s: r.s, cat: se.cat}
+	until(t, 30*time.Second, "ready", func() error {
+		if !r.s.available() {
+			return errors.New("not yet")
+		}
+		return nil
+	})
+	code, hdr, body := one.post(t, minBody("sts-tw-1"), nil)
+	sess := mustSession(t, code, hdr, body)
+	seen(t, r.s, state.SessionSpecKey("sts-tw-1", sess.Id))
+
+	se.e.cut(t, r.s)
+	if code, body := getJSON(t, "http://"+r.s.Addr()+"/readyz", nil); code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz %d %s", code, body)
+	}
+	for _, c := range []struct {
+		method, path, body string
+		code               int
+		want               string
+	}{
+		{http.MethodGet, "/api/v1/auth/me", "", http.StatusOK, `"ada"`},
+		{http.MethodGet, "/api/v1/sessions", "", http.StatusOK, `"unavailable_regions":["jp","tw"]`},
+		{http.MethodGet, "/api/v1/instances", "", http.StatusOK, `"unavailable_regions":["jp","tw"]`},
+		{http.MethodGet, "/api/v1/sessions/" + sess.Id, "", http.StatusServiceUnavailable, "region_unavailable"},
+		{http.MethodPost, "/api/v1/sessions", minBody("sts-tw-1"), http.StatusServiceUnavailable, "region_unavailable"},
+		{http.MethodPost, "/api/v1/sessions/" + sess.Id + "/end", "{}", http.StatusServiceUnavailable, "region_unavailable"},
+		{http.MethodGet, "/api/v1/accounts", "", http.StatusServiceUnavailable, "storage_unavailable"},
+	} {
+		code, _, body := one.call(t, c.method, c.path, c.body, nil)
+		if code != c.code || !strings.Contains(string(body), c.want) {
+			t.Errorf("%s %s: %d %s, want %d with %s", c.method, c.path, code, body, c.code, c.want)
+		}
+	}
+	se.e.restore(t, r.s)
+	code, _, body = one.call(t, http.MethodPost, "/api/v1/sessions/"+sess.Id+"/end", "{}", nil)
+	if code != http.StatusOK {
+		t.Fatalf("end once it is back: %d %s", code, body)
 	}
 }
 

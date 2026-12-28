@@ -47,9 +47,6 @@ type Server struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	minBackoff time.Duration
-	maxBackoff time.Duration
-
 	catalog         tagCatalog
 	strategyOnce    sync.Once
 	strategyHandler http.Handler
@@ -120,7 +117,10 @@ func start(cfg Config) (*Server, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	st, err := state.NewStore(cfg.Topology, state.AuthDial(state.UserAPI, cfg.EtcdPassword))
+	if cfg.storeDSN == "" {
+		cfg.storeDSN = cfg.PostgresDSN
+	}
+	st, err := state.NewStore(cfg.Topology, cfg.storeDSN, &cfg.Log)
 	if err != nil {
 		return nil, err
 	}
@@ -133,17 +133,6 @@ func start(cfg Config) (*Server, error) {
 	}
 	if s.now == nil {
 		s.now = time.Now
-	}
-	s.minBackoff = cfg.Mirror.MinBackoff
-	if s.minBackoff == 0 {
-		s.minBackoff = state.DefaultMirrorMinBackoff
-	}
-	s.maxBackoff = cfg.Mirror.MaxBackoff
-	if s.maxBackoff == 0 {
-		s.maxBackoff = state.DefaultMirrorMaxBackoff
-	}
-	if s.maxBackoff < s.minBackoff {
-		s.maxBackoff = s.minBackoff
 	}
 	if cfg.WebDir != "" {
 		root, err := os.OpenRoot(cfg.WebDir)

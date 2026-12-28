@@ -25,8 +25,8 @@ import (
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 func TestStatusReads(t *testing.T) {
@@ -482,12 +482,14 @@ func TestSSEResume(t *testing.T) {
 	}
 	other.close()
 
-	advanced := putKey(t, t.Context(), se.e.server, state.Root+"/compact-marker", "1")
-	if _, err := se.e.server.Client(t).Compact(t.Context(), advanced); err != nil {
-		t.Fatal(err)
-	}
+	// Something is deleted after that id, and then too long ago to be remembered.
+	marker := state.RetiredKey("md-jp-1")
+	putKey(t, t.Context(), se.e.server, marker, "x")
+	delKey(t, se.e.server, marker)
+	se.e.server.Exec(t, `UPDATE cp.kv SET deleted_at = deleted_at - interval '2 hours' WHERE deleted_at IS NOT NULL`)
+	se.e.server.Exec(t, `SELECT cp.expire()`)
 	reset := openSSE(t, se.s.Addr(), "topics=sessions", caught)
-	until(t, 10*time.Second, "a compacted revision resets", func() error {
+	until(t, 10*time.Second, "an id older than what is remembered resets", func() error {
 		if frames := reset.copy(); !hasEvent(frames, "reset") || !frameHasName(frames, sess.Id, "live") {
 			return fmt.Errorf("%+v", frames)
 		}
@@ -563,7 +565,7 @@ func TestSSEBufferDisconnects(t *testing.T) {
 	sseSendWait = 500 * time.Millisecond
 
 	se := newSessionEnv(t, sessionOpt{})
-	db, err := pgx.Connect(t.Context(), se.pg.DSN())
+	db, err := pgx.Connect(t.Context(), se.e.server.DSN())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -706,7 +708,7 @@ func callServer(t *testing.T, s *Server, method, path string) (int, http.Header,
 	return c.do(t, &http.Client{Timeout: 20 * time.Second}, "http://"+s.Addr())
 }
 
-func putProto(t *testing.T, srv *etcdtest.Server, key string, msg proto.Message) {
+func putProto(t *testing.T, srv *kvtest.Server, key string, msg proto.Message) {
 	t.Helper()
 	b, err := proto.Marshal(msg)
 	if err != nil {
@@ -715,7 +717,7 @@ func putProto(t *testing.T, srv *etcdtest.Server, key string, msg proto.Message)
 	putKey(t, t.Context(), srv, key, string(b))
 }
 
-func delKey(t *testing.T, srv *etcdtest.Server, key string) {
+func delKey(t *testing.T, srv *kvtest.Server, key string) {
 	t.Helper()
 	if _, err := srv.Client(t).Delete(t.Context(), key); err != nil {
 		t.Fatalf("delete %s: %v", key, err)

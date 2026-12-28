@@ -29,6 +29,7 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/agent/latest"
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/natsdev"
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/state"
@@ -37,15 +38,15 @@ import (
 )
 
 type options struct {
-	instance, topology, password, workDir, shim, account string
-	natsURL, natsAccount, natsSigningKey, sealKey        string
-	endpoints, restEndpoints                             string
-	simulated                                            bool
-	linger                                               time.Duration
-	logRetainDays                                        int
-	artifact                                             latest.Flags
-	declared                                             string // true, false or empty
-	plainHosts                                           string
+	instance, topology, dsn, workDir, shim, account string
+	natsURL, natsAccount, natsSigningKey, sealKey   string
+	endpoints, restEndpoints                        string
+	simulated                                       bool
+	linger                                          time.Duration
+	logRetainDays                                   int
+	artifact                                        latest.Flags
+	declared                                        string // true, false or empty
+	plainHosts                                      string
 }
 
 func main() {
@@ -53,7 +54,7 @@ func main() {
 	version := flag.Bool("version", false, "print the release and exit")
 	flag.StringVar(&o.instance, "instance", "", "TD instance name")
 	flag.StringVar(&o.topology, "topology", "", "deployment topology JSON")
-	flag.StringVar(&o.password, "etcd-password", os.Getenv("MFTIKO_ETCD_PASSWORD"), "etcd password (default $MFTIKO_ETCD_PASSWORD)")
+	dsn := kv.DSNFlag(flag.CommandLine)
 	flag.StringVar(&o.workDir, "work-dir", "", "sockets, exit files, and worker logs")
 	flag.StringVar(&o.shim, "shim", "", "mftiko-shim executable")
 	flag.StringVar(&o.account, "account", "", "mftiko-td-account executable, for development; production uses -registry")
@@ -70,6 +71,7 @@ func main() {
 	flag.DurationVar(&o.linger, "linger", agent.DefaultLinger, "how long an account with no owners keeps its worker")
 	flag.IntVar(&o.logRetainDays, "log-retain-days", 7, "days to keep logs of worker keys that no longer appear")
 	flag.Parse()
+	o.dsn = dsn()
 	if *version {
 		fmt.Println(buildinfo.String())
 		return
@@ -96,8 +98,8 @@ func run(ctx context.Context, o options, log zerolog.Logger) error {
 		return err
 	}
 	switch {
-	case o.instance == "" || o.topology == "" || o.password == "" || o.workDir == "" || o.shim == "":
-		return errors.New("instance, topology, etcd password, work dir, and shim are required")
+	case o.instance == "" || o.topology == "" || o.dsn == "" || o.workDir == "" || o.shim == "":
+		return errors.New("instance, topology, Postgres DSN, work dir, and shim are required")
 	case o.natsURL == "" || o.natsAccount == "" || o.natsSigningKey == "":
 		return errors.New("nats URL, account, and signing key are required")
 	case o.sealKey == "":
@@ -138,7 +140,7 @@ func run(ctx context.Context, o options, log zerolog.Logger) error {
 		host = "td-agent"
 	}
 	return agent.Run(ctx, agent.Config{
-		Topology: topo, Instance: o.instance, Dial: state.AuthDial(o.instance, o.password),
+		Topology: topo, Instance: o.instance, DSN: o.dsn,
 		Term:    state.TermOptions{ID: fmt.Sprintf("%s:%d", host, os.Getpid())},
 		WorkDir: o.workDir, Shim: o.shim, Worker: worker,
 		WorkerEnv: []string{"MFTIKO_NATS_URL=" + o.natsURL},

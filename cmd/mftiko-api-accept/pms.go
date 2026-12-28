@@ -434,7 +434,7 @@ func (f *flow) pmsCheck(credsFile, exch string, qty float64, rest, sim, natsURL,
 	runSim := func() error {
 		cmd := exec.CommandContext(f.ctx, sim, "-api", *apiA, "-nats", natsURL, "-nats-creds", pmsCreds,
 			"-key", "binance/"+pmsUID+"="+credsFile, "-rest", "BinanceUM="+rest, "-out", out)
-		// Only what a PMS has: its token. No etcd, Postgres or platform setting in the environment.
+		// Only what a PMS has: its token. No Postgres or platform setting in the environment.
 		cmd.Env = []string{"MFTIKO_TOKEN=" + strings.TrimSpace(string(token))}
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		return cmd.Run()

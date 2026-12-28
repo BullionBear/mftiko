@@ -21,7 +21,7 @@ var (
 	errBadSource    = errors.New(reasonSourceBad)
 )
 
-// Entry is one feed demand. Feed is topic.UniversalTicker, the etcd entry's name.
+// Entry is one feed demand. Feed is topic.UniversalTicker, the entry's name in the store.
 type Entry struct {
 	Session string
 	Feed    string

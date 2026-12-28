@@ -92,7 +92,7 @@ func feedToken(s string) bool {
 }
 
 // placeID keeps one feed of two implementations apart in the placement. A built-in feed is its own id, so what
-// etcd holds from before sources still matches.
+// the store holds from before sources still matches.
 func placeID(src *sessionv1.SourceDecl, feed string) string {
 	if src == nil {
 		return feed

@@ -19,7 +19,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -33,6 +35,7 @@ import (
 	"github.com/BullionBear/mftiko/contract/wire/frame"
 	"github.com/BullionBear/mftiko/internal/platform/agent"
 	"github.com/BullionBear/mftiko/internal/platform/agent/c3"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/shim"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
@@ -354,7 +357,8 @@ func (f *Fleet[S, L]) startShim(l *shimv1.Launch) (<-chan struct{}, error) {
 	}
 	defer logFile.Close() // the shim has its own copy
 	cmd := exec.Command(f.cfg.Shim)
-	cmd.Env = append(os.Environ(), f.cfg.ShimEnv...)
+	// The shim does not use the store, outlives the agent, and shows its environment to its worker's user.
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, kv.EnvDSN+"=") }), f.cfg.ShimEnv...)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	stdin, err := cmd.StdinPipe()

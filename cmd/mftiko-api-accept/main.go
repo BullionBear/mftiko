@@ -1,14 +1,14 @@
 // Command mftiko-api-accept drives the end-to-end acceptance of E10 against a running stack (E10-19,
 // epic #12): accounts, sessions and their status through mftiko-api only, with the controller, the
 // three agents and two API replicas behind it. deploy/accept/README.md is the runbook. It is a dev
-// tool: it gives every etcd user one password and writes the API token next to its config.
+// tool: it writes the API token next to its config.
 //
-//	mftiko-api-accept setup    -out DIR                    etcd users, auth on, deployment and API JSON
+//	mftiko-api-accept setup    -out DIR                    API JSON, token and keys
 //	mftiko-api-accept main     -creds FILE                 account, session, RUNNING, log on disk, end, W5, audit
 //	mftiko-api-accept ticker                               an unknown ticker ends REJECTED with its reason
 //	mftiko-api-accept invalid                              bad specs are refused and nothing is written
 //	mftiko-api-accept absent   create|resume               writes while the controller is gone, then it catches up
-//	mftiko-api-accept store    before|down|up              etcd stops: writes are refused, sessions keep running
+//	mftiko-api-accept store    before|down|up              Postgres stops: writes are refused, sessions keep running
 //	mftiko-api-accept replicas                             the same writes on two replicas at once
 //	mftiko-api-accept cli      main|faults|inputs|logs|store STEP  the same, with the mftiko CLI as the only client (E11-09, E15-07, E14-08)
 //	mftiko-api-accept pms      before|retire|check         the PMS stand-in builds history from the API, SYM and the venue (E21-09)
@@ -36,8 +36,6 @@ import (
 )
 
 var (
-	etcdURL  = flag.String("etcd", envOr("MFTIKO_ETCD", "http://127.0.0.1:2379"), "etcd endpoint (default $MFTIKO_ETCD)")
-	password = flag.String("etcd-password", os.Getenv("MFTIKO_ETCD_PASSWORD"), "password of root and of the users setup creates (default $MFTIKO_ETCD_PASSWORD)")
 	apiA     = flag.String("api", envOr("MFTIKO_API", "http://127.0.0.1:8080"), "API replica a (default $MFTIKO_API)")
 	apiB     = flag.String("api-b", envOr("MFTIKO_API_B", "http://127.0.0.1:8081"), "API replica b (default $MFTIKO_API_B)")
 	tokenAt  = flag.String("token", envOr("MFTIKO_API_TOKEN_FILE", "/work/e2e/token"), "file holding the API token (default $MFTIKO_API_TOKEN_FILE)")
@@ -45,7 +43,7 @@ var (
 	stateDir = flag.String("state", "/work/e2e", "where two-step flows keep the session they made")
 )
 
-// The deployment every flow assumes; setup writes it.
+// The deployment every flow assumes: deploy/accept/deployment.json.
 const (
 	region      = "accept"
 	region2     = "accept2"

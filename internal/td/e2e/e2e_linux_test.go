@@ -21,7 +21,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
@@ -36,12 +35,13 @@ import (
 	"github.com/BullionBear/mftiko/exchange/transport/fasthttp"
 	"github.com/BullionBear/mftiko/internal/platform/agent"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/natsx"
 	"github.com/BullionBear/mftiko/internal/platform/natsx/natsxtest"
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/shim"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 	"github.com/BullionBear/mftiko/internal/td/account"
 	tdagent "github.com/BullionBear/mftiko/internal/td/agent"
 	"github.com/BullionBear/mftiko/pkg/logger"
@@ -63,6 +63,9 @@ const (
 	envTestShim = "MFTIKO_TEST_SHIM"
 )
 
+// shared is the one Postgres of these tests, each of which takes a store of its own on it.
+var shared kvtest.Shared
+
 func TestMain(m *testing.M) {
 	if os.Getenv(envWorker) == "1" {
 		os.Exit(runWorker())
@@ -70,7 +73,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(envTestShim) == "1" {
 		os.Exit(shim.Run(logger.NewWithWriter("mftiko-shim", buildinfo.Version, buildinfo.CommitHash, os.Stderr)))
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	shared.Close()
+	os.Exit(code)
 }
 
 // ---------- the account worker ----------
@@ -162,7 +167,7 @@ func (table) GetByUID(_ context.Context, id uint32, _ bool) (*symbol.Info, error
 
 type env struct {
 	t       *testing.T
-	root    *clientv3.Client
+	root    *kv.Client
 	cfg     tdagent.Config
 	key     *sealbox.PrivateKey
 	venue   *exchangetest.AccountVenue
@@ -177,21 +182,16 @@ func (k kinds) AccountKind(n string) (exchange.AccountKind, bool) { x, ok := k[n
 
 func setup(t *testing.T) *env {
 	t.Helper()
-	s := etcdtest.Start(t)
+	s := shared.Take(t)
 	topo := state.Topology{
-		Endpoints: s.Endpoints(),
 		Instances: map[string]string{inst: "tw", state.ControllerInstance: "tw"},
 	}
-	roles, err := state.AuthRoles(topo, map[string]state.Plane{inst: state.PlaneTD})
+	roles, err := state.StoreRoles(topo, map[string]state.Plane{inst: state.PlaneTD})
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := s.Client(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := state.EnsureAuth(ctx, root, roles, etcdtest.Password); err != nil {
-		t.Fatal(err)
-	}
+	s.Apply(t, roles)
 
 	ns := natsxtest.Start(t)
 	nc, err := nats.Connect(ns.URL())
@@ -221,7 +221,7 @@ func setup(t *testing.T) *env {
 	log := zerolog.New(buf).Level(zerolog.InfoLevel)
 	e := &env{t: t, root: root, key: key, venue: venue, nc: nc, journal: filepath.Join(t.TempDir(), "starts")}
 	e.cfg = tdagent.Config{
-		Topology: topo, Instance: inst, Dial: state.AuthDial(inst, etcdtest.Password(inst)),
+		Topology: topo, Instance: inst, DSN: s.DSNAs(inst),
 		Term:      state.TermOptions{ID: t.Name()},
 		WorkDir:   wd,
 		Shim:      self,
@@ -242,7 +242,7 @@ func setup(t *testing.T) *env {
 		Linger:     500 * time.Millisecond,
 		Resync:     25 * time.Millisecond,
 		StaleAfter: 5 * time.Second,
-		Mirror:     state.MirrorOptions{ProbeInterval: 50 * time.Millisecond, Log: &log},
+		Mirror:     state.MirrorOptions{Poll: 50 * time.Millisecond, Log: &log},
 		Release:    "test",
 		Log:        log,
 	}

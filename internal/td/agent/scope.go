@@ -8,12 +8,12 @@ import (
 	"strconv"
 	"strings"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	tdctlv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/tdctl/v1"
 	workerv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/worker/v1"
 	"github.com/BullionBear/mftiko/internal/platform/agent"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 	"github.com/BullionBear/mftiko/internal/td/account"
 )
@@ -79,8 +79,8 @@ func (p *plane) warnReplaced(key string) {
 }
 
 // ensureSince stores since when the key is missing, holds a larger since_ns, or does not parse.
-// stored is the value known to be in etcd afterwards. replaced is set when an unreadable value was overwritten.
-// The compare is numeric: etcd's byte compare orders "9" after "10" (E21-D067).
+// stored is the value known to be in the store afterwards. replaced is set when an unreadable value was overwritten.
+// The compare is numeric: a byte compare orders "9" after "10" (E21-D067).
 func ensureSince(ctx context.Context, r reader, w writer, key string, since int64) (stored int64, replaced bool, err error) {
 	want, ok := state.FormatSince(since)
 	if !ok {
@@ -94,23 +94,23 @@ func ensureSince(ctx context.Context, r reader, w writer, key string, since int6
 		if err != nil {
 			return 0, false, fmt.Errorf("td: scope %s: %w", key, err)
 		}
-		var cmp clientv3.Cmp
+		var cmp kv.Cmp
 		overwrite := false
 		switch {
 		case resp == nil || len(resp.Kvs) == 0:
-			cmp = clientv3.Compare(clientv3.CreateRevision(key), "=", 0)
+			cmp = kv.Compare(kv.CreateRevision(key), "=", 0)
 		case len(resp.Kvs) != 1:
 			return 0, false, fmt.Errorf("td: scope %s: %d values", key, len(resp.Kvs))
 		default:
-			kv := resp.Kvs[0]
-			got, parsed := state.ParseSince(kv.Value)
+			held := resp.Kvs[0]
+			got, parsed := state.ParseSince(held.Value)
 			if parsed && got <= since {
 				return got, false, nil
 			}
 			overwrite = !parsed
-			cmp = clientv3.Compare(clientv3.ModRevision(key), "=", kv.ModRevision)
+			cmp = kv.Compare(kv.ModRevision(key), "=", held.ModRevision)
 		}
-		txn, err := w.Txn(ctx, []clientv3.Cmp{cmp}, []clientv3.Op{clientv3.OpPut(key, want)}, nil)
+		txn, err := w.Txn(ctx, []kv.Cmp{cmp}, []kv.Op{kv.OpPut(key, want)}, nil)
 		if err != nil {
 			return 0, false, fmt.Errorf("td: scope %s: %w", key, err)
 		}

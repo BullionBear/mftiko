@@ -18,13 +18,12 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
 	"github.com/BullionBear/mftiko/internal/platform/natsdev"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 	"github.com/BullionBear/mftiko/internal/sts"
 	"github.com/BullionBear/mftiko/internal/sts/issuer"
 )
 
 // hello walks Init, a wait for start, Start, ENDED, and Stop against an
-// in-process registry, etcd, and NATS (E09-D065). Phases stay PENDING while the
+// in-process registry, Postgres, and NATS (E09-D065). Phases stay PENDING while the
 // artifact is pulled, WAITING until start, then RUNNING, then DONE.
 func TestHelloLifecycle(t *testing.T) {
 	e := setupHello(t)
@@ -172,7 +171,7 @@ func versionNewer(oldEpoch int64, oldSeq uint64, epoch int64, seq uint64) bool {
 
 func setupHello(t *testing.T) *helloEnv {
 	t.Helper()
-	inst, topo, root := openCluster(t)
+	e, topo := openStore(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -199,9 +198,10 @@ func setupHello(t *testing.T) *helloEnv {
 	t.Cleanup(func() { os.RemoveAll(wd) })
 	buf := &syncBuf{}
 	log := zerolog.New(buf).Level(zerolog.InfoLevel)
-	h := &helloEnv{env: &env{t: t, root: root, log: buf, reg: reg, digest: img.Digest, repo: reg.repo()}}
+	e.log, e.reg, e.digest, e.repo = buf, reg, img.Digest, reg.repo()
+	h := &helloEnv{env: e}
 	h.cfg = Config{
-		Topology: topo, Instance: inst, Dial: state.AuthDial(inst, etcdtest.Password(inst)),
+		Topology: topo, Instance: testInst, DSN: e.s.DSNAs(testInst),
 		Term:           state.TermOptions{ID: t.Name()},
 		WorkDir:        wd,
 		DataDir:        t.TempDir(),
@@ -216,7 +216,7 @@ func setupHello(t *testing.T) *helloEnv {
 		Grace:      DefaultGrace,
 		Resync:     50 * time.Millisecond,
 		StaleAfter: 5 * time.Second,
-		Mirror:     state.MirrorOptions{ProbeInterval: 50 * time.Millisecond, Log: &log},
+		Mirror:     state.MirrorOptions{Poll: 50 * time.Millisecond, Log: &log},
 		Release:    "test",
 		Log:        log,
 	}

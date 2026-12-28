@@ -18,7 +18,7 @@ const BusDisconnected = "bus_disconnected"
 // BusConditions is the condition for one conn worker report. A report that does
 // not carry bus_up, or is not mdctl, yields nothing, so TD, STS, and a worker
 // that has not reported yet stay unset. at_ns is left zero: a timestamp would
-// rewrite etcd on every reconcile (W7.2).
+// rewrite the store on every reconcile (W7.2).
 func BusConditions(rep *workerv1.Report) []*commonv1.Condition {
 	if rep == nil || rep.GetContract() != conn.Contract || len(rep.GetPayload()) == 0 {
 		return nil

@@ -16,23 +16,28 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 // envChild makes the re-executed test binary run mftiko-controller instead of the tests.
 const envChild = "MFTIKO_CONTROLLER_CHILD"
+
+// shared is the one Postgres of these tests, each of which takes a store of its own on it.
+var shared kvtest.Shared
 
 func TestMain(m *testing.M) {
 	if os.Getenv(envChild) == "1" {
 		main()
 		return
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	shared.Close()
+	os.Exit(code)
 }
 
 // pollInterval is how often a condition is sampled. It is not the bound.
@@ -56,7 +61,6 @@ func until(t *testing.T, within time.Duration, what string, cond func() error) {
 
 func TestReadDeployment(t *testing.T) {
 	const body = `{
-	  "endpoints": ["http://etcd:2379"],
 	  "instances": {"controller": "tw", "md-tw-1": "tw", "md-jp-1": "jp"},
 	  "planes": {"md-tw-1": "md", "md-jp-1": "md"}
 	}`
@@ -64,45 +68,44 @@ func TestReadDeployment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if topo.Instances["md-jp-1"] != "jp" || len(topo.Endpoints) != 1 {
+	if topo.Instances["md-jp-1"] != "jp" {
 		t.Fatalf("%+v", topo)
 	}
 	if planes["md-tw-1"] != state.PlaneMD || planes["md-jp-1"] != state.PlaneMD {
 		t.Fatalf("planes %+v", planes)
 	}
 	for name, in := range map[string]string{
-		"unknown field": `{"endpoints":["http://127.0.0.1:1"],"instances":{"controller":"tw"},"extra":1}`,
-		"not json":      `{`,
-		"no endpoints":  `{"endpoints":[],"instances":{"controller":"tw"}}`,
+		"unknown field":  `{"instances":{"controller":"tw"},"extra":1}`,
+		"not json":       `{`,
+		"etcd endpoints": `{"endpoints":["http://127.0.0.1:1"],"instances":{"controller":"tw"}}`,
 	} {
 		if _, _, err := readDeployment("-", strings.NewReader(in)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if err := run(t.Context(), "", "pw", zerolog.Nop()); err == nil {
+	if err := run(t.Context(), "", "postgres://127.0.0.1:1/x", zerolog.Nop()); err == nil {
 		t.Fatal("missing -in accepted")
 	}
 }
 
-func TestRunRequiresPassword(t *testing.T) {
-	body := `{"endpoints":["http://127.0.0.1:1"],"instances":{"controller":"tw"},"planes":{}}`
+func TestRunRequiresStore(t *testing.T) {
+	body := `{"instances":{"controller":"tw"},"planes":{}}`
 	path := filepath.Join(t.TempDir(), "deploy.json")
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := run(t.Context(), path, "", zerolog.Nop()); err == nil {
-		t.Fatal("missing password accepted")
+		t.Fatal("started without a store")
 	}
 }
 
-func topology(srv *etcdtest.Server) state.Topology {
+func topology() state.Topology {
 	return state.Topology{
-		Endpoints: srv.Endpoints(),
 		Instances: map[string]string{state.ControllerInstance: "tw", "md-tw-1": "tw"},
 	}
 }
 
-func applyAuth(t *testing.T, ctx context.Context, topo state.Topology, srv *etcdtest.Server) {
+func applyAuth(t *testing.T, topo state.Topology, srv *kvtest.Server) {
 	t.Helper()
 	planes := map[string]state.Plane{}
 	for inst := range topo.Instances {
@@ -111,13 +114,11 @@ func applyAuth(t *testing.T, ctx context.Context, topo state.Topology, srv *etcd
 		}
 		planes[inst] = state.PlaneMD
 	}
-	roles, err := state.AuthRoles(topo, planes)
+	roles, err := state.StoreRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := state.EnsureAuth(ctx, srv.Client(t), roles, etcdtest.Password); err != nil {
-		t.Fatal(err)
-	}
+	srv.Apply(t, roles)
 }
 
 func writeDeploy(t *testing.T, topo state.Topology) string {
@@ -168,22 +169,15 @@ type child struct {
 	waitErr  error
 }
 
-func startChild(t *testing.T, deploy string) *child {
-	t.Helper()
-	return startChildWith(t, deploy, etcdtest.Password(state.ControllerInstance), nil)
-}
-
-func startChildWith(t *testing.T, deploy, password string, extra []string) *child {
+func startChild(t *testing.T, deploy, dsn string) *child {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	buf := &safeBuf{}
-	cmd := exec.Command(exe, "-in", deploy, "-etcd-password", password)
-	// The first duplicate wins, so drop parent password variables before extras.
-	cmd.Env = append(filterPasswordEnv(os.Environ()), envChild+"=1")
-	cmd.Env = append(cmd.Env, extra...)
+	cmd := exec.Command(exe, "-in", deploy)
+	cmd.Env = append(os.Environ(), envChild+"=1", kv.EnvDSN+"="+dsn)
 	cmd.Stdout = buf
 	cmd.Stderr = buf
 	if err := cmd.Start(); err != nil {
@@ -211,18 +205,6 @@ func startChildWith(t *testing.T, deploy, password string, extra []string) *chil
 		}
 	})
 	return c
-}
-
-func filterPasswordEnv(base []string) []string {
-	out := make([]string, 0, len(base))
-	for _, e := range base {
-		k, _, _ := strings.Cut(e, "=")
-		if k == "MFTIKO_ETCD_PASSWORD" || strings.HasPrefix(k, "MFTIKO_ETCD_PASSWORD_") {
-			continue
-		}
-		out = append(out, e)
-	}
-	return out
 }
 
 func (c *child) signal(sig syscall.Signal) {
@@ -268,10 +250,10 @@ func (c *child) running() bool {
 
 var (
 	clientMu sync.Mutex
-	clients  = map[*etcdtest.Server]*clientv3.Client{}
+	clients  = map[*kvtest.Server]*kv.Client{}
 )
 
-func client(t *testing.T, srv *etcdtest.Server) *clientv3.Client {
+func client(t *testing.T, srv *kvtest.Server) *kv.Client {
 	t.Helper()
 	clientMu.Lock()
 	defer clientMu.Unlock()
@@ -288,7 +270,7 @@ func client(t *testing.T, srv *etcdtest.Server) *clientv3.Client {
 	return c
 }
 
-func recordOf(t *testing.T, ctx context.Context, srv *etcdtest.Server) (*statev1.AgentRecord, bool) {
+func recordOf(t *testing.T, ctx context.Context, srv *kvtest.Server) (*statev1.AgentRecord, bool) {
 	t.Helper()
 	resp, err := client(t, srv).Get(ctx, state.AgentKey(state.PlaneCtl, state.ControllerInstance))
 	if err != nil {
@@ -304,37 +286,17 @@ func recordOf(t *testing.T, ctx context.Context, srv *etcdtest.Server) (*statev1
 	return rec, true
 }
 
-func recordLease(t *testing.T, ctx context.Context, srv *etcdtest.Server) clientv3.LeaseID {
-	t.Helper()
-	resp, err := client(t, srv).Get(ctx, state.AgentKey(state.PlaneCtl, state.ControllerInstance))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(resp.Kvs) != 1 || resp.Kvs[0].Lease == 0 {
-		t.Fatal("record has no lease")
-	}
-	return clientv3.LeaseID(resp.Kvs[0].Lease)
-}
-
-func elections(t *testing.T, ctx context.Context, srv *etcdtest.Server) int {
-	t.Helper()
-	resp, err := client(t, srv).Get(ctx, state.ElectionPrefix(state.PlaneCtl, state.ControllerInstance)+"/", clientv3.WithPrefix())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(resp.Kvs)
-}
-
 // Two processes, one home: only the leader's AgentRecord is written. The other waits
-// in Campaign. SIGTERM revokes and exits 0, and the waiter then becomes leader.
+// in Campaign. SIGTERM resigns and exits 0, and the waiter then becomes leader.
 func TestTwoProcessesOneLeader(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
-	topo := topology(srv)
-	applyAuth(t, ctx, topo, srv)
+	srv := shared.Take(t)
+	topo := topology()
+	applyAuth(t, topo, srv)
 	deploy := writeDeploy(t, topo)
 
-	a := startChild(t, deploy)
+	dsn := srv.DSNAs(state.ControllerInstance)
+	a := startChild(t, deploy, dsn)
 	var first *statev1.AgentRecord
 	until(t, 30*time.Second, "the first process writes its record", func() error {
 		rec, ok := recordOf(t, ctx, srv)
@@ -344,13 +306,13 @@ func TestTwoProcessesOneLeader(t *testing.T) {
 		first = rec
 		return nil
 	})
-	b := startChild(t, deploy)
+	b := startChild(t, deploy, kvtest.Named(dsn, "b"))
 	until(t, 20*time.Second, "the second process is waiting in Campaign", func() error {
 		if !b.running() {
 			return errors.New("second process exited")
 		}
-		if n := elections(t, ctx, srv); n != 2 {
-			return fmt.Errorf("%d election keys", n)
+		if !srv.Connected(t, "b") {
+			return errors.New("the second process is not connected")
 		}
 		rec, ok := recordOf(t, ctx, srv)
 		if !ok || rec.GetStartedAtNs() != first.GetStartedAtNs() || rec.GetEpoch() != first.GetEpoch() {
@@ -377,7 +339,7 @@ func TestTwoProcessesOneLeader(t *testing.T) {
 	if code := b.exitCode(20 * time.Second); code != 0 {
 		t.Fatalf("second SIGTERM exit %d", code)
 	}
-	until(t, 10*time.Second, "the record is revoked", func() error {
+	until(t, 10*time.Second, "the record is gone", func() error {
 		if _, ok := recordOf(t, ctx, srv); ok {
 			return errors.New("record still there")
 		}
@@ -387,21 +349,19 @@ func TestTwoProcessesOneLeader(t *testing.T) {
 
 func TestSessionLostExitsNonZero(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
-	topo := topology(srv)
-	applyAuth(t, ctx, topo, srv)
-	c := startChild(t, writeDeploy(t, topo))
+	srv := shared.Take(t)
+	topo := topology()
+	applyAuth(t, topo, srv)
+	c := startChild(t, writeDeploy(t, topo), srv.DSNAs(state.ControllerInstance))
 	until(t, 30*time.Second, "the process writes its record", func() error {
 		if _, ok := recordOf(t, ctx, srv); !ok {
 			return errors.New("no record")
 		}
 		return nil
 	})
-	if _, err := client(t, srv).Revoke(ctx, recordLease(t, ctx, srv)); err != nil {
-		t.Fatal(err)
-	}
+	srv.RunOut(t, state.ControllerInstance)
 	if code := c.exitCode(20 * time.Second); code == 0 {
-		t.Fatal("exited 0 after the session was lost")
+		t.Fatal("exited 0 after its lease ran out")
 	}
 	until(t, 10*time.Second, "the record is gone", func() error {
 		if _, ok := recordOf(t, ctx, srv); ok {

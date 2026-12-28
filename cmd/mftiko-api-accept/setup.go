@@ -1,79 +1,31 @@
 package main
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"flag"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
-	"time"
-
-	clientv3 "go.etcd.io/etcd/client/v3"
-	"go.uber.org/zap"
 
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
-	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
-// deployment is the mftiko-etcd-roles input that the controller and the API read. The agents read
-// the same file as their topology; they ignore planes.
-type deployment struct {
-	state.Topology
-	Planes map[string]state.Plane `json:"planes"`
-}
-
-func accDeployment() deployment {
-	return deployment{
-		Topology: state.Topology{
-			Endpoints: []string{*etcdURL},
-			Instances: map[string]string{
-				state.ControllerInstance: region, mdInst: region, tdInst: region, stsInst: region, sts2Inst: region2,
-			},
-		},
-		Planes: map[string]state.Plane{
-			mdInst: state.PlaneMD, tdInst: state.PlaneTD, stsInst: state.PlaneSTS, sts2Inst: state.PlaneSTS,
-		},
-	}
-}
-
-// setup gives every instance, the controller and the API their etcd users
-// (state.AuthRoles), adds root and turns auth on, like mftiko-md-accept setup does for one
-// instance. It writes deployment.json, api-a.json and api-b.json (the replicas differ only in
-// their port), the token and the session-log token, which it keeps across runs. Running it again changes nothing in etcd.
+// setup writes api-a.json and api-b.json (the replicas differ only in their port), the token, the cookie and account
+// keys and the session-log token, which it keeps across runs.
 func setup() error {
-	out := flag.String("out", "/work/e2e", "directory for deployment.json, api-*.json and token")
-	sealKey := flag.String("td-seal-key", "/work/td-seal.key", "td1's private key; the agent publishes its public half, and the API reads that from etcd")
+	out := flag.String("out", "/work/e2e", "directory for api-*.json and token")
+	sealKey := flag.String("td-seal-key", "/work/td-seal.key", "td1's private key; the agent publishes its public half, and the API reads that from the store")
 	registry := flag.String("registry", "registry:5000", "registry host:port for allow and plain HTTP")
 	retention := flag.String("retention", "1m", "W5 retention; short, so main sees the spec deleted")
 	flag.Parse()
-	if *password == "" {
-		return errors.New("-etcd-password is empty")
-	}
-	dep := accDeployment()
-	roles, err := state.AuthRoles(dep.Topology, dep.Planes)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := ensureAuth(ctx, roles); err != nil {
-		return err
-	}
-	say("etcd: users and roles in place, auth on")
 	if _, err := sealbox.LoadKeyFile(*sealKey); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(*out, 0o700); err != nil {
-		return err
-	}
-	if err := writeJSON(filepath.Join(*out, "deployment.json"), dep, 0o644); err != nil {
 		return err
 	}
 	token, err := ensureToken(filepath.Join(*out, "token"))
@@ -114,42 +66,8 @@ func setup() error {
 			return err
 		}
 	}
-	say("wrote %s: deployment.json, api-a.json, api-b.json, token, cookie-key, account-keys, log-token, log-token.sha256", *out)
+	say("wrote %s: api-a.json, api-b.json, token, cookie-key, account-keys, log-token, log-token.sha256", *out)
 	return nil
-}
-
-func ensureAuth(ctx context.Context, roles []state.Role) error {
-	c, err := clientv3.New(clientv3.Config{Endpoints: []string{*etcdURL}, DialTimeout: 5 * time.Second, Logger: zap.NewNop()})
-	if err != nil {
-		return err
-	}
-	if _, err := c.Get(ctx, "/"); err != nil {
-		// Auth is on already: come back as root.
-		c.Close()
-		c, err = clientv3.New(clientv3.Config{Endpoints: []string{*etcdURL}, DialTimeout: 5 * time.Second,
-			Username: "root", Password: *password, Logger: zap.NewNop()})
-		if err != nil {
-			return err
-		}
-	}
-	defer c.Close()
-	if err := state.EnsureAuth(ctx, c, roles, func(string) string { return *password }); err != nil {
-		return err
-	}
-	if u, err := c.UserGet(ctx, "root"); err != nil {
-		if _, err := c.UserAdd(ctx, "root", *password); err != nil {
-			return err
-		}
-		if _, err := c.UserGrantRole(ctx, "root", "root"); err != nil {
-			return err
-		}
-	} else if !slices.Contains(u.Roles, "root") {
-		if _, err := c.UserGrantRole(ctx, "root", "root"); err != nil {
-			return err
-		}
-	}
-	_, err = c.AuthEnable(ctx)
-	return err
 }
 
 // ensureToken returns the secret in path, or makes one: 32 random bytes, base64 (E10-D055).

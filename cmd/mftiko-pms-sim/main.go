@@ -6,7 +6,7 @@
 //   - the shared SYM over NATS (publish sym; its inbox is _INBOX_pms);
 //   - its own exchange key, and the exchange's order and trade history endpoints.
 //
-// It does not reach etcd, subscribe td.evt, or read Postgres. Accounts are grouped by
+// It does not subscribe td.evt or read Postgres. Accounts are grouped by
 // (exchange, exch_account_uid), so several api_ids of one exchange account read its history once.
 // Each scope's UID is turned into the exchange ticker through SYM, and the history is read from
 // the earliest since of the group. Every order is attributed by its client_order_id: the algo and

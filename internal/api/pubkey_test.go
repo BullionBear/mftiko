@@ -20,7 +20,7 @@ import (
 )
 
 func TestPubkeyUnavailable(t *testing.T) {
-	f := newAccountFix(t, startAccountsDB(t))
+	f := newAccountFix(t)
 	if _, err := f.env.server.Client(t).Delete(t.Context(), state.PubkeyKey("td-tw-1")); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestPubkeyUnavailable(t *testing.T) {
 }
 
 func TestPubkeyUnreadable(t *testing.T) {
-	f := newAccountFix(t, startAccountsDB(t))
+	f := newAccountFix(t)
 	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", "td-tw-1", "hmac", "k", "s", "", nil))
 	if code != http.StatusCreated {
 		t.Fatalf("create %d %s", code, body)
@@ -110,24 +110,23 @@ func TestPubkeyUnreadable(t *testing.T) {
 	}
 }
 
-func TestPubkeyFromEtcd(t *testing.T) {
-	dsn := startAccountsDB(t)
+func TestPubkeyFromStore(t *testing.T) {
 	env := newWriteEnv(t)
-	etcdKey, err := sealbox.GenerateKey()
+	stored, err := sealbox.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 	const inst = "td-tw-1"
 	keyName := state.PubkeyKey(inst)
-	if _, err := env.server.Client(t).Put(t.Context(), keyName, etcdKey.Public().String()); err != nil {
+	if _, err := env.server.Client(t).Put(t.Context(), keyName, stored.Public().String()); err != nil {
 		t.Fatal(err)
 	}
-	f := startAccountFix(t, dsn, env)
-	until(t, 10*time.Second, "etcd pubkey cached", func() error {
+	f := startAccountFix(t, env)
+	until(t, 10*time.Second, "the pubkey is cached", func() error {
 		f.srv.pubMu.Lock()
 		defer f.srv.pubMu.Unlock()
 		sl := f.srv.pubs[inst]
-		if sl == nil || sl.state != pubOK || sl.key != etcdKey.Public() {
+		if sl == nil || sl.state != pubOK || sl.key != stored.Public() {
 			return errors.New("not yet")
 		}
 		return nil
@@ -145,7 +144,7 @@ func TestPubkeyFromEtcd(t *testing.T) {
 	}
 	f.project(t, created.ApiId, inst)
 	opened := f.stored(t, inst, created.ApiId)
-	if _, err := sealbox.OpenCredentials(etcdKey, opened.GetSealedCredentials(), created.ApiId, "Binance"); err != nil {
+	if _, err := sealbox.OpenCredentials(stored, opened.GetSealedCredentials(), created.ApiId, "Binance"); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(f.log.String(), "td pubkey differs") {
@@ -154,7 +153,7 @@ func TestPubkeyFromEtcd(t *testing.T) {
 	if strings.Contains(f.metrics(t), `mftiko_td_pubkey_changed_total{`) {
 		t.Fatal("first adopt incremented the counter")
 	}
-	sum := etcdKey.Public().SHA256()
+	sum := stored.Public().SHA256()
 	if got := f.fingerprint(t, inst); !bytes.Equal(got, sum[:]) {
 		t.Fatalf("fingerprint %x", got)
 	}

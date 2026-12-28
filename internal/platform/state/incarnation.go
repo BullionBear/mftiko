@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 )
 
 // incarnationRetries is how often Next refreshes a wrong cache entry and tries again (PROTOCOL §3.2 W6.3).
@@ -17,12 +17,12 @@ const incarnationRetries = 3
 // Incarnations hands out incarnation numbers for one agent's workers (PROTOCOL §3.2 W6).
 //
 // A worker key's counter is IncarnationKey(plane, inst, WorkerHash(worker key)): decimal, not
-// bound to any lease, written only by this agent and only behind its writer key (E01-D006). Safe for concurrent use.
+// tied to the lease, written only by this agent and only behind its fence (E01-D006). Safe for concurrent use.
 type Incarnations struct {
 	t   *Term
 	sem chan struct{} // one slot: one Next or Forget at a time; waiting for it honours ctx and the term
 
-	mu  sync.Mutex        // guards cur only, never held across etcd calls
+	mu  sync.Mutex        // guards cur only, never held across calls of the store
 	cur map[string]uint32 // WorkerHash -> last number taken or loaded
 }
 
@@ -36,24 +36,20 @@ func LoadIncarnations(ctx context.Context, t *Term) (*Incarnations, error) {
 	if err := t.Err(); err != nil {
 		return nil, err
 	}
-	cli, err := t.st.client(ctx)
-	if err != nil {
-		return nil, err
-	}
 	prefix := IncarnationPrefix(t.plane, t.inst)
 	bctx, release := t.bind(ctx)
 	defer release()
-	resp, err := cli.Get(bctx, prefix, clientv3.WithPrefix())
+	resp, err := t.st.c.Get(bctx, prefix, kv.WithPrefix())
 	if err != nil {
 		return nil, t.cause(fmt.Errorf("state: load incarnations %s: %w", prefix, err))
 	}
 	c := &Incarnations{t: t, sem: make(chan struct{}, 1), cur: make(map[string]uint32, len(resp.Kvs))}
-	for _, kv := range resp.Kvs {
-		n, err := parseIncarnation(kv.Value)
+	for _, k := range resp.Kvs {
+		n, err := parseIncarnation(k.Value)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %s holds %q", ErrBadIncarnation, kv.Key, kv.Value)
+			return nil, fmt.Errorf("%w: %s holds %q", ErrBadIncarnation, k.Key, k.Value)
 		}
-		c.cur[strings.TrimPrefix(string(kv.Key), prefix)] = n
+		c.cur[strings.TrimPrefix(k.Key, prefix)] = n
 	}
 	return c, nil
 }
@@ -78,17 +74,17 @@ func (c *Incarnations) Next(ctx context.Context, workerKey string) (uint32, erro
 	defer func() { <-c.sem }()
 	for range 1 + incarnationRetries {
 		n, ok := c.get(h)
-		held := clientv3.Compare(clientv3.CreateRevision(key), "=", 0)
+		held := kv.Compare(kv.CreateRevision(key), "=", 0)
 		if ok {
-			held = clientv3.Compare(clientv3.Value(key), "=", formatIncarnation(n))
+			held = kv.Compare(kv.Value(key), "=", formatIncarnation(n))
 		}
 		if n == math.MaxUint32 {
 			return 0, fmt.Errorf("%w: %s", ErrIncarnationExhausted, workerKey)
 		}
 		resp, err := c.t.txn(ctx, c.scope(),
-			[]clientv3.Cmp{held},
-			[]clientv3.Op{clientv3.OpPut(key, formatIncarnation(n+1))},
-			[]clientv3.Op{clientv3.OpGet(key)})
+			[]kv.Cmp{held},
+			[]kv.Op{kv.OpPut(key, formatIncarnation(n+1))},
+			[]kv.Op{kv.OpGet(key)})
 		if err != nil {
 			return 0, err
 		}
@@ -96,8 +92,8 @@ func (c *Incarnations) Next(ctx context.Context, workerKey string) (uint32, erro
 			c.set(h, n+1, true)
 			return n + 1, nil
 		}
-		// The writer condition held, so only the cache was wrong: take what etcd has and try again.
-		kvs := resp.Responses[0].GetResponseRange().GetKvs()
+		// The fence held, so only the cache was wrong: take what the store has and try again.
+		kvs := resp.Kvs(0)
 		if len(kvs) == 0 {
 			c.set(h, 0, false)
 			continue
@@ -130,7 +126,7 @@ func (c *Incarnations) Forget(ctx context.Context, workerKey string) error {
 		return err
 	}
 	defer func() { <-c.sem }()
-	del := []clientv3.Op{clientv3.OpDelete(IncarnationKey(c.t.plane, c.t.inst, h))}
+	del := []kv.Op{kv.OpDelete(IncarnationKey(c.t.plane, c.t.inst, h))}
 	if _, err := c.t.txn(ctx, c.scope(), nil, del, nil); err != nil {
 		return err
 	}

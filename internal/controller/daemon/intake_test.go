@@ -14,11 +14,11 @@ import (
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/controller"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
-func putProto(t *testing.T, ctx context.Context, srv *etcdtest.Server, key string, m proto.Message) {
+func putProto(t *testing.T, ctx context.Context, srv *kvtest.Server, key string, m proto.Message) {
 	t.Helper()
 	b, err := proto.Marshal(m)
 	if err != nil {
@@ -29,9 +29,8 @@ func putProto(t *testing.T, ctx context.Context, srv *etcdtest.Server, key strin
 	}
 }
 
-func mixedTopo(srv *etcdtest.Server) (state.Topology, map[string]state.Plane) {
+func mixedTopo() (state.Topology, map[string]state.Plane) {
 	topo := state.Topology{
-		Endpoints: srv.Endpoints(),
 		Instances: map[string]string{
 			state.ControllerInstance: "tw",
 			"sts-tw-1":               "tw",
@@ -52,10 +51,10 @@ func mixedTopo(srv *etcdtest.Server) (state.Topology, map[string]state.Plane) {
 // What every instance writes shows up in the one view.
 func TestView(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
-	topo, planes := mixedTopo(srv)
-	applyPlanes(t, ctx, topo, planes, srv)
-	cfg := config(topo, t.Name(), testLog(t))
+	srv := shared.Take(t)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
 
@@ -76,9 +75,6 @@ func TestView(t *testing.T) {
 	putProto(t, ctx, srv, state.AgentKey(state.PlaneSTS, "sts-tw-1"), &statev1.AgentRecord{
 		Plane: "sts", Instance: "sts-tw-1", Epoch: 1,
 	})
-	if _, err := client(t, srv).Put(ctx, state.EpochKey(state.PlaneSTS, "sts-tw-1"), "00000000000000000001"); err != nil {
-		t.Fatal(err)
-	}
 
 	mdKey := state.MDDemandKey("md-jp-1", sess, "feed/book.BTCUSDT")
 	putProto(t, ctx, srv, mdKey, &statev1.DemandEntry{Target: &statev1.DemandEntry_Feed{Feed: "book.BTCUSDT"}})
@@ -123,10 +119,8 @@ func TestView(t *testing.T) {
 		if v.Agents["sts-tw-1"].Record.GetEpoch() != 1 || v.Agents["md-jp-1"].Record == nil {
 			return fmt.Errorf("agents %+v", v.Agents)
 		}
-		for _, k := range v.Undecodable {
-			if k == state.EpochKey(state.PlaneSTS, "sts-tw-1") {
-				return errors.New("epoch listed as undecodable")
-			}
+		if len(v.Undecodable) > 0 {
+			return fmt.Errorf("undecodable: %v", v.Undecodable)
 		}
 		return nil
 	})
@@ -135,9 +129,8 @@ func TestView(t *testing.T) {
 // The provider's ack stays in the view, marked last-known, after its AgentRecord disappears.
 func TestAckLastKnownWhenAgentGone(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
+	srv := shared.Take(t)
 	topo := state.Topology{
-		Endpoints: srv.Endpoints(),
 		Instances: map[string]string{
 			state.ControllerInstance: "tw",
 			"md-tw-1":                "tw",
@@ -145,8 +138,8 @@ func TestAckLastKnownWhenAgentGone(t *testing.T) {
 		},
 	}
 	planes := map[string]state.Plane{"md-tw-1": state.PlaneMD, "sts-tw-1": state.PlaneSTS}
-	applyPlanes(t, ctx, topo, planes, srv)
-	cfg := config(topo, t.Name(), testLog(t))
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
 
@@ -205,13 +198,13 @@ func TestUndecodableKeyIsKept(t *testing.T) {
 	ctx := t.Context()
 	buf := &safeBuf{}
 	log := zerolog.New(buf)
-	srv := etcdtest.Start(t)
-	topo := topology(srv)
+	srv := shared.Take(t)
+	topo := topology()
 	// topology() has only MD instances. Add an STS instance so a spec is in scope.
 	topo.Instances["sts-tw-1"] = "tw"
 	planes := map[string]state.Plane{"md-tw-1": state.PlaneMD, "md-jp-1": state.PlaneMD, "sts-tw-1": state.PlaneSTS}
-	applyPlanes(t, ctx, topo, planes, srv)
-	cfg := config(topo, t.Name(), log)
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), log)
 	cfg.Planes = planes
 	cfg.Resync = 20 * time.Millisecond
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
@@ -273,10 +266,10 @@ func TestUndecodableKeyIsKept(t *testing.T) {
 // The resync timer runs the same loop when no mirror is notifying.
 func TestResyncRuns(t *testing.T) {
 	ctx := t.Context()
-	srv := etcdtest.Start(t)
-	topo := topology(srv)
-	applyAuth(t, ctx, topo, srv)
-	cfg := config(topo, t.Name(), testLog(t))
+	srv := shared.Take(t)
+	topo := topology()
+	applyAuth(t, topo, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
 	cfg.Resync = 30 * time.Millisecond
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
 	until(t, 5*time.Second, "a second full round", func() error {

@@ -3,12 +3,12 @@ package state
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
-
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 )
 
 // testTimeout bounds every integration test; generous so a slow -race run does not flake.
@@ -21,7 +21,7 @@ func testCtx(t *testing.T) context.Context {
 	return ctx
 }
 
-func mustGet(t *testing.T, ctx context.Context, c *clientv3.Client, key string) *clientv3.GetResponse {
+func mustGet(t *testing.T, ctx context.Context, c *kv.Client, key string) *kv.GetResponse {
 	t.Helper()
 	resp, err := c.Get(ctx, key)
 	if err != nil {
@@ -30,118 +30,102 @@ func mustGet(t *testing.T, ctx context.Context, c *clientv3.Client, key string) 
 	return resp
 }
 
-// topologyOn is a topology on s, with every instance in region tw.
-func topologyOn(s *etcdtest.Server, instances ...string) Topology {
-	m := map[string]string{}
-	for _, inst := range instances {
-		m[inst] = "tw"
+// valueOf is the key's value, or ok=false if it is absent.
+func valueOf(t *testing.T, ctx context.Context, c *kv.Client, key string) (val string, ok bool) {
+	t.Helper()
+	kvs := mustGet(t, ctx, c, key).Kvs
+	if len(kvs) == 0 {
+		return "", false
 	}
-	return Topology{Endpoints: s.Endpoints(), Instances: m}
+	return string(kvs[0].Value), true
 }
 
-func newStore(t *testing.T, topo Topology, dial DialFunc) *Store {
+// planeOf goes by the names the tests use.
+func planeOf(inst string) Plane {
+	if inst == ControllerInstance {
+		return PlaneCtl
+	}
+	p, _, _ := strings.Cut(inst, "-")
+	return Plane(p)
+}
+
+// topologyOn is a topology of instances, all in region tw, whose roles s has.
+func topologyOn(t *testing.T, s *kvtest.Server, instances ...string) Topology {
 	t.Helper()
-	st, err := NewStore(topo, dial)
+	topo := Topology{Instances: map[string]string{}}
+	planes := map[string]Plane{}
+	for _, inst := range instances {
+		topo.Instances[inst] = "tw"
+		if inst != ControllerInstance {
+			planes[inst] = planeOf(inst)
+		}
+	}
+	all := topo.clone()
+	all.Instances[ControllerInstance] = "tw"
+	roles, err := StoreRoles(all, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { st.Close() })
+	s.Apply(t, roles)
+	return topo
+}
+
+// onShared is a store of the test's own on the shared server, with the roles of instances.
+func onShared(t *testing.T, instances ...string) (*kvtest.Server, Topology) {
+	t.Helper()
+	s := shared.Take(t)
+	return s, topologyOn(t, s, instances...)
+}
+
+// newStore is one process of inst; "" is the owner's.
+func newStore(t *testing.T, s *kvtest.Server, topo Topology, inst string) *Store {
+	t.Helper()
+	dsn := s.DSN()
+	if inst != "" {
+		dsn = s.DSNAs(inst)
+	}
+	return openStore(t, topo, dsn)
+}
+
+func openStore(t *testing.T, topo Topology, dsn string) *Store {
+	t.Helper()
+	st, err := NewStore(topo, dsn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
 	return st
 }
 
-// No etcd needed: nothing is dialled until the store is used, and then once.
+// Nothing is dialled until the store is used.
 func TestStoreLazy(t *testing.T) {
-	ctx := testCtx(t)
-	dials := 0
-	st := newStore(t, someInstances(), func(eps []string) (*clientv3.Client, error) {
-		dials++
-		return DefaultDial(eps) // nothing listens: a dial without credentials does not wait
-	})
-	if dials != 0 {
-		t.Fatalf("%d dials before any use", dials)
+	st := openStore(t, someInstances(), "postgres://x@127.0.0.1:1/x")
+	r := st.Reader()
+	if _, err := r.Get(testCtx(t), "/x"); !kv.Unavailable(err) {
+		t.Fatalf("nothing listens: %v", err)
 	}
-	for range 3 {
-		if _, err := st.Reader(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if dials != 1 {
-		t.Fatalf("%d dials, want 1", dials)
-	}
-
 	cp := st.Topology()
-	cp.Instances["md-jp-1"], cp.Endpoints[0] = "tw", "x"
-	if r, _ := st.Topology().RegionOf("md-jp-1"); r != "jp" || st.Topology().Endpoints[0] == "x" {
+	cp.Instances["md-jp-1"] = "tw"
+	if r, _ := st.Topology().RegionOf("md-jp-1"); r != "jp" {
 		t.Fatal("Topology() exposed the store's own copy")
 	}
-
-	for range 2 {
-		if err := st.Close(); err != nil {
-			t.Fatal(err)
-		}
+	st.Close()
+	st.Close()
+	if _, err := r.Get(testCtx(t), "/x"); !errors.Is(err, ErrStoreClosed) {
+		t.Fatalf("Get after Close: %v", err)
 	}
-	if _, err := st.Reader(ctx); !errors.Is(err, ErrStoreClosed) {
-		t.Fatalf("Reader after Close: %v", err)
+	select {
+	case <-r.Done():
+	default:
+		t.Fatal("Done is open after Close")
 	}
 }
 
 func TestNewStoreRejects(t *testing.T) {
-	if _, err := NewStore(Topology{}, nil); !errors.Is(err, ErrBadTopology) {
-		t.Errorf("empty topology: %v", err)
+	if _, err := NewStore(Topology{Instances: map[string]string{"X": "tw"}}, "postgres://x@127.0.0.1:1/x", nil); !errors.Is(err, ErrBadTopology) {
+		t.Errorf("bad topology: %v", err)
 	}
-}
-
-// A caller waits for a dial in progress only as long as its own ctx, and the next caller shares that dial.
-func TestReaderWaitsForItsCtx(t *testing.T) {
-	release := make(chan struct{})
-	dials := make(chan struct{}, 2)
-	st := newStore(t, someInstances(), func(eps []string) (*clientv3.Client, error) {
-		dials <- struct{}{}
-		<-release
-		return DefaultDial(eps)
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
-	if _, err := st.Reader(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Reader while the dial hangs: %v", err)
-	}
-	close(release)
-	if _, err := st.Reader(testCtx(t)); err != nil {
-		t.Fatal(err)
-	}
-	if len(dials) != 1 {
-		t.Fatalf("%d dials, want the first one shared", len(dials))
-	}
-}
-
-func TestStoreReadsAndWatches(t *testing.T) {
-	ctx := testCtx(t)
-	topo := topologyOn(shared.Take(t), "sts-tw-1", "md-tw-1")
-	st := newStore(t, topo, as(t, topo, "md-tw-1"))
-	key := AgentKey(PlaneMD, "md-tw-1")
-	cli, err := st.client(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := st.Reader(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	wch := r.Watch(wctx, key)
-	if _, err := cli.Put(ctx, key, "v1"); err != nil {
-		t.Fatal(err)
-	}
-	if resp, err := r.Get(ctx, key); err != nil || len(resp.Kvs) != 1 || string(resp.Kvs[0].Value) != "v1" {
-		t.Fatalf("read back %v, %v", resp, err)
-	}
-	select {
-	case w := <-wch:
-		if err := w.Err(); err != nil || len(w.Events) != 1 || string(w.Events[0].Kv.Value) != "v1" {
-			t.Fatalf("watch: %v %v", err, w.Events)
-		}
-	case <-ctx.Done():
-		t.Fatal("no watch event")
+	if _, err := NewStore(someInstances(), "nope://", nil); !errors.Is(err, kv.ErrBadDSN) {
+		t.Errorf("bad DSN: %v", err)
 	}
 }

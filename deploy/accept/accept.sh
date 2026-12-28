@@ -2,7 +2,7 @@
 # Drives the MD, TD and end-to-end acceptance in deploy/accept (README.md is the runbook).
 #
 #   accept.sh up                 build bin/linux, NATS creds, start the stack, migrate, push the conn and
-#                                account workers to the registry as latest, etcd auth, SYM (gRPC on
+#                                account workers to the registry as latest, the store's roles, SYM (gRPC on
 #                                runner:7450, token in data/work/sym/token)
 #   accept.sh sym-grpc           the SYM gRPC smoke (E22-08) with grpcurl from another container: the
 #                                five unary RPCs, no token and a wrong one refused, and WatchChanges
@@ -18,7 +18,7 @@
 #
 # TD (E6-12..E6-14), on the same stack:
 #
-#   accept.sh td-up              the TD instance's etcd user and topology, and its seal key
+#   accept.sh td-up              the TD instance's seal key
 #   accept.sh td-agent           start a td-agent (log /work/td-agent-<n>.log); refuses if one runs
 #   accept.sh stop-td-agent      SIGTERM the td-agent; its shims and account workers stay
 #   accept.sh td ARGS...         run mftiko-td-accept ARGS in the runner (account, demand, submit, cut, ...)
@@ -26,14 +26,14 @@
 #
 # E10-19, end to end through mftiko-api, on the same stack (logs in data/work/e2e/):
 #
-#   accept.sh e2e-up             hello in the registry, etcd users, the controller,
+#   accept.sh e2e-up             hello in the registry, the API's config, the controller,
 #                                sts1, sts2, the MD and TD agents, and API replicas a (:8080, published
 #                                on 127.0.0.1:18080) and b (:8081); web/build is the console
 #   accept.sh e2e ARGS...        run mftiko-api-accept ARGS in the runner (main, ticker, invalid, ...;
 #                                cli main|faults|inputs|logs|store STEP drives the mftiko CLI instead, E11-09;
 #                                cli inputs uploads a data artifact and runs hello with it, E15-07;
 #                                cli logs reads, follows and exports session logs, E14-08)
-#   accept.sh e2e-all            every flow, with the controller and etcd stopped and started around
+#   accept.sh e2e-all            every flow, with the controller and Postgres stopped and started around
 #                                absent and store
 #   accept.sh pms                the PMS acceptance (E21-09): probes on two api_ids, sts2 stopped and
 #                                retired, then mftiko-pms-sim checked against them. Retires sts2: run last
@@ -60,6 +60,8 @@ tool() { run /mftiko/mftiko-md-accept "$@"; }
 tdtool() { run /mftiko/mftiko-td-accept "$1" -instance "$td_inst" "${@:2}"; }
 running() { run pgrep -f "^$1" >/dev/null 2>&1; }
 e2etool() { run /mftiko/mftiko-api-accept "$@"; }
+# dsn ROLE is the store as that role, for a command run in the runner: every process has a role of its own (E25-D009).
+dsn() { echo "MFTIKO_POSTGRES_DSN=postgres://$1:\$(cat /work/pg/$1)@postgres:5432/mftiko?sslmode=disable"; }
 
 up() {
 	local arch=${ACCEPT_GOARCH:-$(go env GOARCH)}
@@ -68,7 +70,7 @@ up() {
 		./cmd/mftiko-md-agent ./cmd/mftiko-md-conn ./cmd/mftiko-shim ./cmd/mftiko-sym ./cmd/mftiko-md-accept \
 		./cmd/mftiko-td-agent ./cmd/mftiko-td-account ./cmd/mftiko-td-accept ./cmd/mftiko-seal \
 		./cmd/mftiko-controller ./cmd/mftiko-sts-agent ./cmd/mftiko-api ./cmd/mftiko-api-accept ./cmd/mftiko-pack ./cmd/mftiko \
-		./cmd/mftiko-migrate ./cmd/mftiko-pms-sim &&
+		./cmd/mftiko-migrate ./cmd/mftiko-store ./cmd/mftiko-pms-sim &&
 		GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -o bin/linux/examples/ ./examples/strategies/hello ./examples/strategies/chatter \
 			./examples/strategies/pmsprobe)
 	mkdir -p "$here/data/work"
@@ -77,12 +79,12 @@ up() {
 	# Empty database (E12-D031). A database the old accept.sh loop already migrated needs the
 	# one-time schema_migrations insert in docs/operations.md before this will succeed.
 	run /mftiko/mftiko-migrate up
+	run sh -c 'mkdir -p -m 700 /work/pg && /mftiko/mftiko-store roles -in /deployment.json -apply -secrets /work/pg'
 	# The agents run the conn and account workers from the registry's latest, as in production (E12-02).
 	run sh -c '/mftiko/mftiko-pack -kind md.conn -bin /mftiko/mftiko-md-conn -name mftiko-md-conn \
 		-repo registry:5000/bullionbear/mftiko-md-conn -tag latest -plain-http &&
 		/mftiko/mftiko-pack -kind td.account -bin /mftiko/mftiko-td-account -name mftiko-td-account \
 		-repo registry:5000/bullionbear/mftiko-td-account -tag latest -plain-http'
-	tool setup -instance dev -topology /work/topology.json
 	tool creds -nats-dir /nats -out /work/observer.creds
 	# The PMS stand-in's user: sym, its change notes and _INBOX_pms only (E21-D009).
 	tool creds -nats-dir /nats -pms -out /work/pms.creds
@@ -108,7 +110,7 @@ agent() {
 	n=$(run sh -c 'ls /work/agent-*.log 2>/dev/null | wc -l')
 	n=$((n + 1))
 	account=$(sed -n 's/.*"account": "\(A[A-Z0-9]*\)".*/\1/p' "$here/data/nats/manifest.json")
-	run sh -c "mkdir -p /var/md && nohup /mftiko/mftiko-md-agent -instance dev -topology /work/topology.json \
+	run sh -c "mkdir -p /var/md && $(dsn dev) nohup /mftiko/mftiko-md-agent -instance dev -topology /deployment.json \
 		-work-dir /var/md -shim /mftiko/mftiko-shim -registry registry:5000 -plain-http -data /var/md/data \
 		-nats-creds /nats/creds/md-dev.creds -endpoints /endpoints/ws.json -rest-endpoints /endpoints/rest.json \
 		-nats-account $account -source-signing-key /nats/keys/md-source-dev.nk -plain-http-hosts registry:5000 \
@@ -117,7 +119,6 @@ agent() {
 }
 
 td_up() {
-	tdtool setup -topology /work/td-topology.json
 	run sh -c 'test -f /work/td-seal.key || /mftiko/mftiko-seal keygen -key /work/td-seal.key'
 }
 
@@ -134,7 +135,7 @@ td_agent() {
 	# private stream and the trade websocket follow from the testnet REST host. OKX has no testnet
 	# host: -simulated is its demo trading (the x-simulated-trading header and the demo private
 	# socket). The other venues ignore it.
-	run sh -c "mkdir -p /var/td && nohup /mftiko/mftiko-td-agent -instance $td_inst -topology /work/td-topology.json \
+	run sh -c "mkdir -p /var/td && $(dsn "$td_inst") nohup /mftiko/mftiko-td-agent -instance $td_inst -topology /deployment.json \
 		-work-dir /var/td -shim /mftiko/mftiko-shim -registry registry:5000 -plain-http -data /var/td/data \
 		-nats-account $account -nats-signing-key /nats/keys/mftiko-signing.nk -seal-key /work/td-seal.key \
 		-rest-endpoints /endpoints/rest.json -simulated >/work/td-agent-$n.log 2>&1 &"
@@ -151,7 +152,7 @@ controller() {
 	fi
 	local n
 	n=$(nth controller)
-	run sh -c "nohup /mftiko/mftiko-controller -in /work/e2e/deployment.json >/work/e2e/controller-$n.log 2>&1 &"
+	run sh -c "$(dsn controller) nohup /mftiko/mftiko-controller -in /deployment.json >/work/e2e/controller-$n.log 2>&1 &"
 	echo "controller started, log data/work/e2e/controller-$n.log"
 }
 
@@ -166,7 +167,7 @@ sts_agent() {
 	# Both agents share the runner's network, so each has its own log port; the API replicas are in the
 	# same container. Output rotates at 64 KiB, keeping 3 files, so cli logs can see a rotation (E14-D023).
 	port=$((7441 + ${inst#sts}))
-	run sh -c "mkdir -p /var/sts/$inst && nohup /mftiko/mftiko-sts-agent -instance $inst -topology /work/e2e/deployment.json \
+	run sh -c "mkdir -p /var/sts/$inst && $(dsn "$inst") nohup /mftiko/mftiko-sts-agent -instance $inst -topology /deployment.json \
 		-work-dir /var/sts/$inst -data /var/sts/$inst/data -shim /mftiko/mftiko-shim -plain-http-hosts=registry:5000 \
 		-nats-account $account -nats-signing-key /nats/keys/mftiko-signing.nk \
 		-log-listen 127.0.0.1:$port -log-advertise 127.0.0.1:$port -log-token-sha256 \$(cat /work/e2e/log-token.sha256) \
@@ -179,20 +180,20 @@ api_port() { case $1 in a) echo 8080 ;; b) echo 8081 ;; *) echo "api a|b" >&2 &&
 api() {
 	local r=$1 port n
 	port=$(api_port "$r")
-	if running "/mftiko/mftiko-api -in /work/e2e/deployment.json -config /work/e2e/api-$r.json"; then
+	if running "/mftiko/mftiko-api -in /deployment.json -config /work/e2e/api-$r.json"; then
 		echo "API replica $r is running" >&2
 		return 1
 	fi
 	n=$(nth "api-$r")
 	run sh -c "MFTIKO_COOKIE_KEY=\$(cat /work/e2e/cookie-key) MFTIKO_ACCOUNT_KEYS=\$(cat /work/e2e/account-keys) MFTIKO_POSTGRES_DSN=\$DATABASE_URL nohup /mftiko/mftiko-api \
-		-in /work/e2e/deployment.json -config /work/e2e/api-$r.json -web /web/build -log-token /work/e2e/log-token \
+		-in /deployment.json -config /work/e2e/api-$r.json -web /web/build -log-token /work/e2e/log-token \
 		>/work/e2e/api-$r-$n.log 2>&1 &"
 	run sh -c "i=0; until wget -q -O /dev/null http://127.0.0.1:$port/readyz 2>/dev/null; do i=\$((i+1)); [ \$i -lt 60 ] || exit 1; sleep 0.5; done"
 	echo "API replica $r ready on :$port, log data/work/e2e/api-$r-$n.log"
 }
 
 stop_api() {
-	run sh -c "kill -TERM \$(pgrep -f '^/mftiko/mftiko-api -in /work/e2e/deployment.json -config /work/e2e/api-$1.json')"
+	run sh -c "kill -TERM \$(pgrep -f '^/mftiko/mftiko-api -in /deployment.json -config /work/e2e/api-$1.json')"
 	echo "SIGTERM sent to API replica $1"
 }
 
@@ -214,17 +215,17 @@ e2e_up() {
 	running "/mftiko/mftiko-sts-agent -instance sts2 " || sts_agent sts2
 	# make web replaced web/build, which a running replica still holds open: restart them.
 	for r in a b; do
-		if running "/mftiko/mftiko-api -in /work/e2e/deployment.json -config /work/e2e/api-$r.json"; then
+		if running "/mftiko/mftiko-api -in /deployment.json -config /work/e2e/api-$r.json"; then
 			stop_api "$r"
-			run sh -c "while pgrep -f '^/mftiko/mftiko-api -in /work/e2e/deployment.json -config /work/e2e/api-$r.json' >/dev/null; do sleep 0.2; done"
+			run sh -c "while pgrep -f '^/mftiko/mftiko-api -in /deployment.json -config /work/e2e/api-$r.json' >/dev/null; do sleep 0.2; done"
 		fi
 		api "$r"
 	done
 	echo "console: http://127.0.0.1:${ACCEPT_API_PORT:-18080}/  token: data/work/e2e/token"
 }
 
-# e2e_all runs every flow in order and stops at the first that fails. The controller and etcd are
-# stopped and started here, between the steps of absent and store.
+# e2e_all runs every flow in order and stops at the first that fails. The controller and Postgres
+# are stopped and started here, between the steps of absent and store.
 e2e_all() {
 	e2etool main
 	e2etool ticker
@@ -241,11 +242,11 @@ e2e_all() {
 	e2etool absent resume
 	e2etool store before
 	e2etool cli store before
-	"${compose[@]}" stop etcd
+	"${compose[@]}" stop postgres
 	e2etool store down
 	e2etool cli store down
-	"${compose[@]}" start etcd
-	# The outage outlasts the election sessions, so the agents and the controller exit (E13-D015) and systemd
+	"${compose[@]}" up -d --wait postgres
+	# The outage outlasts the leases, so the agents and the controller exit (E13-D015) and systemd
 	# would restart them; here, start each again once it is gone. Their workers keep running.
 	sleep 15
 	running /mftiko/mftiko-md-agent || agent

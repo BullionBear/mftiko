@@ -19,8 +19,6 @@ import (
 
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/platform/accountkey"
-	"github.com/BullionBear/mftiko/internal/platform/pgtest"
-	"github.com/BullionBear/mftiko/migrations"
 )
 
 const (
@@ -50,13 +48,7 @@ func reencryptRing(t *testing.T, parts ...string) accountkey.Box {
 
 func reencryptPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	srv := pgtest.Start(t)
-	migCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	t.Cleanup(cancel)
-	if _, err := migrations.Up(migCtx, srv.DSN()); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := pgxpool.ParseConfig(srv.DSN())
+	cfg, err := pgxpool.ParseConfig(shared.Take(t).DSN())
 	if err != nil {
 		t.Fatal(err)
 	}

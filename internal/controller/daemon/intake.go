@@ -61,16 +61,14 @@ type intake struct {
 
 	wg sync.WaitGroup
 
-	mu         sync.Mutex
-	view       controller.View
-	stats      Stats
-	logged     map[string]int64                  // undecodable key -> mod revision last warned
-	drifted    map[string]int64                  // session ref -> spec revision last warned (E13-D022)
-	issued     map[string]int64                  // session demand key -> issued_at_ns this term already wrote (E13-D002)
-	posted     map[string]*statev1.SessionDemand // session demand key -> last value this term posted (E13-D037)
-	noted      bool                              // the store's staleness has been logged
-	minBackoff time.Duration
-	maxBackoff time.Duration
+	mu      sync.Mutex
+	view    controller.View
+	stats   Stats
+	logged  map[string]int64                  // undecodable key -> mod revision last warned
+	drifted map[string]int64                  // session ref -> spec revision last warned (E13-D022)
+	issued  map[string]int64                  // session demand key -> issued_at_ns this term already wrote (E13-D002)
+	posted  map[string]*statev1.SessionDemand // session demand key -> last value this term posted (E13-D037)
+	noted   bool                              // the store's staleness has been logged
 }
 
 func newIntake(parent context.Context, term *state.Term, st *state.Store, cfg Config, now func() time.Time, log zerolog.Logger) *intake {
@@ -98,17 +96,6 @@ func newIntake(parent context.Context, term *state.Term, st *state.Store, cfg Co
 	}
 	if in.opt.Log == nil {
 		in.opt.Log = &in.log
-	}
-	in.minBackoff = in.opt.MinBackoff
-	if in.minBackoff == 0 {
-		in.minBackoff = state.DefaultMirrorMinBackoff
-	}
-	in.maxBackoff = in.opt.MaxBackoff
-	if in.maxBackoff == 0 {
-		in.maxBackoff = state.DefaultMirrorMaxBackoff
-	}
-	if in.maxBackoff < in.minBackoff {
-		in.maxBackoff = in.minBackoff
 	}
 	return in
 }
@@ -369,34 +356,15 @@ func (in *intake) kick() {
 
 func (in *intake) runMirror() {
 	defer in.wg.Done()
-	bo := in.minBackoff
-	for {
-		if in.stopped() {
-			return
-		}
-		r, err := in.st.Reader(in.ctx)
-		if err != nil {
-			if in.stopped() {
-				return
-			}
-			in.log.Warn().Err(err).Msg("mirror dial")
-			if !in.sleep(bo) {
-				return
-			}
-			bo = min(bo*2, in.maxBackoff)
-			continue
-		}
-		m, err := state.NewMirror(r, state.Root+"/", in.opt)
-		if err != nil {
-			in.log.Error().Err(err).Msg("mirror")
-			return
-		}
-		in.mirror.Store(m)
-		in.wg.Add(1)
-		go in.watchNotify(m)
-		_ = m.Run(in.ctx)
+	m, err := state.NewMirror(in.st.Reader(), state.Root+"/", in.opt)
+	if err != nil {
+		in.log.Error().Err(err).Msg("mirror")
 		return
 	}
+	in.mirror.Store(m)
+	in.wg.Add(1)
+	go in.watchNotify(m)
+	_ = m.Run(in.ctx)
 }
 
 func (in *intake) watchNotify(m *state.Mirror) {
@@ -410,18 +378,5 @@ func (in *intake) watchNotify(m *state.Mirror) {
 		case <-m.Notify():
 			in.kick()
 		}
-	}
-}
-
-func (in *intake) sleep(d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return true
-	case <-in.ctx.Done():
-		return false
-	case <-in.term.Done():
-		return false
 	}
 }

@@ -53,7 +53,7 @@ type Plan struct {
 	Drifts []Drift
 }
 
-// Derive plans the puts that bring etcd into line with N1 (E09-D001, E13-D002–E13-D004,
+// Derive plans the puts that bring the store into line with N1 (E09-D001, E13-D002–E13-D004,
 // E13-D008, E13-D022–E13-D027).
 //
 // A non-terminal RUNNING spec yields one SessionDemand plus one demand entry

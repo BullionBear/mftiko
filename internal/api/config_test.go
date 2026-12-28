@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,17 +26,15 @@ const testAccountKeys = "v1:ERERERERERERERERERERERERERERERERERERERERERE="
 func testInput(t *testing.T) Input {
 	t.Helper()
 	return Input{
-		EtcdPassword: "pw",
-		CookieKey:    "cookie-key",
-		AccountKeys:  testAccountKeys,
-		PostgresDSN:  "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
+		CookieKey:   "cookie-key",
+		AccountKeys: testAccountKeys,
+		PostgresDSN: "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
 	}
 }
 
-func deployDoc(endpoints []string, instances, planes map[string]string) string {
+func deployDoc(instances, planes map[string]string) string {
 	var b strings.Builder
-	eps, _ := json.Marshal(append([]string{}, endpoints...))
-	b.WriteString(`{"endpoints":` + string(eps) + `,"instances":{`)
+	b.WriteString(`{"instances":{`)
 	first := true
 	for inst, region := range instances {
 		if !first {
@@ -61,7 +58,6 @@ func deployDoc(endpoints []string, instances, planes map[string]string) string {
 
 func goodDeploy() string {
 	return deployDoc(
-		[]string{"http://127.0.0.1:1"},
 		map[string]string{"controller": "tw", "td-tw-1": "tw"},
 		map[string]string{"td-tw-1": "td"},
 	)
@@ -118,7 +114,7 @@ func TestLoadDefaults(t *testing.T) {
 	if len(cfg.Allow) != 1 || cfg.Allow[0] != "*" {
 		t.Fatalf("allow %+v", cfg.Allow)
 	}
-	if cfg.EtcdPassword != "pw" || cfg.CookieKey != "cookie-key" || cfg.AccountKeys.Current() != 1 {
+	if cfg.CookieKey != "cookie-key" || cfg.AccountKeys.Current() != 1 {
 		t.Fatal("secrets were not copied")
 	}
 	if cfg.LogToken != "" {
@@ -186,7 +182,6 @@ func TestUppercaseTokenHash(t *testing.T) {
 
 func TestMinimumConfig(t *testing.T) {
 	deploy := deployDoc(
-		[]string{"http://127.0.0.1:1"},
 		map[string]string{"controller": "tw"},
 		map[string]string{},
 	)
@@ -204,8 +199,8 @@ func TestLoadRejects(t *testing.T) {
 		name, deploy, conf, want string
 	}{
 		{"unknown config field", deploy, `{"nope": 1}`, "unknown field"},
-		{"unknown deployment field", `{"endpoints":["http://127.0.0.1:1"],"instances":{"controller":"tw"},"planes":{},"extra":1}`, conf, "unknown field"},
-		{"a cluster per region", `{"regions":{"tw":{"endpoints":["http://127.0.0.1:1"]}},"instances":{"controller":"tw"},"planes":{}}`, conf, "unknown field"},
+		{"unknown deployment field", `{"instances":{"controller":"tw"},"planes":{},"extra":1}`, conf, "unknown field"},
+		{"etcd endpoints", `{"endpoints":["http://127.0.0.1:1"],"instances":{"controller":"tw"},"planes":{}}`, conf, "unknown field"},
 		{"not json", deploy, `{`, "read config"},
 		{"extra value", deploy, conf + `{}`, "extra data"},
 		{"negative retention", deploy, `{"retention": "-1s"}`, "negative duration"},
@@ -232,20 +227,13 @@ func TestLoadRejects(t *testing.T) {
 		{"td_keys empty", deploy, `{"td_keys": {}}`, errTDKeysRemoved},
 		{"td_keys null", deploy, `{"td_keys": null}`, errTDKeysRemoved},
 		{"no controller", deployDoc(
-			[]string{"http://127.0.0.1:1"},
 			map[string]string{"md-tw-1": "tw"},
 			map[string]string{"md-tw-1": "md"},
 		), `{}`, "controller"},
 		{"bad plane", deployDoc(
-			[]string{"http://127.0.0.1:1"},
 			map[string]string{"controller": "tw", "md-tw-1": "tw"},
 			map[string]string{"md-tw-1": "nope"},
 		), `{}`, "want sts, md or td"},
-		{"no endpoints", deployDoc(
-			nil,
-			map[string]string{"controller": "tw"},
-			map[string]string{},
-		), `{}`, "no endpoints"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -279,12 +267,6 @@ func TestPostgresDSN(t *testing.T) {
 	in.PostgresDSN = ""
 	_, err = Load(strings.NewReader(goodDeploy()), strings.NewReader(goodConfig()), in)
 	if err == nil || !strings.Contains(err.Error(), "postgres DSN is required") {
-		t.Fatal(err)
-	}
-	in.EtcdPassword = ""
-	in.PostgresDSN = testInput(t).PostgresDSN
-	_, err = Load(strings.NewReader(goodDeploy()), strings.NewReader(goodConfig()), in)
-	if err == nil || !strings.Contains(err.Error(), "etcd password is required") {
 		t.Fatal(err)
 	}
 	in = testInput(t)
@@ -385,7 +367,7 @@ func TestWebAndTLS(t *testing.T) {
 	}
 
 	in = testInput(t)
-	in.Mirror.ProbeInterval = -time.Millisecond
+	in.Mirror.Poll = -time.Millisecond
 	if _, err := Load(strings.NewReader(deploy), strings.NewReader(conf), in); err == nil || !strings.Contains(err.Error(), "negative mirror option") {
 		t.Fatal(err)
 	}

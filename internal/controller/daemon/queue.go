@@ -6,8 +6,8 @@ import (
 	"sync"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
@@ -209,18 +209,18 @@ func (q *queue) exec(req request) (int64, error) {
 	if err := q.term.Err(); err != nil {
 		return 0, err
 	}
-	op := clientv3.OpPut(req.key, req.val)
+	op := kv.OpPut(req.key, req.val)
 	if req.del {
-		op = clientv3.OpDelete(req.key)
+		op = kv.OpDelete(req.key)
 	}
-	resp, err := q.term.Txn(req.ctx, nil, []clientv3.Op{op}, nil)
+	resp, err := q.term.Txn(req.ctx, nil, []kv.Op{op}, nil)
 	if err != nil {
 		if !quiet(err) {
 			q.log.Warn().Err(err).Str("key", req.key).Msg("write")
 		}
 		return 0, err
 	}
-	return resp.Header.Revision, nil
+	return resp.Revision, nil
 }
 
 // quiet is an error the term ending or the caller canceling already explains.

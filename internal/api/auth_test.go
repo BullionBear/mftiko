@@ -30,7 +30,6 @@ const (
 func authConfig(t *testing.T, log zerolog.Logger, dsn string, now func() time.Time) Config {
 	t.Helper()
 	deploy := deployDoc(
-		[]string{closedEndpoint(t)},
 		map[string]string{"controller": "tw", "md-tw-1": "tw"},
 		map[string]string{"md-tw-1": "md"},
 	)
@@ -46,19 +45,20 @@ func authConfig(t *testing.T, log zerolog.Logger, dsn string, now func() time.Ti
 	if err != nil {
 		t.Fatal(err)
 	}
-	return loadWithin(t, deploy, string(conf), Input{
-		EtcdPassword: "pw",
-		CookieKey:    testCookieKey,
-		AccountKeys:  testAccountKeys,
-		PostgresDSN:  dsn,
+	cfg := loadWithin(t, deploy, string(conf), Input{
+		CookieKey:   testCookieKey,
+		AccountKeys: testAccountKeys,
+		PostgresDSN: dsn,
 		Mirror: state.MirrorOptions{
-			ProbeInterval: 100 * time.Millisecond,
-			MinBackoff:    20 * time.Millisecond,
-			MaxBackoff:    200 * time.Millisecond,
+			Poll:       100 * time.Millisecond,
+			MinBackoff: 20 * time.Millisecond,
+			MaxBackoff: 200 * time.Millisecond,
 		},
 		Log: log,
 		Now: now,
 	})
+	cfg.storeDSN = deadDSN
+	return cfg
 }
 
 type testClock struct {

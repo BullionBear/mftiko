@@ -138,7 +138,7 @@ func deref(p *string) string {
 
 // owners is every (session, apiID) that declared apiID, with its algos and interval. Records come
 // from /session-records?api_id=, which keeps sessions W5 deleted (E21-D072). A record whose spec is
-// still in etcd reads its live status from /sessions/{id} (E21-D011).
+// still there reads its live status from /sessions/{id} (E21-D011).
 func (a *apiClient) owners(ctx context.Context, apiID int64) ([]owner, error) {
 	var out []owner
 	limit := pageSize
