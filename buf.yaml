@@ -28,3 +28,7 @@ breaking:
     - contract/proto/mftiko/state/v1/selector.proto # E5 (E09-D091)
     - contract/proto/mftiko/stsctl/v1/selector.proto # E5 (E09-D091)
     - contract/proto/mftiko/log/v1/log.proto # E14 (E14-D003, #437); draft until the epic finalizes it
+    # E24-D033 (#603): two fields that are only on the epic branch go. The next pull request takes these off again, so
+    # that the epic is checked against main with both files.
+    - contract/proto/mftiko/mdctl/v1/mdctl.proto
+    - contract/proto/mftiko/session/v1/session.proto
