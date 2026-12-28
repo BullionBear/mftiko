@@ -20,7 +20,7 @@ import (
 // Postgres is written before etcd is deleted. A database error returns and deletes
 // nothing further (E10-D080).
 func (s *Server) retain(ctx context.Context) {
-	if s.cl == nil {
+	if s.st == nil {
 		return
 	}
 	items := s.retentionItems()
@@ -87,52 +87,47 @@ func (s *Server) retentionItems() []retainItem {
 	type slot struct{ sts, id string }
 	index := map[slot]int{}
 	var out []retainItem
-	for _, c := range s.clusters {
-		if !s.regionAvailable(c.name) {
+	view := s.read().view
+	for key, entry := range view.Entries {
+		plane, inst, err := state.Owner(key)
+		if err != nil || plane != state.PlaneSTS {
 			continue
 		}
-		view, _, _ := c.observe()
-		for key, entry := range view.Entries {
-			plane, inst, err := state.Owner(key)
-			if err != nil || plane != state.PlaneSTS {
-				continue
-			}
-			id, ok := state.SessionOf(key)
-			if !ok || id == "" {
-				continue
-			}
-			specKey := state.SessionSpecKey(inst, id)
-			statusKey := state.SessionStatusKey(inst, id)
-			if key != specKey && key != statusKey {
-				continue
-			}
-			at := slot{inst, id}
-			i, seen := index[at]
-			if !seen {
-				i = len(out)
-				index[at] = i
-				out = append(out, retainItem{sts: inst, id: id})
-			}
-			copied := entry
-			if key == specKey {
-				out[i].hasSpec = true
-				out[i].spec = copied
-				continue
-			}
-			out[i].hasStatus = true
-			out[i].status = copied
-			st := &statev1.SessionStatus{}
-			if proto.Unmarshal(copied.Value, st) != nil {
-				s.log.Error().Str("session_id", id).Str("sts_instance", inst).Msg("session status decode failed")
-				continue
-			}
-			out[i].phaseKnown = true
-			out[i].terminal = sessionTerminal(st)
-			out[i].reason = st.GetReason()
-			out[i].digest = st.GetStateOut().GetDigest()
-			out[i].updated = st.GetUpdatedAtNs()
-			out[i].final = copied.Value
+		id, ok := state.SessionOf(key)
+		if !ok || id == "" {
+			continue
 		}
+		specKey := state.SessionSpecKey(inst, id)
+		statusKey := state.SessionStatusKey(inst, id)
+		if key != specKey && key != statusKey {
+			continue
+		}
+		at := slot{inst, id}
+		i, seen := index[at]
+		if !seen {
+			i = len(out)
+			index[at] = i
+			out = append(out, retainItem{sts: inst, id: id})
+		}
+		copied := entry
+		if key == specKey {
+			out[i].hasSpec = true
+			out[i].spec = copied
+			continue
+		}
+		out[i].hasStatus = true
+		out[i].status = copied
+		st := &statev1.SessionStatus{}
+		if proto.Unmarshal(copied.Value, st) != nil {
+			s.log.Error().Str("session_id", id).Str("sts_instance", inst).Msg("session status decode failed")
+			continue
+		}
+		out[i].phaseKnown = true
+		out[i].terminal = sessionTerminal(st)
+		out[i].reason = st.GetReason()
+		out[i].digest = st.GetStateOut().GetDigest()
+		out[i].updated = st.GetUpdatedAtNs()
+		out[i].final = copied.Value
 	}
 	return out
 }
@@ -171,7 +166,7 @@ func (s *Server) retainClosedSpec(ctx context.Context, item *retainItem, rows []
 	if s.haltBeforeDelete.Load() {
 		return nil
 	}
-	_, err := deleteIf(ctx, s.cl.APIWriter(), cond{key: state.SessionSpecKey(item.sts, item.id), rev: item.spec.ModRevision})
+	_, err := deleteIf(ctx, s.st.APIWriter(), cond{key: state.SessionSpecKey(item.sts, item.id), rev: item.spec.ModRevision})
 	return ignoreDeleteRace(s, item.id, err)
 }
 
@@ -191,7 +186,7 @@ func (s *Server) retainSpec(ctx context.Context, item *retainItem, rows []sessio
 	if s.haltBeforeDelete.Load() {
 		return nil
 	}
-	_, err := deleteIf(ctx, s.cl.APIWriter(),
+	_, err := deleteIf(ctx, s.st.APIWriter(),
 		cond{key: state.SessionSpecKey(item.sts, item.id), rev: item.spec.ModRevision},
 		cond{key: state.SessionStatusKey(item.sts, item.id), rev: item.status.ModRevision},
 	)
@@ -217,12 +212,12 @@ func (s *Server) retainStatusOnly(ctx context.Context, item *retainItem, rows []
 	if s.haltBeforeDelete.Load() {
 		return nil
 	}
-	_, err = deleteIf(ctx, s.cl.APIWriter(), cond{key: state.SessionStatusKey(item.sts, item.id), rev: item.status.ModRevision})
+	_, err = deleteIf(ctx, s.st.APIWriter(), cond{key: state.SessionStatusKey(item.sts, item.id), rev: item.status.ModRevision})
 	return ignoreDeleteRace(s, item.id, err)
 }
 
 func (s *Server) specPresent(ctx context.Context, sts, id string) (bool, error) {
-	resp, err := txn(ctx, s.cl.APIWriter(), nil, []clientv3.Op{clientv3.OpGet(state.SessionSpecKey(sts, id))}, nil)
+	resp, err := txn(ctx, s.st.APIWriter(), nil, []clientv3.Op{clientv3.OpGet(state.SessionSpecKey(sts, id))}, nil)
 	if err != nil {
 		return false, err
 	}
@@ -346,7 +341,7 @@ func (s *Server) deleteOnSTS(ctx context.Context, id, sts string, rows []session
 	}
 	specKey := state.SessionSpecKey(sts, id)
 	statusKey := state.SessionStatusKey(sts, id)
-	resp, err := txn(ctx, s.cl.APIWriter(), nil, []clientv3.Op{clientv3.OpGet(specKey), clientv3.OpGet(statusKey)}, nil)
+	resp, err := txn(ctx, s.st.APIWriter(), nil, []clientv3.Op{clientv3.OpGet(specKey), clientv3.OpGet(statusKey)}, nil)
 	if err != nil {
 		return err
 	}
@@ -394,7 +389,7 @@ func (s *Server) deleteOnSTS(ctx context.Context, id, sts string, rows []session
 	if statusKV != nil {
 		conds = append(conds, cond{key: statusKey, rev: statusKV.ModRevision})
 	}
-	if _, err := deleteIf(ctx, s.cl.APIWriter(), conds...); err != nil {
+	if _, err := deleteIf(ctx, s.st.APIWriter(), conds...); err != nil {
 		if errors.Is(err, errConflict) {
 			return s.deleteOnSTS(ctx, id, sts, rows, attempt+1)
 		}
@@ -404,36 +399,29 @@ func (s *Server) deleteOnSTS(ctx context.Context, id, sts string, rows []session
 }
 
 func (s *Server) locateSession(id string) ([]string, error) {
-	down := false
+	rd := s.read()
+	if !rd.ok {
+		return nil, fmt.Errorf("%w: session %s", errRegionUnavailable, id)
+	}
 	var out []string
 	seen := map[string]struct{}{}
-	for _, c := range s.clusters {
-		if !s.regionAvailable(c.name) {
-			down = true
+	for key := range rd.view.Entries {
+		plane, inst, err := state.Owner(key)
+		if err != nil || plane != state.PlaneSTS {
 			continue
 		}
-		view, _, _ := c.observe()
-		for key := range view.Entries {
-			plane, inst, err := state.Owner(key)
-			if err != nil || plane != state.PlaneSTS {
-				continue
-			}
-			sid, ok := state.SessionOf(key)
-			if !ok || sid != id {
-				continue
-			}
-			if key != state.SessionSpecKey(inst, id) && key != state.SessionStatusKey(inst, id) {
-				continue
-			}
-			if _, ok := seen[inst]; ok {
-				continue
-			}
-			seen[inst] = struct{}{}
-			out = append(out, inst)
+		sid, ok := state.SessionOf(key)
+		if !ok || sid != id {
+			continue
 		}
-	}
-	if len(out) == 0 && down {
-		return nil, fmt.Errorf("%w: session %s", errRegionUnavailable, id)
+		if key != state.SessionSpecKey(inst, id) && key != state.SessionStatusKey(inst, id) {
+			continue
+		}
+		if _, ok := seen[inst]; ok {
+			continue
+		}
+		seen[inst] = struct{}{}
+		out = append(out, inst)
 	}
 	return out, nil
 }

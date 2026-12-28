@@ -146,16 +146,15 @@ func (s *Server) pubkeyFor(ctx context.Context, inst string) (sealbox.PublicKey,
 }
 
 func (s *Server) readPubkey(ctx context.Context, inst string) ([]byte, bool, error) {
-	region, err := s.cfg.Topology.RegionOf(inst)
-	if err != nil {
+	if _, err := s.cfg.Topology.RegionOf(inst); err != nil {
 		return nil, false, err
-	}
-	r, err := s.dialRequest(ctx, region)
-	if err != nil {
-		return nil, false, classify(err)
 	}
 	cctx, cancel := context.WithTimeout(ctx, state.DialTimeout)
 	defer cancel()
+	r, err := s.st.Reader(cctx)
+	if err != nil {
+		return nil, false, classify(err)
+	}
 	resp, err := r.Get(cctx, state.PubkeyKey(inst))
 	if err != nil {
 		return nil, false, classify(err)
@@ -412,73 +411,10 @@ WHERE r.api_id = $1 AND r.td_instance = $2 AND a.deleted_at IS NULL`, id, inst).
 	return append([]byte(nil), cur...), nil
 }
 
-func (s *Server) runPubkeyMirror(c *cluster) {
-	defer s.wg.Done()
-	bo := s.minBackoff
-	for {
-		if s.stopped() {
-			return
-		}
-		r, err := s.dial(c.name)
-		if s.stopped() {
-			return
-		}
-		if err != nil {
-			s.log.Warn().Err(err).Str("region", c.name).Msg("pubkey mirror dial")
-			if !s.sleep(bo) {
-				return
-			}
-			bo = min(bo*2, s.maxBackoff)
-			continue
-		}
-		opt := s.cfg.Mirror
-		l := s.log.With().Str("region", c.name).Logger()
-		opt.Log = &l
-		m, err := state.NewMirror(r, state.TDPrefix, opt)
-		if err != nil {
-			s.log.Error().Err(err).Str("region", c.name).Msg("pubkey mirror")
-			return
-		}
-		watchCtx, watchCancel := context.WithCancel(s.ctx)
-		s.wg.Add(1)
-		go s.watchPubkeys(watchCtx, c.name, m)
-		err = m.Run(s.ctx)
-		watchCancel()
-		if s.stopped() {
-			return
-		}
-		s.log.Warn().Err(err).Str("region", c.name).Msg("pubkey mirror stopped")
-		if !s.sleep(bo) {
-			return
-		}
-		bo = min(bo*2, s.maxBackoff)
-	}
-}
-
-func (s *Server) watchPubkeys(ctx context.Context, region string, m *state.Mirror) {
-	defer s.wg.Done()
-	notify := m.Notify()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.ctx.Done():
-			return
-		case <-notify:
-			select {
-			case <-m.Synced():
-			default:
-				continue
-			}
-			s.applyPubkeys(region, m.Snapshot())
-		}
-	}
-}
-
-// applyPubkeys keeps the cache for TD instances whose home is region. Other keys under /td/ are ignored.
-func (s *Server) applyPubkeys(region string, view state.View) {
-	for inst, home := range s.cfg.Topology.Instances {
-		if home != region || s.cfg.Planes[inst] != state.PlaneTD {
+// applyPubkeys keeps the cache of the TD instances' public keys, from each change of the mirror.
+func (s *Server) applyPubkeys(view state.View) {
+	for inst, plane := range s.cfg.Planes {
+		if plane != state.PlaneTD {
 			continue
 		}
 		e, ok := view.Entries[state.PubkeyKey(inst)]

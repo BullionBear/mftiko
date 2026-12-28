@@ -120,17 +120,17 @@ func openCluster(t *testing.T) (string, state.Topology, *clientv3.Client) {
 		})
 	}
 	topo := state.Topology{
-		Regions:   map[string]state.Region{"tw": {Endpoints: eps}},
+		Endpoints: eps,
 		Instances: map[string]string{inst: "tw", state.ControllerInstance: "tw"},
 	}
-	tables, err := state.AuthTables(topo, map[string]state.Plane{inst: state.PlaneSTS})
+	roles, err := state.AuthRoles(topo, map[string]state.Plane{inst: state.PlaneSTS})
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := etcdtest.ClientAs(t, eps, etcdtest.RootUser)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := state.EnsureAuth(ctx, root, tables["tw"], etcdtest.Password); err != nil {
+	if err := state.EnsureAuth(ctx, root, roles, etcdtest.Password); err != nil {
 		t.Fatal(err)
 	}
 	return inst, topo, root

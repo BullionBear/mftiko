@@ -56,7 +56,7 @@ func until(t *testing.T, within time.Duration, what string, cond func() error) {
 
 func TestReadDeployment(t *testing.T) {
 	const body = `{
-	  "regions": {"tw": {"endpoints": ["http://etcd-tw:2379"]}, "jp": {"endpoints": ["http://etcd-jp:2379"]}},
+	  "endpoints": ["http://etcd:2379"],
 	  "instances": {"controller": "tw", "md-tw-1": "tw", "md-jp-1": "jp"},
 	  "planes": {"md-tw-1": "md", "md-jp-1": "md"}
 	}`
@@ -64,100 +64,45 @@ func TestReadDeployment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if topo.Instances[state.ControllerInstance] != "tw" || len(topo.Regions) != 2 {
+	if topo.Instances["md-jp-1"] != "jp" || len(topo.Endpoints) != 1 {
 		t.Fatalf("%+v", topo)
 	}
 	if planes["md-tw-1"] != state.PlaneMD || planes["md-jp-1"] != state.PlaneMD {
 		t.Fatalf("planes %+v", planes)
 	}
 	for name, in := range map[string]string{
-		"unknown field": `{"regions":{"tw":{"endpoints":["http://127.0.0.1:1"]}},"instances":{"controller":"tw"},"extra":1}`,
+		"unknown field": `{"endpoints":["http://127.0.0.1:1"],"instances":{"controller":"tw"},"extra":1}`,
 		"not json":      `{`,
-		"no endpoints":  `{"regions":{"tw":{"endpoints":[]}},"instances":{"controller":"tw"}}`,
+		"no endpoints":  `{"endpoints":[],"instances":{"controller":"tw"}}`,
 	} {
 		if _, _, err := readDeployment("-", strings.NewReader(in)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	const withTimeouts = `{
-	  "regions": {"tw": {"endpoints": ["http://127.0.0.1:1"], "dial_timeout": "5s", "request_timeout": "2s", "stale_after": "15s"}},
-	  "instances": {"controller": "tw"},
-	  "planes": {}
-	}`
-	topo, _, err = readDeployment("-", strings.NewReader(withTimeouts))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := topo.Regions["tw"]
-	if got.DialTimeout != "5s" || got.RequestTimeout != "2s" || got.StaleAfter != "15s" {
-		t.Fatalf("%+v", got)
-	}
-	for name, in := range map[string]string{
-		"bad dial":       `{"regions":{"tw":{"endpoints":["http://127.0.0.1:1"],"dial_timeout":"nope"}},"instances":{"controller":"tw"}}`,
-		"negative stale": `{"regions":{"tw":{"endpoints":["http://127.0.0.1:1"],"stale_after":"-1s"}},"instances":{"controller":"tw"}}`,
-		"numeric dial":   `{"regions":{"tw":{"endpoints":["http://127.0.0.1:1"],"dial_timeout":5}},"instances":{"controller":"tw"}}`,
-	} {
-		if _, _, err := readDeployment("-", strings.NewReader(in)); err == nil {
-			t.Errorf("%s: accepted", name)
-		}
-	}
-	if err := run(t.Context(), "", "pw", zerolog.Nop(), func(string) string { return "" }); err == nil {
+	if err := run(t.Context(), "", "pw", zerolog.Nop()); err == nil {
 		t.Fatal("missing -in accepted")
 	}
 }
 
 func TestRunRequiresPassword(t *testing.T) {
-	body := `{"regions":{"tw":{"endpoints":["http://127.0.0.1:1"]}},"instances":{"controller":"tw"},"planes":{}}`
+	body := `{"endpoints":["http://127.0.0.1:1"],"instances":{"controller":"tw"},"planes":{}}`
 	path := filepath.Join(t.TempDir(), "deploy.json")
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(context.Background(), path, "", zerolog.Nop(), func(string) string { return "" }); err == nil {
+	if err := run(t.Context(), path, "", zerolog.Nop()); err == nil {
 		t.Fatal("missing password accepted")
 	}
-	jpSample := "pw-" + "jp"
-	fallback := "pw-" + "fallback"
-	got, err := regionPasswords([]string{"jp", "tw"}, fallback, func(k string) string {
-		if k == regionPasswordPrefix+"jp" {
-			return jpSample
-		}
-		return ""
-	})
-	if err != nil || got["jp"] != jpSample || got["tw"] != fallback {
-		t.Fatalf("%v %v", got, err)
-	}
-	twSample := "pw-" + "tw"
-	got, err = regionPasswords([]string{"tw-1"}, "", func(k string) string {
-		if k == regionPasswordPrefix+"tw-1" {
-			return twSample
-		}
-		return ""
-	})
-	if err != nil || got["tw-1"] != twSample {
-		t.Fatalf("literal region name: %v %v", got, err)
-	}
-	overrides, err := staleOverrides(state.Topology{Regions: map[string]state.Region{
-		"tw": {Endpoints: []string{"http://127.0.0.1:1"}, StaleAfter: "15s"},
-		"jp": {Endpoints: []string{"http://127.0.0.1:2"}, StaleAfter: "0s"},
-	}})
-	if _, ok := overrides["jp"]; err != nil || ok || overrides["tw"] != 15*time.Second {
-		t.Fatalf("%v %v", overrides, err)
+}
+
+func topology(srv *etcdtest.Server) state.Topology {
+	return state.Topology{
+		Endpoints: srv.Endpoints(),
+		Instances: map[string]string{state.ControllerInstance: "tw", "md-tw-1": "tw"},
 	}
 }
 
-func topology(servers map[string]*etcdtest.Server, home string) state.Topology {
-	topo := state.Topology{
-		Regions:   map[string]state.Region{},
-		Instances: map[string]string{state.ControllerInstance: home},
-	}
-	for region, srv := range servers {
-		topo.Regions[region] = state.Region{Endpoints: srv.Endpoints()}
-		topo.Instances["md-"+region+"-1"] = region
-	}
-	return topo
-}
-
-func applyAuth(t *testing.T, ctx context.Context, topo state.Topology, servers map[string]*etcdtest.Server) {
+func applyAuth(t *testing.T, ctx context.Context, topo state.Topology, srv *etcdtest.Server) {
 	t.Helper()
 	planes := map[string]state.Plane{}
 	for inst := range topo.Instances {
@@ -166,14 +111,12 @@ func applyAuth(t *testing.T, ctx context.Context, topo state.Topology, servers m
 		}
 		planes[inst] = state.PlaneMD
 	}
-	tables, err := state.AuthTables(topo, planes)
+	roles, err := state.AuthRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for region, srv := range servers {
-		if err := state.EnsureAuth(ctx, srv.Client(t), tables[region], etcdtest.Password); err != nil {
-			t.Fatalf("auth %s: %v", region, err)
-		}
+	if err := state.EnsureAuth(ctx, srv.Client(t), roles, etcdtest.Password); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -282,47 +225,6 @@ func filterPasswordEnv(base []string) []string {
 	return out
 }
 
-func logLine(out, message, region string, parts ...string) bool {
-	for _, line := range strings.Split(out, "\n") {
-		if !strings.Contains(line, `"message":"`+message+`"`) || !strings.Contains(line, `"region":"`+region+`"`) {
-			continue
-		}
-		ok := true
-		for _, p := range parts {
-			if !strings.Contains(line, p) {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			return true
-		}
-	}
-	return false
-}
-
-func applyControllerPasswords(t *testing.T, ctx context.Context, topo state.Topology, servers map[string]*etcdtest.Server, pw func(region, user string) string) {
-	t.Helper()
-	planes := map[string]state.Plane{}
-	for inst := range topo.Instances {
-		if inst == state.ControllerInstance {
-			continue
-		}
-		planes[inst] = state.PlaneMD
-	}
-	tables, err := state.AuthTables(topo, planes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for region, srv := range servers {
-		if err := state.EnsureAuth(ctx, srv.Client(t), tables[region], func(user string) string {
-			return pw(region, user)
-		}); err != nil {
-			t.Fatalf("auth %s: %v", region, err)
-		}
-	}
-}
-
 func (c *child) signal(sig syscall.Signal) {
 	c.t.Helper()
 	if err := c.cmd.Process.Signal(sig); err != nil {
@@ -427,15 +329,15 @@ func elections(t *testing.T, ctx context.Context, srv *etcdtest.Server) int {
 // in Campaign. SIGTERM revokes and exits 0, and the waiter then becomes leader.
 func TestTwoProcessesOneLeader(t *testing.T) {
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw")
-	topo := topology(servers, "tw")
-	applyAuth(t, ctx, topo, servers)
+	srv := etcdtest.Start(t)
+	topo := topology(srv)
+	applyAuth(t, ctx, topo, srv)
 	deploy := writeDeploy(t, topo)
 
 	a := startChild(t, deploy)
 	var first *statev1.AgentRecord
 	until(t, 30*time.Second, "the first process writes its record", func() error {
-		rec, ok := recordOf(t, ctx, servers["tw"])
+		rec, ok := recordOf(t, ctx, srv)
 		if !ok || rec.GetEpoch() < 1 {
 			return errors.New("no record")
 		}
@@ -447,10 +349,10 @@ func TestTwoProcessesOneLeader(t *testing.T) {
 		if !b.running() {
 			return errors.New("second process exited")
 		}
-		if n := elections(t, ctx, servers["tw"]); n != 2 {
+		if n := elections(t, ctx, srv); n != 2 {
 			return fmt.Errorf("%d election keys", n)
 		}
-		rec, ok := recordOf(t, ctx, servers["tw"])
+		rec, ok := recordOf(t, ctx, srv)
 		if !ok || rec.GetStartedAtNs() != first.GetStartedAtNs() || rec.GetEpoch() != first.GetEpoch() {
 			return fmt.Errorf("record changed: %+v", &rec)
 		}
@@ -462,7 +364,7 @@ func TestTwoProcessesOneLeader(t *testing.T) {
 		t.Fatalf("SIGTERM exit %d", code)
 	}
 	until(t, 30*time.Second, "the waiting process becomes leader", func() error {
-		rec, ok := recordOf(t, ctx, servers["tw"])
+		rec, ok := recordOf(t, ctx, srv)
 		if !ok || rec.GetEpoch() != first.GetEpoch()+1 {
 			return fmt.Errorf("record %+v present %v", &rec, ok)
 		}
@@ -476,7 +378,7 @@ func TestTwoProcessesOneLeader(t *testing.T) {
 		t.Fatalf("second SIGTERM exit %d", code)
 	}
 	until(t, 10*time.Second, "the record is revoked", func() error {
-		if _, ok := recordOf(t, ctx, servers["tw"]); ok {
+		if _, ok := recordOf(t, ctx, srv); ok {
 			return errors.New("record still there")
 		}
 		return nil
@@ -485,138 +387,26 @@ func TestTwoProcessesOneLeader(t *testing.T) {
 
 func TestSessionLostExitsNonZero(t *testing.T) {
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw")
-	topo := topology(servers, "tw")
-	applyAuth(t, ctx, topo, servers)
+	srv := etcdtest.Start(t)
+	topo := topology(srv)
+	applyAuth(t, ctx, topo, srv)
 	c := startChild(t, writeDeploy(t, topo))
 	until(t, 30*time.Second, "the process writes its record", func() error {
-		if _, ok := recordOf(t, ctx, servers["tw"]); !ok {
+		if _, ok := recordOf(t, ctx, srv); !ok {
 			return errors.New("no record")
 		}
 		return nil
 	})
-	if _, err := client(t, servers["tw"]).Revoke(ctx, recordLease(t, ctx, servers["tw"])); err != nil {
+	if _, err := client(t, srv).Revoke(ctx, recordLease(t, ctx, srv)); err != nil {
 		t.Fatal(err)
 	}
 	if code := c.exitCode(20 * time.Second); code == 0 {
 		t.Fatal("exited 0 after the session was lost")
 	}
 	until(t, 10*time.Second, "the record is gone", func() error {
-		if _, ok := recordOf(t, ctx, servers["tw"]); ok {
+		if _, ok := recordOf(t, ctx, srv); ok {
 			return errors.New("record still there")
 		}
 		return nil
 	})
-}
-
-// Two deployments that disagree on the home region each elect and write a record
-// in their own cluster only.
-func TestInconsistentHomesBothElect(t *testing.T) {
-	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	homeTW := topology(servers, "tw")
-	homeJP := topology(servers, "jp")
-	applyAuth(t, ctx, homeTW, servers)
-	a := startChild(t, writeDeploy(t, homeTW))
-	b := startChild(t, writeDeploy(t, homeJP))
-	until(t, 30*time.Second, "each home has its own record", func() error {
-		tw, twOK := recordOf(t, ctx, servers["tw"])
-		jp, jpOK := recordOf(t, ctx, servers["jp"])
-		if !twOK || !jpOK || tw.GetEpoch() < 1 || jp.GetEpoch() < 1 {
-			return fmt.Errorf("tw %+v (%v) jp %+v (%v)", &tw, twOK, &jp, jpOK)
-		}
-		return nil
-	})
-	if !a.running() || !b.running() {
-		t.Fatal("a process exited")
-	}
-}
-
-func TestControllerDialRegionPasswords(t *testing.T) {
-	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	topo := topology(servers, "tw")
-	// Built without a Password assignment so the literals stay out of the
-	// secret scanner's assignment pattern. Values stay low-entropy.
-	samples := map[string]string{"tw": "pw-" + "tw", "jp": "pw-" + "jp"}
-	applyControllerPasswords(t, ctx, topo, servers, func(region, user string) string {
-		if user != state.ControllerInstance {
-			return etcdtest.Password(user)
-		}
-		return samples[region]
-	})
-	dial, err := controllerDial(topo, samples)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cl, err := state.NewClusters(topo, nil, dial)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cl.Close() })
-	for _, region := range []string{"tw", "jp"} {
-		// Reader dials and authenticates. The controller role cannot read an
-		// arbitrary key, so a successful dial is the check.
-		if _, err := cl.Reader(region); err != nil {
-			t.Fatalf("reader %s: %v", region, err)
-		}
-	}
-	if _, err := state.Dial(state.DialConfig{User: state.ControllerInstance, Password: samples["tw"]})("jp", topo.Regions["jp"].Endpoints); err == nil {
-		t.Fatal("jp accepted the tw password")
-	}
-}
-
-func TestChildUsesRegionPasswordAndTimeouts(t *testing.T) {
-	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	topo := topology(servers, "tw")
-	for name, r := range topo.Regions {
-		r.DialTimeout = "5s"
-		r.RequestTimeout = "5s"
-		r.StaleAfter = "15s"
-		topo.Regions[name] = r
-	}
-	jpSample := "pw-" + "jp"
-	applyControllerPasswords(t, ctx, topo, servers, func(region, user string) string {
-		if user == state.ControllerInstance && region == "jp" {
-			return jpSample
-		}
-		return etcdtest.Password(user)
-	})
-	c := startChildWith(t, writeDeploy(t, topo), etcdtest.Password(state.ControllerInstance), []string{regionPasswordPrefix + "jp=" + jpSample})
-	until(t, 30*time.Second, "jp is fresh and the home record is written", func() error {
-		if _, ok := recordOf(t, ctx, servers["tw"]); !ok {
-			return errors.New("no record")
-		}
-		if !logLine(c.out.String(), "region staleness", "jp", `"stale":false`, `"synced":true`) {
-			return errors.New("jp not fresh yet")
-		}
-		return nil
-	})
-}
-
-func TestMissingRegionPasswordKeepsHome(t *testing.T) {
-	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	topo := topology(servers, "tw")
-	jpSample := "pw-" + "jp"
-	applyControllerPasswords(t, ctx, topo, servers, func(region, user string) string {
-		if user == state.ControllerInstance && region == "jp" {
-			return jpSample
-		}
-		return etcdtest.Password(user)
-	})
-	c := startChild(t, writeDeploy(t, topo))
-	until(t, 30*time.Second, "home is elected and the jp dial fails", func() error {
-		if _, ok := recordOf(t, ctx, servers["tw"]); !ok {
-			return errors.New("no record")
-		}
-		if !logLine(c.out.String(), "mirror dial", "jp") {
-			return errors.New("jp dial has not failed")
-		}
-		return nil
-	})
-	if !c.running() {
-		t.Fatalf("controller exited\n%s", c.out.String())
-	}
 }

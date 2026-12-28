@@ -48,7 +48,13 @@ func (s *Server) watchMirror(ctx context.Context, m *state.Mirror) {
 		case <-s.ctx.Done():
 			return
 		case <-notify:
+			s.ring()
 			s.kickReconcile()
+			select {
+			case <-m.Synced():
+				s.applyPubkeys(m.Snapshot())
+			default:
+			}
 		}
 	}
 }
@@ -147,8 +153,7 @@ func (s *Server) reconcileOnce(ctx context.Context) {
 		if matched[row.ID] || row.State != recPending || row.CreateRevision != nil {
 			continue
 		}
-		home, err := s.cfg.Topology.RegionOf(row.STS)
-		if err != nil || !s.regionAvailable(home) {
+		if !s.reachable(row.STS) {
 			continue
 		}
 		// Exactly pendingTimeout old is not yet past the limit (E10-D069: 超過).
@@ -170,41 +175,33 @@ func (s *Server) reconcileOnce(ctx context.Context) {
 }
 
 func (s *Server) liveSpecs() []liveSpec {
-	now := s.now()
+	view := s.read().view
 	var out []liveSpec
-	for _, c := range s.clusters {
-		view, contact, synced := c.observe()
-		if !(regionSnap{synced: synced, contact: contact}).available(now, s.cfg.UnavailableAfter) {
+	for key, entry := range view.Entries {
+		plane, inst, err := state.Owner(key)
+		if err != nil || plane != state.PlaneSTS {
 			continue
 		}
-		for key, entry := range view.Entries {
-			plane, inst, err := state.Owner(key)
-			if err != nil || plane != state.PlaneSTS {
-				continue
-			}
-			id := sessionIDOfSpec(key, inst)
-			if id == "" || key != state.SessionSpecKey(inst, id) {
-				continue
-			}
-			raw := append([]byte(nil), entry.Value...)
-			hit := liveSpec{sts: inst, id: id, rev: entry.CreateRevision, raw: raw, view: view}
-			var spec sessionv1.SessionSpec
-			if proto.Unmarshal(raw, &spec) == nil {
-				hit.ok = true
-			}
-			out = append(out, hit)
+		id := sessionIDOfSpec(key, inst)
+		if id == "" || key != state.SessionSpecKey(inst, id) {
+			continue
 		}
+		raw := append([]byte(nil), entry.Value...)
+		hit := liveSpec{sts: inst, id: id, rev: entry.CreateRevision, raw: raw, view: view}
+		var spec sessionv1.SessionSpec
+		if proto.Unmarshal(raw, &spec) == nil {
+			hit.ok = true
+		}
+		out = append(out, hit)
 	}
 	return out
 }
 
-func (s *Server) regionAvailable(name string) bool {
-	c := s.byName[name]
-	if c == nil {
-		return false
-	}
-	_, contact, synced := c.observe()
-	return (regionSnap{synced: synced, contact: contact}).available(s.now(), s.cfg.UnavailableAfter)
+// reachable reports whether a key of inst can be read and written now: inst is in the deployment, and the store is
+// available.
+func (s *Server) reachable(inst string) bool {
+	_, err := s.cfg.Topology.RegionOf(inst)
+	return err == nil && s.available()
 }
 
 func indexByRevision(records []sessionRecord, sessionID string, rev int64) int {

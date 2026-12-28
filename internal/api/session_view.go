@@ -18,11 +18,10 @@ import (
 )
 
 func (s *Server) sessionView(sts, id string, specBytes []byte, rev int64, rec *sessionRecord) (apiv1.Session, error) {
-	views, _ := s.regionViews()
-	return s.sessionIn(views, sts, id, specBytes, rev, rec)
+	return s.sessionIn(s.read(), sts, id, specBytes, rev, rec)
 }
 
-func (s *Server) sessionIn(views map[string]state.View, sts, id string, specBytes []byte, rev int64, rec *sessionRecord) (apiv1.Session, error) {
+func (s *Server) sessionIn(rd reading, sts, id string, specBytes []byte, rev int64, rec *sessionRecord) (apiv1.Session, error) {
 	var spec sessionv1.SessionSpec
 	if err := proto.Unmarshal(specBytes, &spec); err != nil {
 		return apiv1.Session{}, err
@@ -31,7 +30,7 @@ func (s *Server) sessionIn(views map[string]state.View, sts, id string, specByte
 	if err != nil {
 		return apiv1.Session{}, err
 	}
-	view := views[region]
+	view := rd.view
 	st := statusOf(view, sts, id)
 	out := apiv1.Session{
 		Id:           id,
@@ -39,10 +38,10 @@ func (s *Server) sessionIn(views map[string]state.View, sts, id string, specByte
 		Region:       region,
 		Revision:     rev,
 		Spec:         s.specView(&spec),
-		Dependencies: s.dependencies(views, view, sts, id, st),
+		Dependencies: s.dependencies(rd, sts, id, st),
 		Status:       statusView(st),
 		Assignment:   assignmentOf(view, sts, id),
-		Logs:         s.logLocation(view, region, views, sts, id),
+		Logs:         s.logLocation(rd, sts, id),
 	}
 	if rec != nil {
 		created := rec.CreatedAt.UTC()
@@ -201,12 +200,12 @@ func eventLogView(p *sessionv1.EventLog) apiv1.EventLog {
 	return apiv1.EventLog{Enabled: &on, KeepMb: &keep}
 }
 
-func (s *Server) dependencies(views map[string]state.View, view state.View, sts, id string, st *statev1.SessionStatus) []apiv1.Dependency {
+func (s *Server) dependencies(rd reading, sts, id string, st *statev1.SessionStatus) []apiv1.Dependency {
 	if sessionTerminal(st) {
 		return conditionsToDeps(st)
 	}
 	out := []apiv1.Dependency{}
-	entry, ok := view.Entries[state.SessionDemandKey(sts, id)]
+	entry, ok := rd.view.Entries[state.SessionDemandKey(sts, id)]
 	if !ok {
 		return out
 	}
@@ -219,7 +218,7 @@ func (s *Server) dependencies(views map[string]state.View, view state.View, sts,
 		if !ok {
 			continue
 		}
-		out = append(out, s.withProviderSilence(views, dep))
+		out = append(out, s.withProviderSilence(rd, dep))
 	}
 	return out
 }
@@ -306,28 +305,28 @@ func splitConditionMessage(msg string) (kind, ident, inst, word string, ok bool)
 	return kind, ident, inst, word, true
 }
 
-// withProviderSilence applies E10-D036: a provider whose region is available and
+// withProviderSilence applies E10-D036: while the store is available, a provider
 // whose agent key is absent is silent. The ack's reason, subject, and time stay.
-// An unavailable provider region is not treated as an absent agent.
-func (s *Server) withProviderSilence(views map[string]state.View, dep apiv1.Dependency) apiv1.Dependency {
+// An unavailable store is not treated as an absent agent.
+func (s *Server) withProviderSilence(rd reading, dep apiv1.Dependency) apiv1.Dependency {
 	plane := state.PlaneMD
 	if dep.Kind == apiv1.DependencyKindAccount {
 		plane = state.PlaneTD
 	}
-	if s.agentMissing(views, plane, dep.ProviderInstance) {
+	if s.agentMissing(rd, plane, dep.ProviderInstance) {
 		dep.State = apiv1.EntryStateSilent
 	}
 	return dep
 }
 
 // logLocation is the on-host log paths for the session worker (E10-D014, E10-D015).
-// It is omitted when the STS region is down or the AgentRecord has no host or
+// It is omitted when the store is unavailable or the AgentRecord has no host or
 // no work_dir, including a last-known record that never had them.
-func (s *Server) logLocation(view state.View, region string, views map[string]state.View, sts, id string) *apiv1.LogLocation {
-	if _, ok := views[region]; !ok {
+func (s *Server) logLocation(rd reading, sts, id string) *apiv1.LogLocation {
+	if !rd.ok {
 		return nil
 	}
-	ag := s.agentOf(view, true, state.PlaneSTS, sts)
+	ag := s.agentOf(rd.view, true, state.PlaneSTS, sts)
 	if ag == nil || ag.Host == nil || *ag.Host == "" || ag.WorkDir == nil || *ag.WorkDir == "" {
 		return nil
 	}

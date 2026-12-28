@@ -254,7 +254,7 @@ func TestSessionLogs(t *testing.T) {
 	t.Run("empty log addr", func(t *testing.T) {
 		waits.reset()
 		id := makeLogSession(t, se, "sts-tw-1")
-		setLogAddr(t, se, "tw", "sts-tw-1", "")
+		setLogAddr(t, se, "sts-tw-1", "")
 		code, _, body := se.call(t, http.MethodGet, "/api/v1/sessions/"+id+"/logs", "", nil)
 		if code != http.StatusServiceUnavailable {
 			t.Fatalf("%d %s", code, body)
@@ -266,7 +266,7 @@ func TestSessionLogs(t *testing.T) {
 	})
 
 	id := makeLogSession(t, se, "sts-tw-1")
-	setLogAddr(t, se, "tw", "sts-tw-1", agent.addr())
+	setLogAddr(t, se, "sts-tw-1", agent.addr())
 
 	t.Run("tail and audit", func(t *testing.T) {
 		waits.reset()
@@ -370,7 +370,7 @@ func TestSessionLogs(t *testing.T) {
 	t.Run("resume on another replica", func(t *testing.T) {
 		agent.reset(frameHandler(&logv1.Frame{Next: "cursorC", Eof: true}), frameHandler(&logv1.Frame{Next: "cursorD", Eof: true}), nil)
 		s2 := se.e.replica(t)
-		waitLogVisible(t, s2, "tw", "sts-tw-1", id, agent.addr())
+		waitLogVisible(t, s2, "sts-tw-1", id, agent.addr())
 		hdr := http.Header{"Last-Event-ID": {"stdout=cursorA;stderr=cursorB"}}
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
@@ -621,7 +621,7 @@ func TestSessionLogs(t *testing.T) {
 		if waited != 200*time.Millisecond {
 			t.Fatal(waited)
 		}
-		setLogAddr(t, se, "tw", "sts-tw-1", next.addr())
+		setLogAddr(t, se, "sts-tw-1", next.addr())
 		close(release)
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
@@ -634,7 +634,7 @@ func TestSessionLogs(t *testing.T) {
 			t.Fatalf("%+v", next.copy())
 		}
 		waits.install(se.s)
-		setLogAddr(t, se, "tw", "sts-tw-1", agent.addr())
+		setLogAddr(t, se, "sts-tw-1", agent.addr())
 	})
 
 	t.Run("client closes", func(t *testing.T) {
@@ -763,9 +763,9 @@ func TestSessionLogs(t *testing.T) {
 			t.Fatalf("list %d %s", code, body)
 		}
 		key := state.AgentKey(state.PlaneSTS, "sts-tw-1")
-		delKey(t, se.e.servers["tw"], key)
+		delKey(t, se.e.server, key)
 		until(t, 10*time.Second, "agent key gone", func() error {
-			view, ok := se.s.snapshot("tw")
+			view, ok := se.s.snapshot()
 			if !ok {
 				return errors.New("no snapshot")
 			}
@@ -785,30 +785,21 @@ func TestSessionLogs(t *testing.T) {
 		}
 	})
 
-	t.Run("region down", func(t *testing.T) {
+	t.Run("store down", func(t *testing.T) {
 		waits.reset()
 		agent.reset(frameHandler(&logv1.Frame{Next: "cursorA", Eof: true}), frameHandler(&logv1.Frame{Next: "cursorB", Eof: true}), nil)
 		jp := makeLogSession(t, se, "sts-jp-1")
-		setLogAddr(t, se, "jp", "sts-jp-1", agent.addr())
+		setLogAddr(t, se, "sts-jp-1", agent.addr())
 		before := len(agent.copy())
-		se.e.proxy.Cut()
 		t.Cleanup(se.e.proxy.Restore)
-		until(t, 15*time.Second, "jp down", func() error {
-			ready, _ := se.s.readiness(time.Now())
-			for _, name := range ready.UnavailableRegions {
-				if name == "jp" {
-					return nil
-				}
-			}
-			return errors.New("still up")
-		})
+		se.e.cut(t, se.s)
 		code, _, body := se.call(t, http.MethodGet, "/api/v1/sessions/"+jp+"/logs", "", nil)
 		if code != http.StatusServiceUnavailable {
 			t.Fatalf("%d %s", code, body)
 		}
 		mustProblem(t, body, http.StatusServiceUnavailable, auditRegionUnavailable)
 		if len(agent.copy()) != before {
-			t.Fatal("dialed while the region was down")
+			t.Fatal("dialed while the store was down")
 		}
 	})
 }
@@ -984,18 +975,18 @@ func makeLogSession(t *testing.T, se *sessionEnv, sts string) string {
 	id := mustSession(t, code, hdr, body).Id
 	// The spec is written before the response, and the mirror applies the watch
 	// afterward. Reading it immediately races that apply.
-	seen(t, se.s, se.e.region(t, state.SessionSpecKey(sts, id)), state.SessionSpecKey(sts, id))
+	seen(t, se.s, state.SessionSpecKey(sts, id))
 	return id
 }
 
-func setLogAddr(t *testing.T, se *sessionEnv, region, sts, addr string) {
+func setLogAddr(t *testing.T, se *sessionEnv, sts, addr string) {
 	t.Helper()
 	key := state.AgentKey(state.PlaneSTS, sts)
-	putProto(t, se.e.servers[region], key, &statev1.AgentRecord{
+	putProto(t, se.e.server, key, &statev1.AgentRecord{
 		Plane: stsPlane, Instance: sts, Host: "host", WorkDir: "/var/lib/mftiko", LogAddr: addr,
 	})
 	until(t, 10*time.Second, "log_addr "+addr, func() error {
-		view, ok := se.s.snapshot(region)
+		view, ok := se.s.snapshot()
 		if !ok {
 			return errors.New("no snapshot")
 		}
@@ -1014,12 +1005,12 @@ func setLogAddr(t *testing.T, se *sessionEnv, region, sts, addr string) {
 	})
 }
 
-func waitLogVisible(t *testing.T, s *Server, region, sts, id, addr string) {
+func waitLogVisible(t *testing.T, s *Server, sts, id, addr string) {
 	t.Helper()
 	spec := state.SessionSpecKey(sts, id)
 	key := state.AgentKey(state.PlaneSTS, sts)
 	until(t, 10*time.Second, "replica log view", func() error {
-		view, ok := s.snapshot(region)
+		view, ok := s.snapshot()
 		if !ok {
 			return errors.New("no snapshot")
 		}

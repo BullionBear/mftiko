@@ -80,21 +80,17 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.Linger <= 0 {
 		cfg.Linger = DefaultLinger
 	}
-	cl, term, err := runner.Connect(ctx, cfg.Topology, state.PlaneMD, cfg.Instance, cfg.Dial, cfg.Term)
+	store, term, err := runner.Connect(ctx, cfg.Topology, state.PlaneMD, cfg.Instance, cfg.Dial, cfg.Term)
 	if err != nil {
 		return err
 	}
-	defer cl.Close()
+	defer store.Close()
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		term.Close(cctx) //nolint:errcheck // the record goes with the session either way
 		cancel()
 	}()
-	home, err := runner.Home(cl, cfg.Instance)
-	if err != nil {
-		return err
-	}
-	reader, err := cl.Reader(home)
+	reader, err := store.Reader(ctx)
 	if err != nil {
 		return err
 	}

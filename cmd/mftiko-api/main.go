@@ -11,7 +11,7 @@
 //	registry_creds                        Docker config.json; one file, one auth entry per host (E10-D123)
 //	plain_http_hosts                      hosts that use http; empty uses https (E10-D124)
 //	retention                             W5 retention, Go duration, default 168h (E10-D017)
-//	unavailable_after                     region unavailable threshold, Go duration, default 15s (E10-D014)
+//	unavailable_after                     store unavailable threshold, Go duration, default 15s (E10-D014)
 //	listen                                listen address, default :8080 (E10-D029)
 //	shutdown_timeout                      drain limit after SIGTERM, Go duration, default 10s (E10-D027)
 //	td_replica_grace                      how long a replica stays after its last session, Go duration, default 10s; must be >= the TD agent's -linger (E21-D050, E21-D058)
@@ -31,7 +31,7 @@
 // Load validates all of that and does not dial Postgres or a registry (E10-D024, E10-D060). Run opens a Postgres pool
 // and does not wait for the connection; readiness watches etcd only, and Postgres being down only affects audit
 // (E10-D048, modifies E10-D024). A strategy catalog request dials the registry. Every replica's reconcile deletes
-// terminal sessions past retention (W5, E10-D017, E10-D083). One Mirror per cluster watches the whole /mftiko/v1/
+// terminal sessions past retention (W5, E10-D017, E10-D083). One Mirror watches the whole /mftiko/v1/
 // keyspace (E10-D025). Authentication is one static token per user,
 // sent as a bearer token or exchanged for the console cookie (E10-D009). A token should be at least 32 random bytes;
 // the config stores only its SHA-256, so the API cannot check the length (E10-D055):
@@ -45,9 +45,8 @@
 // /etc/mftiko/api/log-token. Without the flag the process still starts; only the two log routes answer
 // 503 logs_unavailable. Changing the token requires a restart.
 //
-// /healthz is 200 while the process is up. /readyz is 200 when any region is available; the body lists every
-// region and unavailable_regions. It is 503 only when every region is unavailable, and during shutdown
-// (E10-D026, E10-D027). SIGTERM and SIGINT mark readiness 503, stop accepting, wait for in-flight requests up to
+// /healthz is 200 while the process is up. /readyz is 200 while the store is available and 503 otherwise, and during
+// shutdown; the body lists every region, all with the state of the one store (E10-D026, E10-D027, E25-D002). SIGTERM and SIGINT mark readiness 503, stop accepting, wait for in-flight requests up to
 // shutdown_timeout, and exit 0.
 //
 // -web is the console build directory (web/build), read from disk on each request, not embedded. The directory

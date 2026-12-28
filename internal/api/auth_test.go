@@ -30,7 +30,7 @@ const (
 func authConfig(t *testing.T, log zerolog.Logger, dsn string, now func() time.Time) Config {
 	t.Helper()
 	deploy := deployDoc(
-		map[string][]string{"tw": {closedEndpoint(t)}},
+		[]string{closedEndpoint(t)},
 		map[string]string{"controller": "tw", "md-tw-1": "tw"},
 		map[string]string{"md-tw-1": "md"},
 	)

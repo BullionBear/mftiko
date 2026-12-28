@@ -95,12 +95,11 @@ func TestReplicaReferenceRules(t *testing.T) {
 	}
 
 	s := &Server{cfg: Config{Topology: state.Topology{Instances: map[string]string{"sts-tw-1": "tw"}}}}
-	if !s.sessionRunning(nil, nil, "sts-missing", "sess-1") {
+	if !s.sessionRunning(reading{ok: true}, "sts-missing", "sess-1") {
 		t.Fatal("unknown sts instance did not block")
 	}
-	down := map[string]struct{}{"tw": {}}
-	if !s.sessionRunning(nil, down, "sts-tw-1", "sess-1") {
-		t.Fatal("down region did not block")
+	if !s.sessionRunning(reading{}, "sts-tw-1", "sess-1") {
+		t.Fatal("an unavailable store did not block")
 	}
 	raw, err := proto.Marshal(&sessionv1.SessionSpec{
 		Accounts: []*sessionv1.AccountDecl{{Name: "acct-1", ApiId: 1, TdInstance: "td-tw-1"}},
@@ -109,36 +108,36 @@ func TestReplicaReferenceRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	specKey := state.SessionSpecKey("sts-tw-1", "sess-1")
-	views := map[string]state.View{"tw": {Entries: map[string]state.Entry{}}}
-	if s.sessionRunning(views, nil, "sts-tw-1", "sess-1") {
+	rd := reading{ok: true, view: state.View{Entries: map[string]state.Entry{}}}
+	if s.sessionRunning(rd, "sts-tw-1", "sess-1") {
 		t.Fatal("missing spec blocked")
 	}
-	views["tw"].Entries[specKey] = state.Entry{Value: raw}
-	if !s.sessionRunning(views, nil, "sts-tw-1", "sess-1") {
+	rd.view.Entries[specKey] = state.Entry{Value: raw}
+	if !s.sessionRunning(rd, "sts-tw-1", "sess-1") {
 		t.Fatal("missing status was treated as terminal")
 	}
-	live := liveEtcdReplicas(views)
+	live := liveEtcdReplicas(rd.view)
 	if _, ok := live[replicaKey{inst: "td-tw-1", id: 1}]; !ok {
 		t.Fatal("non-terminal spec was not a reference")
 	}
 	if _, ok := live[replicaKey{inst: "td-jp-1", id: 1}]; ok {
 		t.Fatal("spec referenced an instance it does not name")
 	}
-	views["tw"].Entries[specKey] = state.Entry{Value: []byte("zz")}
-	if len(liveEtcdReplicas(views)) != 0 {
+	rd.view.Entries[specKey] = state.Entry{Value: []byte("zz")}
+	if len(liveEtcdReplicas(rd.view)) != 0 {
 		t.Fatal("unreadable spec was not skipped")
 	}
-	views["tw"].Entries[specKey] = state.Entry{Value: raw}
+	rd.view.Entries[specKey] = state.Entry{Value: raw}
 	status, err := proto.Marshal(&statev1.SessionStatus{Phase: statev1.Phase_PHASE_DONE})
 	if err != nil {
 		t.Fatal(err)
 	}
-	views["tw"].Entries[state.SessionStatusKey("sts-tw-1", "sess-1")] = state.Entry{Value: status}
-	if s.sessionRunning(views, nil, "sts-tw-1", "sess-1") || len(liveEtcdReplicas(views)) != 0 {
+	rd.view.Entries[state.SessionStatusKey("sts-tw-1", "sess-1")] = state.Entry{Value: status}
+	if s.sessionRunning(rd, "sts-tw-1", "sess-1") || len(liveEtcdReplicas(rd.view)) != 0 {
 		t.Fatal("terminal spec still referenced the replica")
 	}
-	views["tw"].Entries[state.SessionStatusKey("sts-tw-1", "sess-1")] = state.Entry{Value: []byte("zz")}
-	if !s.sessionRunning(views, nil, "sts-tw-1", "sess-1") || len(liveEtcdReplicas(views)) != 1 {
+	rd.view.Entries[state.SessionStatusKey("sts-tw-1", "sess-1")] = state.Entry{Value: []byte("zz")}
+	if !s.sessionRunning(rd, "sts-tw-1", "sess-1") || len(liveEtcdReplicas(rd.view)) != 1 {
 		t.Fatal("unreadable status was treated as terminal")
 	}
 }
@@ -287,7 +286,7 @@ WHERE td_instance = $1 AND api_id = $2`, inst, id).Scan(&n); err != nil {
 func (f *accountFix) hasEtcdAccount(t *testing.T, inst string, id int64) bool {
 	t.Helper()
 	key := state.AccountKey(inst, id)
-	return f.env.get(t, f.env.region(t, key), key) != nil
+	return f.env.get(t, key) != nil
 }
 
 func (f *accountFix) wantReplica(t *testing.T, inst string, id int64, present bool) {
@@ -306,20 +305,20 @@ func (f *accountFix) putSpec(t *testing.T, sessionID string, spec *sessionv1.Ses
 		t.Fatal(err)
 	}
 	key := state.SessionSpecKey("sts-tw-1", sessionID)
-	if _, err := f.env.servers["tw"].Client(t).Put(t.Context(), key, string(raw)); err != nil {
+	if _, err := f.env.server.Client(t).Put(t.Context(), key, string(raw)); err != nil {
 		t.Fatal(err)
 	}
-	seen(t, f.srv, "tw", key)
+	seen(t, f.srv, key)
 	return key
 }
 
 func (f *accountFix) dropSpec(t *testing.T, key string) {
 	t.Helper()
-	if _, err := f.env.servers["tw"].Client(t).Delete(t.Context(), key); err != nil {
+	if _, err := f.env.server.Client(t).Delete(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 10*time.Second, "spec gone "+key, func() error {
-		if v, _ := f.srv.snapshot("tw"); hasKey(v, key) {
+		if v, _ := f.srv.snapshot(); hasKey(v, key) {
 			return errors.New("still there")
 		}
 		return nil
@@ -584,7 +583,7 @@ func TestReplicaReuseDuringExpire(t *testing.T) {
 		t.Fatal("reused replica was resealed")
 	}
 	specKey := state.SessionSpecKey("sts-tw-1", "000000")
-	if f.env.get(t, f.env.region(t, specKey), specKey) == nil {
+	if f.env.get(t, specKey) == nil {
 		t.Fatal("session spec missing")
 	}
 
@@ -597,7 +596,7 @@ func TestReplicaReuseDuringExpire(t *testing.T) {
 		f.srv.reconcileOnce(context.Background())
 	}
 	f.wantReplica(t, "td-tw-1", acct.ApiId, true)
-	if f.env.get(t, f.env.region(t, specKey), specKey) == nil {
+	if f.env.get(t, specKey) == nil {
 		t.Fatal("session spec missing after later passes")
 	}
 }

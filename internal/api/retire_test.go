@@ -15,7 +15,7 @@ func TestRetireInstance(t *testing.T) {
 	ctx := t.Context()
 	agent := state.AgentKey(state.PlaneSTS, "sts-tw-1")
 	retired := state.RetiredKey("sts-tw-1")
-	putKey(t, ctx, se.e.servers["tw"], agent, "rec")
+	putKey(t, ctx, se.e.server, agent, "rec")
 
 	code, _, body := se.call(t, http.MethodPost, "/api/v1/instances/sts-tw-1/retire", "", nil)
 	if code != http.StatusConflict {
@@ -25,21 +25,21 @@ func TestRetireInstance(t *testing.T) {
 	if !strings.Contains(string(body), "agent record is present") {
 		t.Fatalf("detail %s", body)
 	}
-	if se.e.get(t, "tw", retired) != nil {
+	if se.e.get(t, retired) != nil {
 		t.Fatal("conflict wrote the marker")
 	}
 	if n := se.retiredCount(t); n != 0 {
 		t.Fatalf("conflict wrote %d rows", n)
 	}
 
-	if _, err := se.e.servers["tw"].Client(t).Delete(ctx, agent); err != nil {
+	if _, err := se.e.server.Client(t).Delete(ctx, agent); err != nil {
 		t.Fatal(err)
 	}
 	code, _, body = se.call(t, http.MethodPost, "/api/v1/instances/sts-tw-1/retire", "", nil)
 	if code != http.StatusNoContent || len(body) != 0 {
 		t.Fatalf("retire %d %s", code, body)
 	}
-	if kv := se.e.get(t, "tw", retired); kv == nil || string(kv.Value) != "sts-tw-1" {
+	if kv := se.e.get(t, retired); kv == nil || string(kv.Value) != "sts-tw-1" {
 		t.Fatalf("marker %+v", kv)
 	}
 	se.wantRetired(t, "sts-tw-1", "sts", "tw", "ada")
@@ -57,7 +57,7 @@ func TestRetireInstance(t *testing.T) {
 		t.Fatalf("storage %d %s", code, body)
 	}
 	mustProblem(t, body, http.StatusServiceUnavailable, "storage_unavailable")
-	if kv := se.e.get(t, "tw", state.RetiredKey("md-tw-1")); kv == nil || string(kv.Value) != "md-tw-1" {
+	if kv := se.e.get(t, state.RetiredKey("md-tw-1")); kv == nil || string(kv.Value) != "md-tw-1" {
 		t.Fatalf("marker after storage failure %+v", kv)
 	}
 	sql, err := migrations.FS.ReadFile("0006_retired_instances.up.sql")
@@ -84,21 +84,14 @@ func TestRetireInstance(t *testing.T) {
 		mustProblem(t, body, http.StatusNotFound, "not_found")
 	}
 
-	se.e.proxy.Cut()
-	until(t, 15*time.Second, "jp down", func() error {
-		ready, _ := se.s.readiness(time.Now())
-		if len(ready.UnavailableRegions) == 0 {
-			return errStillUp
-		}
-		return nil
-	})
+	se.e.cut(t, se.s)
 	code, _, body = se.call(t, http.MethodPost, "/api/v1/instances/sts-jp-1/retire", "", nil)
 	if code != http.StatusServiceUnavailable {
 		t.Fatalf("region %d %s", code, body)
 	}
 	mustProblem(t, body, http.StatusServiceUnavailable, "region_unavailable")
-	if se.e.get(t, "jp", state.RetiredKey("sts-jp-1")) != nil {
-		t.Fatal("unavailable region wrote the marker")
+	if se.e.get(t, state.RetiredKey("sts-jp-1")) != nil {
+		t.Fatal("an unavailable store got the marker")
 	}
 }
 
@@ -107,7 +100,7 @@ func TestRetireReleasesAlgo(t *testing.T) {
 	acct := `{"name":"n","sts_instance":"sts-tw-1","strategy":{"repository":"registry.example/mftiko/strategies","ref":"` + stratDig + `"},"accounts":[{"name":"a","api_id":42,"td_instance":"td-tw-1","algo_ids":[7]}]}`
 	code, hdr, body := se.post(t, acct, nil)
 	first := mustSession(t, code, hdr, body)
-	seen(t, se.s, "tw", state.SessionSpecKey("sts-tw-1", first.Id))
+	seen(t, se.s, state.SessionSpecKey("sts-tw-1", first.Id))
 	code, _, body = se.post(t, acct, nil)
 	if code != http.StatusConflict {
 		t.Fatalf("overlap %d %s", code, body)
@@ -118,7 +111,7 @@ func TestRetireReleasesAlgo(t *testing.T) {
 	if code != http.StatusNoContent {
 		t.Fatalf("retire %d %s", code, body)
 	}
-	seen(t, se.s, "tw", state.RetiredKey("sts-tw-1"))
+	seen(t, se.s, state.RetiredKey("sts-tw-1"))
 	code, _, body = se.post(t, acct, nil)
 	if code != http.StatusCreated {
 		t.Fatalf("after retire %d %s", code, body)
@@ -154,9 +147,3 @@ func (se *sessionEnv) wantRetired(t *testing.T, inst, plane, region, by string) 
 		t.Fatalf("row %s %s %s, want %s %s %s", gotPlane, gotRegion, gotBy, plane, region, by)
 	}
 }
-
-var errStillUp = errString("still up")
-
-type errString string
-
-func (e errString) Error() string { return string(e) }

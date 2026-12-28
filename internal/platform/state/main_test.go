@@ -7,9 +7,8 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
-// shared is the etcd the tests of this package take in turn: singleRegion and proxied. A test that restarts or
-// rebuilds etcd, runs at a non-default token or session TTL, or needs more than one region (twoServers, E13-D016)
-// starts its own.
+// shared is the etcd the tests of this package take in turn: onShared and proxied. A test that restarts or
+// rebuilds etcd, or runs at a non-default token or session TTL, starts its own.
 var shared etcdtest.Shared
 
 func TestMain(m *testing.M) {

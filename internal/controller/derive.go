@@ -32,13 +32,6 @@ const endInstanceRetired = "instance_retired"
 // MDDemandKey and TDDemandKey.
 const keyRoot = "/mftiko/v1"
 
-// Placement is one instance in the deployment: the plane label and the region
-// the instance's keys live in (E13-D007, E13-D017).
-type Placement struct {
-	Plane  string
-	Region string
-}
-
 // Write is one key to put. Derivation does not delete; removal is N4 and N5.
 type Write struct {
 	Key   string
@@ -75,16 +68,14 @@ type Plan struct {
 // updated_at_ns; an equal value is not put, so the clock alone never writes.
 // An assignment already ENDED is left as stored (E13-D028).
 //
-// A region that is not synced, or is stale, is not written (E13-D006, E13-D018).
-// A session whose own region is in that state is skipped entirely, so a stale
-// spec is not pushed into a region that is still fresh. An undecodable
-// assignment is not rewritten and its session is not extended (E13-D021).
-func Derive(v View, inst map[string]Placement, now time.Time) Plan {
+// An undecodable assignment is not rewritten and its session is not extended (E13-D021). v must be Fresh. planes is the
+// plane of every instance in the deployment (E13-D007, E13-D017).
+func Derive(v View, planes map[string]string, now time.Time) Plan {
 	if len(v.Sessions) == 0 {
 		return Plan{}
 	}
 	b := builder{
-		v: v, inst: inst, now: now.UnixNano(),
+		v: v, planes: planes, now: now.UnixNano(),
 		bad: make(map[string]struct{}, len(v.Undecodable)),
 	}
 	for _, k := range v.Undecodable {
@@ -104,11 +95,11 @@ func Derive(v View, inst map[string]Placement, now time.Time) Plan {
 }
 
 type builder struct {
-	v    View
-	inst map[string]Placement
-	now  int64
-	bad  map[string]struct{}
-	plan Plan
+	v      View
+	planes map[string]string
+	now    int64
+	bad    map[string]struct{}
+	plan   Plan
 }
 
 func (b *builder) session(sess Session) {
@@ -116,7 +107,7 @@ func (b *builder) session(sess Session) {
 		b.retireSTS(sess)
 		return
 	}
-	if sess.Spec == nil || terminal(sess.Status) || !b.open(sess.Region) {
+	if sess.Spec == nil || terminal(sess.Status) {
 		return
 	}
 	if _, undecodable := b.bad[sessionDemandKey(sess.Instance, sess.ID)]; undecodable {
@@ -149,7 +140,7 @@ func (b *builder) session(sess Session) {
 	// yet (E12-D034). An assignment that already exists stays: the provider's
 	// absence is §3.5, not invalid_spec. An empty Retired set takes this branch
 	// exactly as a view built before retirement existed.
-	if specInvalid(sess.Spec, b.inst) || (sess.Demand == nil && providersRetired(sess.Spec, b.v.Retired)) {
+	if specInvalid(sess.Spec, b.planes) || (sess.Demand == nil && providersRetired(sess.Spec, b.v.Retired)) {
 		b.putSession(sess, &statev1.SessionDemand{
 			Desired:      sessionv1.DesiredState_DESIRED_STATE_ENDED,
 			EndReason:    endInvalid,
@@ -165,7 +156,7 @@ func (b *builder) session(sess Session) {
 // added. An assignment already ENDED keeps its first reason (E13-D028). No
 // assignment, and a missing or already-ENDED spec, writes nothing (E13-D026).
 func (b *builder) retireSTS(sess Session) {
-	if !b.open(sess.Region) || terminal(sess.Status) {
+	if terminal(sess.Status) {
 		return
 	}
 	if _, undecodable := b.bad[sessionDemandKey(sess.Instance, sess.ID)]; undecodable {
@@ -220,7 +211,7 @@ func (b *builder) running(sess Session) {
 	}
 	var bindings []*statev1.Binding
 	for _, f := range spec.GetFeeds() {
-		b.putEntry(mdDemandKey(f.GetMdInstance(), sess.ID, "feed/"+f.GetFeed()), b.inst[f.GetMdInstance()].Region, &statev1.DemandEntry{
+		b.putEntry(mdDemandKey(f.GetMdInstance(), sess.ID, "feed/"+f.GetFeed()), &statev1.DemandEntry{
 			Target:       &statev1.DemandEntry_Feed{Feed: f.GetFeed()},
 			SpecRevision: sess.SpecRev,
 			Source:       proto.CloneOf(sources[f.GetSource()]), // nil is the built-in worker
@@ -231,7 +222,7 @@ func (b *builder) running(sess Session) {
 		})
 	}
 	for _, s := range spec.GetSelectors() {
-		b.putEntry(mdDemandKey(s.GetMdInstance(), sess.ID, "select/"+s.GetName()), b.inst[s.GetMdInstance()].Region, &statev1.DemandEntry{
+		b.putEntry(mdDemandKey(s.GetMdInstance(), sess.ID, "select/"+s.GetName()), &statev1.DemandEntry{
 			Target:       &statev1.DemandEntry_Selector{Selector: proto.Clone(s).(*sessionv1.SelectorDecl)},
 			SpecRevision: sess.SpecRev,
 		})
@@ -241,7 +232,7 @@ func (b *builder) running(sess Session) {
 		})
 	}
 	for _, a := range spec.GetAccounts() {
-		b.putEntry(tdDemandKey(a.GetTdInstance(), sess.ID, a.GetApiId()), b.inst[a.GetTdInstance()].Region, &statev1.DemandEntry{
+		b.putEntry(tdDemandKey(a.GetTdInstance(), sess.ID, a.GetApiId()), &statev1.DemandEntry{
 			Target:       &statev1.DemandEntry_ApiId{ApiId: a.GetApiId()},
 			SpecRevision: sess.SpecRev,
 			AlgoIds:      slices.Clone(a.GetAlgoIds()),
@@ -271,26 +262,21 @@ func (b *builder) putSession(sess Session, derived *statev1.SessionDemand) {
 		return
 	}
 	derived.UpdatedAtNs = b.now
-	b.put(sessionDemandKey(sess.Instance, sess.ID), sess.Region, derived)
+	b.put(sessionDemandKey(sess.Instance, sess.ID), derived)
 }
 
-func (b *builder) putEntry(key, region string, derived *statev1.DemandEntry) {
+func (b *builder) putEntry(key string, derived *statev1.DemandEntry) {
 	if have := b.v.Demands[key].Value; have != nil && sameEntry(derived, have) {
 		return
 	}
-	b.put(key, region, derived)
+	b.put(key, derived)
 }
 
-func (b *builder) put(key, region string, msg proto.Message) {
-	if _, no := b.bad[key]; no || !b.open(region) {
+func (b *builder) put(key string, msg proto.Message) {
+	if _, no := b.bad[key]; no {
 		return
 	}
 	b.plan.Writes = append(b.plan.Writes, Write{Key: key, Value: proto.Clone(msg)})
-}
-
-func (b *builder) open(region string) bool {
-	r, ok := b.v.Regions[region]
-	return ok && r.Synced && !r.Stale
 }
 
 func terminal(st *statev1.SessionStatus) bool {
@@ -305,7 +291,7 @@ func terminal(st *statev1.SessionStatus) bool {
 // account is the same api_id. An instance is usable when its plane label is
 // md for a market-data decl and td for an account. A feed's source must be one the spec declares, once
 // (E24-D002): without its declaration the feed would silently go to the built-in worker.
-func specInvalid(spec *sessionv1.SessionSpec, inst map[string]Placement) bool {
+func specInvalid(spec *sessionv1.SessionSpec, planes map[string]string) bool {
 	sources := map[string]struct{}{}
 	for _, s := range spec.GetSources() {
 		if s == nil || s.GetName() == "" || !first(sources, s.GetName()) {
@@ -319,13 +305,13 @@ func specInvalid(spec *sessionv1.SessionSpec, inst map[string]Placement) bool {
 				return true
 			}
 		}
-		if f == nil || !first(feeds, f.GetFeed()) || inst[f.GetMdInstance()].Plane != planeMD {
+		if f == nil || !first(feeds, f.GetFeed()) || planes[f.GetMdInstance()] != planeMD {
 			return true
 		}
 	}
 	names := map[string]struct{}{}
 	for _, s := range spec.GetSelectors() {
-		if s == nil || !first(names, s.GetName()) || inst[s.GetMdInstance()].Plane != planeMD {
+		if s == nil || !first(names, s.GetName()) || planes[s.GetMdInstance()] != planeMD {
 			return true
 		}
 	}
@@ -334,7 +320,7 @@ func specInvalid(spec *sessionv1.SessionSpec, inst map[string]Placement) bool {
 		if a == nil {
 			return true
 		}
-		if _, dup := accts[a.GetApiId()]; dup || inst[a.GetTdInstance()].Plane != planeTD {
+		if _, dup := accts[a.GetApiId()]; dup || planes[a.GetTdInstance()] != planeTD {
 			return true
 		}
 		accts[a.GetApiId()] = struct{}{}

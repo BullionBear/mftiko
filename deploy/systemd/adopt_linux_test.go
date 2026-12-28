@@ -527,14 +527,14 @@ func enableAuth(t *testing.T) *clientv3.Client {
 	ctx, cancel = context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	topo := testTopo()
-	tables, err := state.AuthTables(topo, map[string]state.Plane{
+	roles, err := state.AuthRoles(topo, map[string]state.Plane{
 		"md1": state.PlaneMD, "td1": state.PlaneTD, "sts1": state.PlaneSTS,
 	})
 	if err != nil {
 		root.Close()
 		t.Fatal(err)
 	}
-	if err := state.EnsureAuth(ctx, root, tables["home"], func(string) string { return agentPass }); err != nil {
+	if err := state.EnsureAuth(ctx, root, roles, func(string) string { return agentPass }); err != nil {
 		root.Close()
 		t.Fatal(err)
 	}
@@ -543,9 +543,7 @@ func enableAuth(t *testing.T) *clientv3.Client {
 
 func testTopo() state.Topology {
 	return state.Topology{
-		Regions: map[string]state.Region{
-			"home": {Endpoints: []string{etcdURL}},
-		},
+		Endpoints: []string{etcdURL},
 		Instances: map[string]string{
 			"md1": "home", "td1": "home", "sts1": "home", state.ControllerInstance: "home",
 		},

@@ -40,7 +40,7 @@ func projectionBytes(row accountPublic, sealed []byte) ([]byte, error) {
 // A different value is replaced: the Postgres row is the authority (E21-D030).
 func (s *Server) putProjection(ctx context.Context, inst string, id int64, val []byte) error {
 	key := state.AccountKey(inst, id)
-	w := s.cl.APIWriter()
+	w := s.st.APIWriter()
 	for range idAttempts {
 		resp, err := txn(ctx, w, nil, []clientv3.Op{clientv3.OpGet(key)}, nil)
 		if err != nil {
@@ -73,7 +73,7 @@ func (s *Server) putProjection(ctx context.Context, inst string, id int64, val [
 // deleteProjection removes the etcd copy. A key that is already gone is success (E21-D024).
 func (s *Server) deleteProjection(ctx context.Context, inst string, id int64) error {
 	key := state.AccountKey(inst, id)
-	w := s.cl.APIWriter()
+	w := s.st.APIWriter()
 	for range idAttempts {
 		resp, err := txn(ctx, w, nil, []clientv3.Op{clientv3.OpGet(key)}, nil)
 		if err != nil {
@@ -101,7 +101,7 @@ type replicaKey struct {
 
 // reconcileAccounts projects every live replica and removes a soft-deleted account's
 // etcd key and replica row without waiting for grace (E21-D022, E21-D024, E21-D060).
-// A region that is down is skipped until a later pass. An etcd account with no replica
+// While the store is unavailable, nothing is written until a later pass. An etcd account with no replica
 // is logged and left in place (E21-D055). Grace expiry of a replica that is no longer
 // referenced runs at the end of reconcileOnce (E21-D056).
 func (s *Server) reconcileAccounts(ctx context.Context) error {
@@ -116,8 +116,7 @@ func (s *Server) reconcileAccounts(ctx context.Context) error {
 	for i := range rows {
 		row := rows[i]
 		known[replicaKey{inst: row.Inst, id: row.ID}] = struct{}{}
-		region, err := s.cfg.Topology.RegionOf(row.Inst)
-		if err != nil || !s.regionAvailable(region) {
+		if !s.reachable(row.Inst) {
 			continue
 		}
 		if row.Deleted != nil {
@@ -152,18 +151,16 @@ func (s *Server) reconcileAccounts(ctx context.Context) error {
 // warnOrphanAccounts logs etcd account keys that have no account_replicas row (E21-D055).
 // The value is not logged. The key is not deleted.
 func (s *Server) warnOrphanAccounts(known map[replicaKey]struct{}) {
-	views, _ := s.regionViews()
-	for region, view := range views {
-		for key := range view.Entries {
-			inst, id, ok := accountOf(key)
-			if !ok || key != state.AccountKey(inst, id) {
-				continue
-			}
-			if _, ok := known[replicaKey{inst: inst, id: id}]; ok {
-				continue
-			}
-			n := s.orphanAccount.Add(1)
-			s.log.Warn().Int64("api_id", id).Str("td_instance", inst).Str("region", region).Int64("count", n).Msg("etcd account has no replica")
+	view := s.read().view
+	for key := range view.Entries {
+		inst, id, ok := accountOf(key)
+		if !ok || key != state.AccountKey(inst, id) {
+			continue
 		}
+		if _, ok := known[replicaKey{inst: inst, id: id}]; ok {
+			continue
+		}
+		n := s.orphanAccount.Add(1)
+		s.log.Warn().Int64("api_id", id).Str("td_instance", inst).Int64("count", n).Msg("etcd account has no replica")
 	}
 }

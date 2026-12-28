@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -67,33 +66,26 @@ func testLog(t *testing.T) zerolog.Logger {
 	return zerolog.New(buf)
 }
 
-func topology(servers map[string]*etcdtest.Server, home string) state.Topology {
-	topo := state.Topology{
-		Regions:   map[string]state.Region{},
-		Instances: map[string]string{state.ControllerInstance: home},
+func topology(srv *etcdtest.Server) state.Topology {
+	return state.Topology{
+		Endpoints: srv.Endpoints(),
+		Instances: map[string]string{state.ControllerInstance: "tw", "md-tw-1": "tw", "md-jp-1": "jp"},
 	}
-	for region, srv := range servers {
-		topo.Regions[region] = state.Region{Endpoints: srv.Endpoints()}
-		topo.Instances["md-"+region+"-1"] = region
-	}
-	return topo
 }
 
-func applyAuth(t *testing.T, ctx context.Context, topo state.Topology, servers map[string]*etcdtest.Server) {
+func applyAuth(t *testing.T, ctx context.Context, topo state.Topology, srv *etcdtest.Server) {
 	t.Helper()
-	applyPlanes(t, ctx, topo, mdPlanes(topo), servers)
+	applyPlanes(t, ctx, topo, mdPlanes(topo), srv)
 }
 
-func applyPlanes(t *testing.T, ctx context.Context, topo state.Topology, planes map[string]state.Plane, servers map[string]*etcdtest.Server) {
+func applyPlanes(t *testing.T, ctx context.Context, topo state.Topology, planes map[string]state.Plane, srv *etcdtest.Server) {
 	t.Helper()
-	tables, err := state.AuthTables(topo, planes)
+	roles, err := state.AuthRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for region, srv := range servers {
-		if err := state.EnsureAuth(ctx, srv.Client(t), tables[region], etcdtest.Password); err != nil {
-			t.Fatalf("auth %s: %v", region, err)
-		}
+	if err := state.EnsureAuth(ctx, srv.Client(t), roles, etcdtest.Password); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -119,12 +111,11 @@ func config(topo state.Topology, id string, log zerolog.Logger) Config {
 	}
 }
 
-func waitFresh(t *testing.T, c *Controller, region string) {
+func waitFresh(t *testing.T, c *Controller) {
 	t.Helper()
-	until(t, 30*time.Second, region+" view is fresh", func() error {
-		r, ok := c.View().Regions[region]
-		if !ok || !r.Synced || r.Stale || r.Rev == 0 {
-			return fmt.Errorf("%+v present %v", r, ok)
+	until(t, 30*time.Second, "the view is fresh", func() error {
+		if v := c.View(); !v.Fresh() || v.Rev == 0 {
+			return fmt.Errorf("rev %d synced %v stale %v", v.Rev, v.Synced, v.Stale)
 		}
 		return nil
 	})
@@ -310,7 +301,7 @@ func epochString(e int64) string { return fmt.Sprintf("%020d", e) }
 func TestStartRejects(t *testing.T) {
 	ctx := t.Context()
 	bare := state.Topology{
-		Regions:   map[string]state.Region{"tw": {Endpoints: []string{"http://127.0.0.1:1"}}},
+		Endpoints: []string{"http://127.0.0.1:1"},
 		Instances: map[string]string{"md-tw-1": "tw"},
 	}
 	withCtl := bare
@@ -325,20 +316,17 @@ func TestStartRejects(t *testing.T) {
 	negTTL.Term.SessionTTL = -time.Second
 	negStale := ready
 	negStale.StaleAfter = -time.Second
-	negRegion := ready
-	negRegion.StaleByRegion = map[string]time.Duration{"jp": -time.Second}
 	missingPlane := ready
 	missingPlane.Planes = nil
 	for name, cfg := range map[string]Config{
-		"empty":                 {},
-		"no controller":         {Topology: bare, Dial: state.DefaultDial, Term: state.TermOptions{ID: "a"}},
-		"no dial":               noDial,
-		"no id":                 noID,
-		"negative ttl":          negTTL,
-		"negative stale":        negStale,
-		"negative region stale": negRegion,
-		"missing plane":         missingPlane,
-		"empty topology":        {Dial: state.DefaultDial, Term: state.TermOptions{ID: "a"}},
+		"empty":          {},
+		"no controller":  {Topology: bare, Dial: state.DefaultDial, Term: state.TermOptions{ID: "a"}},
+		"no dial":        noDial,
+		"no id":          noID,
+		"negative ttl":   negTTL,
+		"negative stale": negStale,
+		"missing plane":  missingPlane,
+		"empty topology": {Dial: state.DefaultDial, Term: state.TermOptions{ID: "a"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Start(ctx, cfg); err == nil {
@@ -347,134 +335,8 @@ func TestStartRejects(t *testing.T) {
 		})
 	}
 	zero := ready
-	zero.StaleByRegion = map[string]time.Duration{"tw": 0}
 	if err := zero.validate(); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// A positive per-region threshold wins over Config.StaleAfter (E12-D046).
-func TestStaleThresholdPerRegion(t *testing.T) {
-	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	proxy := etcdtest.NewProxy(t, servers["jp"])
-	topo := topology(servers, "tw")
-	topo.Regions["jp"] = state.Region{Endpoints: proxy.Endpoints()}
-	applyAuth(t, ctx, topo, servers)
-	cfg := config(topo, t.Name(), testLog(t))
-	cfg.StaleAfter = 30 * time.Second
-	cfg.StaleByRegion = map[string]time.Duration{"jp": time.Second}
-	// The published mark is recomputed on resync. A short probe freezes
-	// LastContact once the proxy is cut (E12-D046).
-	cfg.Resync = 50 * time.Millisecond
-	cfg.Mirror = state.MirrorOptions{
-		ProbeInterval: 100 * time.Millisecond,
-		MinBackoff:    50 * time.Millisecond,
-		MaxBackoff:    200 * time.Millisecond,
-	}
-	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
-	waitFresh(t, c, "tw")
-	waitFresh(t, c, "jp")
-
-	proxy.Cut()
-	until(t, 20*time.Second, "jp is stale and tw is fresh", func() error {
-		jp := c.View().Regions["jp"]
-		tw := c.View().Regions["tw"]
-		if !jp.Stale {
-			return fmt.Errorf("jp %+v", jp)
-		}
-		if tw.Stale || !tw.Synced {
-			return fmt.Errorf("tw %+v", tw)
-		}
-		return nil
-	})
-}
-
-// The leader fences its home region at election and other regions on the first
-// write there. Demands outlive the record; a clean stop revokes the record.
-func TestLeaderFencesOnFirstWrite(t *testing.T) {
-	ctx := t.Context()
-	log := testLog(t)
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	topo := topology(servers, "tw")
-	applyAuth(t, ctx, topo, servers)
-	p := startAsync(t, ctx, config(topo, t.Name(), log))
-	c := p.ready(30 * time.Second)
-
-	rec, lease, ok := recordOf(t, ctx, servers["tw"])
-	if !ok || lease == 0 {
-		t.Fatal("home record missing")
-	}
-	if rec.GetPlane() != string(state.PlaneCtl) || rec.GetInstance() != state.ControllerInstance ||
-		rec.GetEpoch() < 1 || rec.GetRelease() != "test" || rec.GetStartedAtNs() == 0 {
-		t.Fatalf("record %+v", &rec)
-	}
-	host, herr := os.Hostname()
-	if herr != nil {
-		host = ""
-	}
-	if rec.GetHost() != host || rec.GetWorkDir() != "" {
-		t.Fatalf("host %q work_dir %q", rec.GetHost(), rec.GetWorkDir())
-	}
-	if _, _, ok := recordOf(t, ctx, servers["jp"]); ok {
-		t.Fatal("record also in jp")
-	}
-	if _, ok := valueOf(t, ctx, servers["tw"], state.WriterKey(state.PlaneCtl, state.ControllerInstance)); !ok {
-		t.Fatal("home writer missing after election")
-	}
-	if _, ok := valueOf(t, ctx, servers["jp"], state.WriterKey(state.PlaneCtl, state.ControllerInstance)); ok {
-		t.Fatal("jp fenced before any write there")
-	}
-
-	twKey, jpKey := demand("tw"), demand("jp")
-	waitFresh(t, c, "tw")
-	waitFresh(t, c, "jp")
-	errc := make(chan error, 2)
-	go func() { errc <- c.Put(ctx, twKey, "tw") }()
-	go func() { errc <- c.Put(ctx, jpKey, "jp") }()
-	for range 2 {
-		if err := <-errc; err != nil {
-			t.Fatal(err)
-		}
-	}
-	if v, ok := valueOf(t, ctx, servers["tw"], twKey); !ok || v != "tw" {
-		t.Fatalf("tw demand %q present %v", v, ok)
-	}
-	if v, ok := valueOf(t, ctx, servers["jp"], jpKey); !ok || v != "jp" {
-		t.Fatalf("jp demand %q present %v", v, ok)
-	}
-	if v, ok := valueOf(t, ctx, servers["jp"], state.WriterKey(state.PlaneCtl, state.ControllerInstance)); !ok || v != epochString(rec.GetEpoch()) {
-		t.Fatalf("jp writer %q present %v, want epoch %d", v, ok, rec.GetEpoch())
-	}
-
-	if err := c.Delete(ctx, twKey); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := valueOf(t, ctx, servers["tw"], twKey); ok {
-		t.Fatal("deleted demand still there")
-	}
-	if err := c.Put(ctx, state.MDAckKey("md-tw-1", "sess", "feed/x"), "READY"); !errors.Is(err, state.ErrNotWriter) {
-		t.Fatalf("ack write: %v, want ErrNotWriter", err)
-	}
-	if err := c.Put(ctx, twKey, "again"); err != nil {
-		t.Fatalf("term ended after a refused write: %v", err)
-	}
-
-	p.cancel()
-	if err := c.Wait(); err != nil {
-		t.Fatalf("clean stop: %v", err)
-	}
-	until(t, 10*time.Second, "the record is revoked", func() error {
-		if _, _, ok := recordOf(t, ctx, servers["tw"]); ok {
-			return errors.New("record still there")
-		}
-		return nil
-	})
-	if v, ok := valueOf(t, ctx, servers["tw"], twKey); !ok || v != "again" {
-		t.Fatalf("demand after revoke %q present %v", v, ok)
-	}
-	if v, ok := valueOf(t, ctx, servers["jp"], jpKey); !ok || v != "jp" {
-		t.Fatalf("jp demand after revoke %q present %v", v, ok)
 	}
 }
 
@@ -483,14 +345,14 @@ func TestLeaderFencesOnFirstWrite(t *testing.T) {
 func TestOnlyLeaderWrites(t *testing.T) {
 	ctx := t.Context()
 	log := testLog(t)
-	servers := etcdtest.StartRegions(t, "tw")
-	topo := topology(servers, "tw")
-	applyAuth(t, ctx, topo, servers)
+	srv := etcdtest.Start(t)
+	topo := topology(srv)
+	applyAuth(t, ctx, topo, srv)
 	key := demand("tw")
 
 	a := startAsync(t, ctx, config(topo, "a", log))
 	ac := a.ready(30 * time.Second)
-	rec, _, ok := recordOf(t, ctx, servers["tw"])
+	rec, _, ok := recordOf(t, ctx, srv)
 	if !ok || rec.GetEpoch() != 1 {
 		t.Fatalf("leader record %+v present %v", &rec, ok)
 	}
@@ -499,16 +361,16 @@ func TestOnlyLeaderWrites(t *testing.T) {
 		if !b.waiting() {
 			return errors.New("follower returned from Start")
 		}
-		if n := electionCount(t, ctx, servers["tw"]); n != 2 {
+		if n := electionCount(t, ctx, srv); n != 2 {
 			return fmt.Errorf("%d election keys", n)
 		}
-		got, _, ok := recordOf(t, ctx, servers["tw"])
+		got, _, ok := recordOf(t, ctx, srv)
 		if !ok || got.GetEpoch() != 1 || got.GetStartedAtNs() != rec.GetStartedAtNs() {
 			return fmt.Errorf("record changed: %+v present %v", &got, ok)
 		}
 		return nil
 	})
-	waitFresh(t, ac, "tw")
+	waitFresh(t, ac)
 	if err := ac.Put(ctx, key, "a"); err != nil {
 		t.Fatal(err)
 	}
@@ -522,134 +384,64 @@ func TestOnlyLeaderWrites(t *testing.T) {
 	}
 	bc := b.ready(30 * time.Second)
 	until(t, 20*time.Second, "the follower's record is in place", func() error {
-		got, _, ok := recordOf(t, ctx, servers["tw"])
+		got, _, ok := recordOf(t, ctx, srv)
 		if !ok || got.GetEpoch() != rec.GetEpoch()+1 {
 			return fmt.Errorf("record %+v present %v", &got, ok)
 		}
 		return nil
 	})
-	waitFresh(t, bc, "tw")
+	waitFresh(t, bc)
 	if err := bc.Put(ctx, key, "b"); err != nil {
 		t.Fatal(err)
 	}
-	if v, ok := valueOf(t, ctx, servers["tw"], key); !ok || v != "b" {
+	if v, ok := valueOf(t, ctx, srv, key); !ok || v != "b" {
 		t.Fatalf("demand %q present %v", v, ok)
 	}
 }
 
-// Homes that disagree each elect in their own cluster. Each can write its home.
-// A write into the other's region is ErrSuperseded, leaves that region unchanged,
-// and the old term can no longer write anywhere.
-func TestInconsistentHomes(t *testing.T) {
-	ctx := t.Context()
-	log := testLog(t)
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	homeTW := topology(servers, "tw")
-	homeJP := topology(servers, "jp")
-	applyAuth(t, ctx, homeTW, servers)
-
-	a := startAsync(t, ctx, config(homeTW, "a", log))
-	b := startAsync(t, ctx, config(homeJP, "b", log))
-	ac, bc := a.ready(30*time.Second), b.ready(30*time.Second)
-
-	twRec, _, ok := recordOf(t, ctx, servers["tw"])
-	if !ok || twRec.GetEpoch() != 1 {
-		t.Fatalf("tw record %+v present %v", &twRec, ok)
-	}
-	jpRec, _, ok := recordOf(t, ctx, servers["jp"])
-	if !ok || jpRec.GetEpoch() != 1 {
-		t.Fatalf("jp record %+v present %v", &jpRec, ok)
-	}
-
-	waitFresh(t, ac, "tw")
-	waitFresh(t, ac, "jp")
-	waitFresh(t, bc, "tw")
-	waitFresh(t, bc, "jp")
-	twKey, jpKey := demand("tw"), demand("jp")
-	if err := ac.Put(ctx, twKey, "a"); err != nil {
-		t.Fatal(err)
-	}
-	if err := bc.Put(ctx, jpKey, "b"); err != nil {
-		t.Fatal(err)
-	}
-	if err := ac.Put(ctx, jpKey, "a-cross"); !errors.Is(err, state.ErrSuperseded) {
-		t.Fatalf("a writing jp: %v", err)
-	}
-	if err := ac.Wait(); !errors.Is(err, state.ErrSuperseded) {
-		t.Fatalf("a exit: %v", err)
-	}
-	if err := ac.Put(ctx, twKey, "a-again"); !errors.Is(err, state.ErrSuperseded) {
-		t.Fatalf("a writing tw after being superseded: %v", err)
-	}
-	if v, ok := valueOf(t, ctx, servers["jp"], jpKey); !ok || v != "b" {
-		t.Fatalf("jp demand %q present %v", v, ok)
-	}
-	if v, ok := valueOf(t, ctx, servers["tw"], twKey); !ok || v != "a" {
-		t.Fatalf("tw demand %q present %v", v, ok)
-	}
-
-	if err := bc.Put(ctx, twKey, "b-cross"); !errors.Is(err, state.ErrSuperseded) {
-		t.Fatalf("b writing tw: %v", err)
-	}
-	if err := bc.Wait(); !errors.Is(err, state.ErrSuperseded) {
-		t.Fatalf("b exit: %v", err)
-	}
-	if err := bc.Put(ctx, jpKey, "b-again"); !errors.Is(err, state.ErrSuperseded) {
-		t.Fatalf("b writing jp after being superseded: %v", err)
-	}
-	if v, ok := valueOf(t, ctx, servers["tw"], twKey); !ok || v != "a" {
-		t.Fatalf("tw demand changed to %q present %v", v, ok)
-	}
-	if v, ok := valueOf(t, ctx, servers["jp"], jpKey); !ok || v != "b" {
-		t.Fatalf("jp demand changed to %q present %v", v, ok)
-	}
-}
-
-// A newer writer epoch on one region ends the term. Later writes to every region fail
-// and change nothing, and Wait returns ErrSuperseded.
+// A newer writer epoch ends the term. Later writes fail and change nothing, and Wait returns ErrSuperseded.
 func TestSupersededExits(t *testing.T) {
 	ctx := t.Context()
 	log := testLog(t)
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	topo := topology(servers, "tw")
-	applyAuth(t, ctx, topo, servers)
+	srv := etcdtest.Start(t)
+	topo := topology(srv)
+	applyAuth(t, ctx, topo, srv)
 	p := startAsync(t, ctx, config(topo, t.Name(), log))
 	c := p.ready(30 * time.Second)
-	rec, _, ok := recordOf(t, ctx, servers["tw"])
+	rec, _, ok := recordOf(t, ctx, srv)
 	if !ok {
 		t.Fatal("no record")
 	}
-	waitFresh(t, c, "tw")
-	waitFresh(t, c, "jp")
+	waitFresh(t, c)
 	twKey := demand("tw")
 	if err := c.Put(ctx, twKey, "orig"); err != nil {
 		t.Fatal(err)
 	}
 	newer := epochString(rec.GetEpoch() + 1)
 	jpWriter := state.WriterKey(state.PlaneCtl, state.ControllerInstance)
-	if _, err := client(t, servers["jp"]).Put(ctx, jpWriter, newer); err != nil {
+	if _, err := client(t, srv).Put(ctx, jpWriter, newer); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Put(ctx, demand("jp"), "nope"); !errors.Is(err, state.ErrSuperseded) {
 		t.Fatalf("jp write: %v", err)
 	}
-	if v, ok := valueOf(t, ctx, servers["jp"], jpWriter); !ok || v != newer {
+	if v, ok := valueOf(t, ctx, srv, jpWriter); !ok || v != newer {
 		t.Fatalf("jp writer %q present %v", v, ok)
 	}
-	if _, ok := valueOf(t, ctx, servers["jp"], demand("jp")); ok {
+	if _, ok := valueOf(t, ctx, srv, demand("jp")); ok {
 		t.Fatal("superseded term wrote jp")
 	}
 	if err := c.Put(ctx, twKey, "later"); !errors.Is(err, state.ErrSuperseded) {
 		t.Fatalf("tw write after the term ended: %v", err)
 	}
-	if v, ok := valueOf(t, ctx, servers["tw"], twKey); !ok || v != "orig" {
+	if v, ok := valueOf(t, ctx, srv, twKey); !ok || v != "orig" {
 		t.Fatalf("tw demand %q present %v", v, ok)
 	}
 	if err := c.Wait(); !errors.Is(err, state.ErrSuperseded) {
 		t.Fatalf("exit: %v", err)
 	}
 	until(t, 10*time.Second, "the record is revoked", func() error {
-		if _, _, ok := recordOf(t, ctx, servers["tw"]); ok {
+		if _, _, ok := recordOf(t, ctx, srv); ok {
 			return errors.New("record still there")
 		}
 		return nil
@@ -660,16 +452,16 @@ func TestSupersededExits(t *testing.T) {
 func TestSessionLostExits(t *testing.T) {
 	ctx := t.Context()
 	log := testLog(t)
-	servers := etcdtest.StartRegions(t, "tw")
-	topo := topology(servers, "tw")
-	applyAuth(t, ctx, topo, servers)
+	srv := etcdtest.Start(t)
+	topo := topology(srv)
+	applyAuth(t, ctx, topo, srv)
 	p := startAsync(t, ctx, config(topo, t.Name(), log))
 	c := p.ready(30 * time.Second)
-	_, lease, ok := recordOf(t, ctx, servers["tw"])
+	_, lease, ok := recordOf(t, ctx, srv)
 	if !ok || lease == 0 {
 		t.Fatal("no record")
 	}
-	if _, err := client(t, servers["tw"]).Revoke(ctx, clientv3.LeaseID(lease)); err != nil {
+	if _, err := client(t, srv).Revoke(ctx, clientv3.LeaseID(lease)); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -684,57 +476,5 @@ func TestSessionLostExits(t *testing.T) {
 	}
 	if err := c.Put(ctx, demand("tw"), "x"); !errors.Is(err, state.ErrSessionLost) {
 		t.Fatalf("write after session loss: %v", err)
-	}
-}
-
-// The non-home region accepts no connection. The controller is still elected,
-// and a write to the home region completes without waiting for the other.
-func TestUnreachableRegion(t *testing.T) {
-	ctx := t.Context()
-	log := testLog(t)
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	proxy := etcdtest.NewProxy(t, servers["jp"])
-	proxy.Cut()
-	topo := topology(servers, "tw")
-	topo.Regions["jp"] = state.Region{Endpoints: proxy.Endpoints()}
-	applyAuth(t, ctx, topo, servers)
-
-	p := startAsync(t, ctx, config(topo, t.Name(), log))
-	c := p.ready(30 * time.Second)
-	if _, _, ok := recordOf(t, ctx, servers["tw"]); !ok {
-		t.Fatal("not elected")
-	}
-	if _, ok := valueOf(t, ctx, servers["jp"], state.WriterKey(state.PlaneCtl, state.ControllerInstance)); ok {
-		t.Fatal("jp fenced while unreachable")
-	}
-
-	waitFresh(t, c, "tw")
-	jpErr := make(chan error, 1)
-	go func() { jpErr <- c.Put(ctx, demand("jp"), "jp") }()
-	if err := c.Put(ctx, demand("tw"), "tw"); err != nil {
-		t.Fatalf("home write while jp is unreachable: %v", err)
-	}
-	if v, ok := valueOf(t, ctx, servers["tw"], demand("tw")); !ok || v != "tw" {
-		t.Fatalf("tw demand %q present %v", v, ok)
-	}
-	select {
-	case err := <-jpErr:
-		if !errors.Is(err, ErrUnsynced) {
-			t.Fatalf("jp write: %v, want ErrUnsynced", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("jp write did not return")
-	}
-	if _, ok := valueOf(t, ctx, servers["jp"], demand("jp")); ok {
-		t.Fatal("unreachable region accepted a demand")
-	}
-	if _, ok := valueOf(t, ctx, servers["jp"], state.WriterKey(state.PlaneCtl, state.ControllerInstance)); ok {
-		t.Fatal("unreachable region was fenced")
-	}
-	if err := c.Put(ctx, demand("tw"), "tw-again"); err != nil {
-		t.Fatalf("home write after jp failed: %v", err)
-	}
-	if _, _, ok := recordOf(t, ctx, servers["tw"]); !ok {
-		t.Fatal("term ended")
 	}
 }

@@ -72,18 +72,14 @@ func publishTDPubkeys(t *testing.T, env *writeEnv) map[string]*sealbox.PrivateKe
 		if plane != state.PlaneTD {
 			continue
 		}
-		region, err := env.cfg.Topology.RegionOf(inst)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if kv := env.get(t, region, state.PubkeyKey(inst)); kv != nil && len(kv.Value) > 0 {
+		if kv := env.get(t, state.PubkeyKey(inst)); kv != nil && len(kv.Value) > 0 {
 			continue
 		}
 		k, err := sealbox.GenerateKey()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := env.servers[region].Client(t).Put(t.Context(), state.PubkeyKey(inst), k.Public().String()); err != nil {
+		if _, err := env.server.Client(t).Put(t.Context(), state.PubkeyKey(inst), k.Public().String()); err != nil {
 			t.Fatal(err)
 		}
 		keys[inst] = k
@@ -108,7 +104,7 @@ func startAccountFix(t *testing.T, dsn string, env *writeEnv) *accountFix {
 	}
 	buf := env.log
 	r := startRunning(t, cfg, buf)
-	until(t, 30*time.Second, "both regions available", func() error {
+	until(t, 30*time.Second, "the store is available", func() error {
 		if r.stopped() {
 			return errors.New("server exited")
 		}
@@ -182,7 +178,7 @@ func (f *accountFix) waitAccount(t *testing.T, id int64) apiv1.Account {
 func (f *accountFix) stored(t *testing.T, inst string, id int64) *statev1.Account {
 	t.Helper()
 	key := state.AccountKey(inst, id)
-	kv := f.env.get(t, f.env.region(t, key), key)
+	kv := f.env.get(t, key)
 	if kv == nil {
 		t.Fatalf("missing %s", key)
 	}
@@ -269,7 +265,7 @@ func TestTDInstanceNeedsPublicKey(t *testing.T) {
 	if !errors.As(err, &missing) {
 		t.Fatalf("unreadable etcd value was usable: %v", err)
 	}
-	if _, _, fields := s.classifyInstance("/td_instance", "md-tw-1"); len(fields) != 1 || fields[0].Reason != "is not a td instance" {
+	if _, fields := s.classifyInstance("/td_instance", "md-tw-1"); len(fields) != 1 || fields[0].Reason != "is not a td instance" {
 		t.Fatalf("md: %+v", fields)
 	}
 }
@@ -359,7 +355,7 @@ func TestAccounts(t *testing.T) {
 		!bytes.Contains(body, []byte(`"referenced_by":[]`)) || !bytes.Contains(body, []byte(`"cancel_on_disconnect_s":0`)) {
 		t.Fatalf("create body %s", body)
 	}
-	if f.env.get(t, "tw", state.AccountKey("td-tw-1", 2)) != nil {
+	if f.env.get(t, state.AccountKey("td-tw-1", 2)) != nil {
 		t.Fatal("account create wrote etcd")
 	}
 	f.project(t, 2, "td-tw-1")
@@ -495,8 +491,8 @@ func TestAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	specKey := state.SessionSpecKey("sts-tw-1", "abc123")
-	putKey(t, t.Context(), f.env.servers["tw"], specKey, string(specRaw))
-	seen(t, f.srv, "tw", specKey)
+	putKey(t, t.Context(), f.env.server, specKey, string(specRaw))
+	seen(t, f.srv, specKey)
 	code, _, body = f.call(t, http.MethodDelete, fmt.Sprintf("/api/v1/accounts/%d?revision=%d", refAcct.ApiId, refAcct.Revision), "")
 	if code != http.StatusConflict {
 		t.Fatalf("delete referenced %d %s", code, body)
@@ -511,8 +507,8 @@ func TestAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	statusKey := state.SessionStatusKey("sts-tw-1", "abc123")
-	putKey(t, t.Context(), f.env.servers["tw"], statusKey, string(statusRaw))
-	seen(t, f.srv, "tw", statusKey)
+	putKey(t, t.Context(), f.env.server, statusKey, string(statusRaw))
+	seen(t, f.srv, statusKey)
 	current := f.waitAccount(t, refAcct.ApiId)
 	if len(current.ReferencedBy) != 0 {
 		t.Fatalf("terminal still referenced: %+v", current.ReferencedBy)
@@ -557,8 +553,8 @@ func TestAccounts(t *testing.T) {
 		t.Fatalf("reused %+v %v", reused, err)
 	}
 
-	putKey(t, t.Context(), f.env.servers["tw"], state.AgentKey(state.PlaneCtl, state.ControllerInstance), "agent")
-	seen(t, f.srv, "tw", state.AgentKey(state.PlaneCtl, state.ControllerInstance))
+	putKey(t, t.Context(), f.env.server, state.AgentKey(state.PlaneCtl, state.ControllerInstance), "agent")
+	seen(t, f.srv, state.AgentKey(state.PlaneCtl, state.ControllerInstance))
 	code, _, body = f.call(t, http.MethodGet, "/api/v1/accounts?limit=1", "")
 	if code != http.StatusOK || json.Unmarshal(body, &page) != nil || page.Freshness.ControllerAbsent {
 		t.Fatalf("controller present %+v %s", page.Freshness, body)
@@ -572,7 +568,7 @@ func TestAccounts(t *testing.T) {
 
 func mathMaxUint32() uint64 { return 4294967295 }
 
-func TestAccountRegionDown(t *testing.T) {
+func TestAccountStoreDown(t *testing.T) {
 	f := newAccountFix(t, startAccountsDB(t))
 	f.srv.ids = apiSeq(4, 5, 6)
 	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("jp", "Binance", "td-jp-1", "hmac", "k", "s", "", nil))
@@ -585,14 +581,7 @@ func TestAccountRegionDown(t *testing.T) {
 	}
 	f.waitAccount(t, created.ApiId)
 	f.project(t, created.ApiId, "td-jp-1")
-	f.env.proxy.Cut()
-	until(t, 15*time.Second, "jp unavailable", func() error {
-		got, _ := f.srv.readiness(time.Now())
-		if len(got.UnavailableRegions) != 1 || got.UnavailableRegions[0] != "jp" {
-			return fmt.Errorf("%v", got.UnavailableRegions)
-		}
-		return nil
-	})
+	f.env.cut(t, f.srv)
 	code, _, body = f.call(t, http.MethodGet, fmt.Sprintf("/api/v1/accounts/%d", created.ApiId), "")
 	var got apiv1.Account
 	if code != http.StatusOK || json.Unmarshal(body, &got) != nil || got.ApiId != created.ApiId || got.Name != "jp" {
@@ -705,17 +694,15 @@ WHERE a.api_id = $1 AND r.td_instance = 'td-tw-1'`, created.ApiId).Scan(&aead, &
 		t.Fatalf("audit body %v", row.Body)
 	}
 	ctx := t.Context()
-	for region, srv := range f.env.servers {
-		resp, err := srv.Client(t).Get(ctx, state.Root+"/", clientv3.WithPrefix())
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, kv := range resp.Kvs {
-			blob := string(kv.Key) + "\n" + string(kv.Value)
-			for _, plain := range plains {
-				if strings.Contains(blob, plain) {
-					t.Fatalf("etcd %s %s contains credential plaintext", region, kv.Key)
-				}
+	resp, err := f.env.server.Client(t).Get(ctx, state.Root+"/", clientv3.WithPrefix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range resp.Kvs {
+		blob := string(kv.Key) + "\n" + string(kv.Value)
+		for _, plain := range plains {
+			if strings.Contains(blob, plain) {
+				t.Fatalf("%s contains credential plaintext", kv.Key)
 			}
 		}
 	}
@@ -769,16 +756,16 @@ func TestAccountProjection(t *testing.T) {
 	}
 	f.project(t, created.ApiId, "td-jp-1")
 	key := state.AccountKey("td-jp-1", created.ApiId)
-	before := f.env.get(t, "jp", key)
+	before := f.env.get(t, key)
 	if before == nil {
 		t.Fatal("missing projection")
 	}
 	ctx := t.Context()
-	if _, err := f.env.servers["jp"].Client(t).Delete(ctx, key); err != nil {
+	if _, err := f.env.server.Client(t).Delete(ctx, key); err != nil {
 		t.Fatal(err)
 	}
 	f.srv.reconcileOnce(context.Background())
-	got := f.env.get(t, "jp", key)
+	got := f.env.get(t, key)
 	if got == nil || !bytes.Equal(got.Value, before.Value) {
 		t.Fatal("reconcile rewrote the sealed projection")
 	}
@@ -787,9 +774,9 @@ func TestAccountProjection(t *testing.T) {
 	// key is written. Once the row is gone, the key is an orphan and stays (E21-D055).
 	f.srv.reconcileMu.Lock()
 	code, _, body = f.call(t, http.MethodDelete, fmt.Sprintf("/api/v1/accounts/%d?revision=%d", created.ApiId, created.Revision), "")
-	left := f.env.get(t, "jp", key) != nil
+	left := f.env.get(t, key) != nil
 	if code == http.StatusNoContent && !left {
-		putKey(t, ctx, f.env.servers["jp"], key, "stale")
+		putKey(t, ctx, f.env.server, key, "stale")
 	}
 	f.srv.reconcileMu.Unlock()
 	if code != http.StatusNoContent {
@@ -799,7 +786,7 @@ func TestAccountProjection(t *testing.T) {
 		t.Fatal("soft delete left the etcd account")
 	}
 	f.srv.reconcileOnce(context.Background())
-	if f.env.get(t, "jp", key) != nil {
+	if f.env.get(t, key) != nil {
 		t.Fatal("reconcile left a soft-deleted account in etcd")
 	}
 }
@@ -808,10 +795,10 @@ func TestAccountOrphanStays(t *testing.T) {
 	f := newAccountFix(t, startAccountsDB(t))
 	ctx := t.Context()
 	orphan := state.AccountKey("td-jp-1", 99)
-	putKey(t, ctx, f.env.servers["jp"], orphan, "leftover")
-	seen(t, f.srv, "jp", orphan)
+	putKey(t, ctx, f.env.server, orphan, "leftover")
+	seen(t, f.srv, orphan)
 	f.srv.reconcileOnce(context.Background())
-	if f.env.get(t, "jp", orphan) == nil {
+	if f.env.get(t, orphan) == nil {
 		t.Fatal("reconcile deleted an etcd account that has no postgres row")
 	}
 	log := f.log.String()
@@ -835,7 +822,7 @@ func TestAccountEtcdFailureThenReconcile(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := state.AccountKey("td-jp-1", created.ApiId)
-	if f.env.get(t, "jp", key) != nil {
+	if f.env.get(t, key) != nil {
 		t.Fatal("account create wrote etcd")
 	}
 	f.srv.hook = func(step string) error {
@@ -850,12 +837,12 @@ func TestAccountEtcdFailureThenReconcile(t *testing.T) {
 	if err := f.srv.ensureSessionReplicas(t.Context(), spec); !errors.Is(err, errRegionUnavailable) {
 		t.Fatalf("publish: %v", err)
 	}
-	if f.env.get(t, "jp", key) != nil {
+	if f.env.get(t, key) != nil {
 		t.Fatal("failed publish still wrote etcd")
 	}
 	f.srv.hook = nil
 	f.srv.reconcileOnce(context.Background())
-	got := f.env.get(t, "jp", key)
+	got := f.env.get(t, key)
 	if got == nil {
 		t.Fatal("reconcile did not restore the projection")
 	}
@@ -883,7 +870,7 @@ func TestAccountIDCollisionRetries(t *testing.T) {
 			'{"cancel_on_disconnect_s":0}', true, 'uid-9', now(), now(), 1)`); err != nil {
 		t.Fatal(err)
 	}
-	putKey(t, ctx, f.env.servers["jp"], state.AccountKey("td-jp-1", 8), "garbage")
+	putKey(t, ctx, f.env.server, state.AccountKey("td-jp-1", 8), "garbage")
 	f.srv.ids = apiSeq(6, 8)
 	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", "td-jp-1", "hmac", "k", "s", "", nil))
 	if code != http.StatusCreated {
@@ -893,11 +880,11 @@ func TestAccountIDCollisionRetries(t *testing.T) {
 	if err := json.Unmarshal(body, &created); err != nil || created.ApiId != 8 {
 		t.Fatalf("created %+v %v", created, err)
 	}
-	if got := f.env.get(t, "jp", state.AccountKey("td-jp-1", 8)); got == nil || string(got.Value) != "garbage" {
+	if got := f.env.get(t, state.AccountKey("td-jp-1", 8)); got == nil || string(got.Value) != "garbage" {
 		t.Fatal("account create replaced the colliding etcd key")
 	}
 	f.project(t, created.ApiId, "td-jp-1")
-	got := f.env.get(t, "jp", state.AccountKey("td-jp-1", 8))
+	got := f.env.get(t, state.AccountKey("td-jp-1", 8))
 	if got == nil {
 		t.Fatal("missing projection")
 	}

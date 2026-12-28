@@ -15,7 +15,7 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
-// The write primitives of PROTOCOL §3.2 W10 (E10-D006, E10-D042). Every one is a single txn in one cluster, guarded by its
+// The write primitives of PROTOCOL §3.2 W10 (E10-D006, E10-D042). Every one is a single txn, guarded by its
 // own compares; none takes a lock or an election, so any number of replicas may run them at once. A failure is one of:
 //
 //   - errConflict: the compares did not hold. Nothing was written; the caller reads again (409 conflict).
@@ -24,7 +24,7 @@ import (
 //   - anything else: a bug or a misconfiguration (500 internal), such as a key outside the API's scope.
 var (
 	errConflict          = errors.New("api: conditions did not hold")
-	errRegionUnavailable = errors.New("api: region unavailable")
+	errRegionUnavailable = errors.New("api: store unavailable")
 	errNotFound          = errors.New("api: not found")
 	// errIDsExhausted is an allocation whose every candidate was taken (E10-D007, E10-D008). At the expected sizes it does
 	// not happen by chance; it means the id source or the keyspace is wrong.
@@ -39,7 +39,7 @@ type txner interface {
 // txn runs one txn and sorts a failure into errRegionUnavailable or the error as is. A txn whose compares failed is not
 // an error here; the primitives decide what that means.
 func txn(ctx context.Context, w txner, cmps []clientv3.Cmp, then, els []clientv3.Op) (*clientv3.TxnResponse, error) {
-	// DialTimeout is how long a dial waits for etcd. A region whose connection is blackholed does not
+	// DialTimeout is how long a dial waits for etcd. A store whose connection is blackholed does not
 	// answer, so the txn uses that same bound. The caller's deadline, when shorter, still ends the call.
 	// Either deadline is region_unavailable (E10-D042).
 	ctx, cancel := context.WithTimeout(ctx, state.DialTimeout)
@@ -51,9 +51,9 @@ func txn(ctx context.Context, w txner, cmps []clientv3.Cmp, then, els []clientv3
 	return resp, nil
 }
 
-// classify wraps an error from etcd or from dialling it in errRegionUnavailable when it says the cluster was not
+// classify wraps an error from etcd or from dialling it in errRegionUnavailable when it says the store was not
 // reached or did not answer: a gRPC Unavailable, DeadlineExceeded or ResourceExhausted (no leader, request timed out,
-// too many requests, no space), a context deadline, or Clusters already closed by shutdown. Other errors are returned
+// too many requests, no space), a context deadline, or a Store already closed by shutdown. Other errors are returned
 // as they are.
 func classify(err error) error {
 	if err == nil || !unavailable(err) {
@@ -63,7 +63,7 @@ func classify(err error) error {
 }
 
 func unavailable(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, state.ErrClustersClosed) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, state.ErrStoreClosed) {
 		return true
 	}
 	var ee rpctypes.EtcdError

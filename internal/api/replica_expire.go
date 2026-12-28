@@ -70,11 +70,7 @@ FROM session_records`)
 	}
 	defer rows.Close()
 
-	views, unavail := s.regionViews()
-	down := make(map[string]struct{}, len(unavail))
-	for _, name := range unavail {
-		down[name] = struct{}{}
-	}
+	rd := s.read()
 	uses := map[replicaKey]replicaUse{}
 	for rows.Next() {
 		var (
@@ -90,7 +86,7 @@ FROM session_records`)
 		if proto.Unmarshal(spec, &parsed) != nil {
 			continue
 		}
-		live := blocksReplica(state, ended, s.sessionRunning(views, down, sts, sessionID))
+		live := blocksReplica(state, ended, s.sessionRunning(rd, sts, sessionID))
 		for _, a := range parsed.GetAccounts() {
 			if a.GetApiId() <= 0 || a.GetTdInstance() == "" {
 				continue
@@ -110,7 +106,7 @@ FROM session_records`)
 	if err := rows.Err(); err != nil {
 		return nil, storageErr(err)
 	}
-	for k := range liveEtcdReplicas(views) {
+	for k := range liveEtcdReplicas(rd.view) {
 		u := uses[k]
 		u.live = true
 		uses[k] = u
@@ -121,7 +117,7 @@ FROM session_records`)
 // blocksReplica reports a session_records row that still references its accounts (E21-D062).
 // pending always does. created with no ended_at does, so the clock cannot fall back to an
 // older replica created_at before this pass writes ended_at. created with ended_at does only
-// while the spec is still running or the STS region cannot be read. abandoned and closed do not.
+// while the spec is still running or the store cannot be read. abandoned and closed do not.
 func blocksReplica(state string, ended *time.Time, running bool) bool {
 	switch state {
 	case recPending:
@@ -137,50 +133,40 @@ func blocksReplica(state string, ended *time.Time, running bool) bool {
 }
 
 // sessionRunning is true when this pass cannot show that the spec is terminal (E21-D062).
-// A missing region, a down region, or a missing view blocks deletion. A missing spec does not.
+// An unknown instance or an unavailable store blocks deletion. A missing spec does not.
 // A missing or unreadable status counts as non-terminal.
-func (s *Server) sessionRunning(views map[string]state.View, down map[string]struct{}, sts, sessionID string) bool {
-	region, err := s.cfg.Topology.RegionOf(sts)
-	if err != nil {
+func (s *Server) sessionRunning(rd reading, sts, sessionID string) bool {
+	if _, err := s.cfg.Topology.RegionOf(sts); err != nil || !rd.ok {
 		return true
 	}
-	if _, unavail := down[region]; unavail {
-		return true
-	}
-	view, ok := views[region]
-	if !ok {
-		return true
-	}
-	if _, present := view.Entries[state.SessionSpecKey(sts, sessionID)]; !present {
+	if _, present := rd.view.Entries[state.SessionSpecKey(sts, sessionID)]; !present {
 		return false
 	}
-	return !terminalStatus(view, sts, sessionID)
+	return !terminalStatus(rd.view, sts, sessionID)
 }
 
 // liveEtcdReplicas is the (td_instance, api_id) pairs named by a non-terminal spec
-// in an available region (E21-D062). An unreadable spec is skipped. A missing or
+// (E21-D062). An unreadable spec is skipped. A missing or
 // unreadable status counts as non-terminal.
-func liveEtcdReplicas(views map[string]state.View) map[replicaKey]struct{} {
+func liveEtcdReplicas(view state.View) map[replicaKey]struct{} {
 	out := map[replicaKey]struct{}{}
-	for _, view := range views {
-		for key, e := range view.Entries {
-			inst, id, ok := specOf(key)
-			if !ok {
+	for key, e := range view.Entries {
+		inst, id, ok := specOf(key)
+		if !ok {
+			continue
+		}
+		var spec sessionv1.SessionSpec
+		if proto.Unmarshal(e.Value, &spec) != nil {
+			continue
+		}
+		if terminalStatus(view, inst, id) {
+			continue
+		}
+		for _, a := range spec.GetAccounts() {
+			if a.GetApiId() <= 0 || a.GetTdInstance() == "" {
 				continue
 			}
-			var spec sessionv1.SessionSpec
-			if proto.Unmarshal(e.Value, &spec) != nil {
-				continue
-			}
-			if terminalStatus(view, inst, id) {
-				continue
-			}
-			for _, a := range spec.GetAccounts() {
-				if a.GetApiId() <= 0 || a.GetTdInstance() == "" {
-					continue
-				}
-				out[replicaKey{inst: a.GetTdInstance(), id: a.GetApiId()}] = struct{}{}
-			}
+			out[replicaKey{inst: a.GetTdInstance(), id: a.GetApiId()}] = struct{}{}
 		}
 	}
 	return out
@@ -250,8 +236,7 @@ func (s *Server) expireWillDelete(rows []replicaView, uses map[replicaKey]replic
 		if row.Deleted == nil && (usesErr != nil || !s.replicaDue(row, uses)) {
 			continue
 		}
-		region, err := s.cfg.Topology.RegionOf(row.Inst)
-		if err != nil || !s.regionAvailable(region) {
+		if !s.reachable(row.Inst) {
 			continue
 		}
 		return true
@@ -259,11 +244,10 @@ func (s *Server) expireWillDelete(rows []replicaView, uses map[replicaKey]replic
 	return false
 }
 
-// tryRemoveReplica deletes one replica when its TD region can be written.
-// A down or unknown region leaves the row for a later pass and does not log.
+// tryRemoveReplica deletes one replica when the store can be written.
+// An unavailable store or an unknown instance leaves the row for a later pass and does not log.
 func (s *Server) tryRemoveReplica(ctx context.Context, inst string, id int64) {
-	region, err := s.cfg.Topology.RegionOf(inst)
-	if err != nil || !s.regionAvailable(region) {
+	if !s.reachable(inst) {
 		return
 	}
 	if err := s.removeReplica(ctx, inst, id); err != nil && !s.quiet(err) {

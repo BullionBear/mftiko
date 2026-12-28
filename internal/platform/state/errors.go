@@ -11,12 +11,8 @@ var (
 	ErrBadTopology = errors.New("state: bad topology")
 	// ErrUnknownInstance: the instance is not in the topology.
 	ErrUnknownInstance = errors.New("state: unknown instance")
-	// ErrUnknownRegion: the region is not in the topology.
-	ErrUnknownRegion = errors.New("state: unknown region")
-	// ErrRegionNotAllowed: the region exists but this process may not connect to it (E00-D005 rule 2).
-	ErrRegionNotAllowed = errors.New("state: region not allowed")
-	// ErrClustersClosed: Clusters.Close was called.
-	ErrClustersClosed = errors.New("state: clusters closed")
+	// ErrStoreClosed: Store.Close was called.
+	ErrStoreClosed = errors.New("state: store closed")
 
 	// ErrBadOptions: TermOptions without an ID or with a negative TTL; a Mirror without a reader or prefix, or with
 	// a negative option.
@@ -33,9 +29,8 @@ var (
 	// ErrClosed: Term.Close was called.
 	ErrClosed = errors.New("state: term closed")
 
-	// ErrCrossCluster: one write touches keys of more than one cluster, or a range that leaves its instance.
-	// Fencing is per cluster (E00-D005 rule 3), so such a write cannot be made atomic.
-	ErrCrossCluster = errors.New("state: write spans clusters")
+	// ErrBadRange: a range that leaves its instance.
+	ErrBadRange = errors.New("state: range leaves its instance")
 	// ErrBadOp: an option that a put or delete cannot take (clientv3 would panic on it).
 	ErrBadOp = errors.New("state: bad op")
 	// ErrNotWriter: the write touches a key this agent or controller is not the writer of (PROTOCOL §3.2 W1),

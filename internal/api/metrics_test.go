@@ -20,8 +20,9 @@ import (
 func TestRenderMetrics(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	mdPrefix := state.WorkerStatusPrefix(state.PlaneMD, "md-a")
-	tw := state.View{Entries: map[string]state.Entry{
+	view := state.View{Entries: map[string]state.Entry{
 		state.AgentKey(state.PlaneMD, "md-a"):                    {Value: []byte("1")},
+		state.AgentKey(state.PlaneTD, "td-a"):                    {Value: []byte("1")},
 		state.AgentKey(state.PlaneCtl, state.ControllerInstance): {Value: []byte("1")},
 		mdPrefix + "a":   {Value: mustPhase(t, "RUNNING")},
 		mdPrefix + "b":   {Value: mustPhase(t, "RUNNING")},
@@ -31,30 +32,24 @@ func TestRenderMetrics(t *testing.T) {
 		mdPrefix + "f":   {Value: mustPhase(t, "")},
 		mdPrefix + "g/h": {Value: mustPhase(t, "RUNNING")},
 	}}
-	jp := state.View{Entries: map[string]state.Entry{
-		state.AgentKey(state.PlaneTD, "td-a"): {Value: []byte("1")},
-	}}
 	cfg := Config{
 		UnavailableAfter: 15 * time.Second,
 		Topology: state.Topology{Instances: map[string]string{
-			"md-a": "tw", "sts-a": "tw", "td-a": "jp", "md-z": "eu",
+			"md-a": "tw", "sts-a": "tw", "td-a": "jp",
 			state.ControllerInstance: "tw",
 		}},
 		Planes: map[string]state.Plane{
 			"md-a": state.PlaneMD, "sts-a": state.PlaneSTS, "td-a": state.PlaneTD,
-			"md-z": state.PlaneMD, "nope": state.PlaneCtl,
+			"nope": state.PlaneCtl,
 		},
 	}
-	obs := []regionObs{
-		{name: "tw", synced: true, contact: now, view: tw},
-		{name: "jp", synced: false, view: jp},
-	}
-	got := renderMetrics(cfg, now, obs, 0, 1)
+	got := renderMetrics(cfg, now, storeObs{storeSnap: storeSnap{synced: true, contact: now}, view: view}, 0, 1)
 	want := "" +
 		"# HELP mftiko_agent_up " + helpAgentUp + "\n" +
 		"# TYPE mftiko_agent_up gauge\n" +
 		"mftiko_agent_up{instance=\"md-a\",plane=\"md\",region=\"tw\"} 1\n" +
 		"mftiko_agent_up{instance=\"sts-a\",plane=\"sts\",region=\"tw\"} 0\n" +
+		"mftiko_agent_up{instance=\"td-a\",plane=\"td\",region=\"jp\"} 1\n" +
 		"\n" +
 		"# HELP mftiko_controller_leader " + helpLeader + "\n" +
 		"# TYPE mftiko_controller_leader gauge\n" +
@@ -75,13 +70,19 @@ func TestRenderMetrics(t *testing.T) {
 		"mftiko_worker_phase{instance=\"sts-a\",phase=\"BACKOFF\",plane=\"sts\",region=\"tw\"} 0\n" +
 		"mftiko_worker_phase{instance=\"sts-a\",phase=\"EXITED\",plane=\"sts\",region=\"tw\"} 0\n" +
 		"mftiko_worker_phase{instance=\"sts-a\",phase=\"LOST\",plane=\"sts\",region=\"tw\"} 0\n" +
+		"mftiko_worker_phase{instance=\"td-a\",phase=\"STARTING\",plane=\"td\",region=\"jp\"} 0\n" +
+		"mftiko_worker_phase{instance=\"td-a\",phase=\"RUNNING\",plane=\"td\",region=\"jp\"} 0\n" +
+		"mftiko_worker_phase{instance=\"td-a\",phase=\"STOPPING\",plane=\"td\",region=\"jp\"} 0\n" +
+		"mftiko_worker_phase{instance=\"td-a\",phase=\"BACKOFF\",plane=\"td\",region=\"jp\"} 0\n" +
+		"mftiko_worker_phase{instance=\"td-a\",phase=\"EXITED\",plane=\"td\",region=\"jp\"} 0\n" +
+		"mftiko_worker_phase{instance=\"td-a\",phase=\"LOST\",plane=\"td\",region=\"jp\"} 0\n" +
 		"\n" +
 		"# HELP mftiko_worker_bus_up " + helpBus + "\n" +
 		"# TYPE mftiko_worker_bus_up gauge\n" +
 		"\n" +
 		"# HELP mftiko_region_available " + helpRegion + "\n" +
 		"# TYPE mftiko_region_available gauge\n" +
-		"mftiko_region_available{region=\"jp\"} 0\n" +
+		"mftiko_region_available{region=\"jp\"} 1\n" +
 		"mftiko_region_available{region=\"tw\"} 1\n" +
 		"\n" +
 		"# HELP mftiko_postgres_up " + helpPostgres + "\n" +
@@ -107,16 +108,21 @@ func TestRenderMetrics(t *testing.T) {
 		t.Fatalf("metrics:\n%s\nwant:\n%s", got, want)
 	}
 
-	stale := []regionObs{{name: "tw", synced: true, contact: now.Add(-15*time.Second - time.Nanosecond), view: tw}}
+	stale := storeObs{storeSnap: storeSnap{synced: true, contact: now.Add(-15*time.Second - time.Nanosecond)}, view: view}
 	text := string(renderMetrics(cfg, now, stale, 0, 0))
 	if !bytes.Contains([]byte(text), []byte("mftiko_agent_up{instance=\"md-a\",plane=\"md\",region=\"tw\"} 1\n")) ||
-		!bytes.Contains([]byte(text), []byte("mftiko_region_available{region=\"tw\"} 0\n")) {
-		t.Fatalf("stale region:\n%s", text)
+		!bytes.Contains([]byte(text), []byte("mftiko_region_available{region=\"jp\"} 0\nmftiko_region_available{region=\"tw\"} 0\n")) {
+		t.Fatalf("stale store:\n%s", text)
 	}
-	fresh := []regionObs{{name: "tw", synced: true, contact: now.Add(-15 * time.Second), view: tw}}
+	fresh := storeObs{storeSnap: storeSnap{synced: true, contact: now.Add(-15 * time.Second)}, view: view}
 	text = string(renderMetrics(cfg, now, fresh, 0, 0))
 	if !bytes.Contains([]byte(text), []byte("mftiko_region_available{region=\"tw\"} 1\n")) {
 		t.Fatalf("contact at the threshold:\n%s", text)
+	}
+	text = string(renderMetrics(cfg, now, storeObs{view: view}, 0, 0))
+	if strings.Contains(text, "mftiko_agent_up{") || strings.Contains(text, "mftiko_controller_leader{") || strings.Contains(text, "mftiko_worker_phase{") ||
+		!strings.Contains(text, "mftiko_region_available{region=\"tw\"} 0\n") {
+		t.Fatalf("before the first sync:\n%s", text)
 	}
 }
 
@@ -128,11 +134,11 @@ func TestRenderMetricsEscapesLabels(t *testing.T) {
 		Topology:         state.Topology{Instances: map[string]string{"md-a": "tw"}},
 		Planes:           map[string]state.Plane{"md-a": state.PlaneMD},
 	}
-	obs := []regionObs{{
-		name: "tw", synced: true, contact: time.Unix(1_700_000_000, 0),
-		view: state.View{Entries: map[string]state.Entry{prefix + "a": {Value: mustPhase(t, phase)}}},
-	}}
-	got := string(renderMetrics(cfg, obs[0].contact, obs, 0, 0))
+	obs := storeObs{
+		storeSnap: storeSnap{synced: true, contact: time.Unix(1_700_000_000, 0)},
+		view:      state.View{Entries: map[string]state.Entry{prefix + "a": {Value: mustPhase(t, phase)}}},
+	}
+	got := string(renderMetrics(cfg, obs.contact, obs, 0, 0))
 	want := "mftiko_worker_phase{instance=\"md-a\",phase=\"a\\\"b\\\\c\",plane=\"md\",region=\"tw\"} 1\n"
 	if !bytes.Contains([]byte(got), []byte(want)) {
 		t.Fatalf("escaped line missing:\n%s", got)
@@ -177,7 +183,8 @@ func TestArtifactPullMetrics(t *testing.T) {
 	early := int64(1_700_000_000) * int64(time.Second)
 	later := early + 2*int64(time.Second)
 
-	tw := state.View{Entries: map[string]state.Entry{
+	view := state.View{Entries: map[string]state.Entry{
+		state.SessionSpecKey("sts-b", "b8c9d0"): {Value: mustSpec(t, dig34)}, // not in the deployment
 		state.SessionSpecKey("sts-a", "a1b2c3"): {Value: mustSpec(t, digAB, &sessionv1.InputDecl{Name: "cfg", Digest: digCD, Repository: "data"})},
 		state.SessionStatusKey("sts-a", "a1b2c3"): {Value: mustStatus(t, &statev1.SessionStatus{
 			Phase: statev1.Phase_PHASE_PENDING,
@@ -208,24 +215,13 @@ func TestArtifactPullMetrics(t *testing.T) {
 			Conditions: []*commonv1.Condition{pullCond(dig56, 1, early)},
 		})},
 	}}
-	eu := state.View{Entries: map[string]state.Entry{
-		state.SessionSpecKey("sts-b", "b8c9d0"): {Value: mustSpec(t, dig34)},
-		state.SessionStatusKey("sts-b", "b8c9d0"): {Value: mustStatus(t, &statev1.SessionStatus{
-			Phase:      statev1.Phase_PHASE_PENDING,
-			Conditions: []*commonv1.Condition{pullCond(dig34, 1, early)},
-		})},
-	}}
 	cfg := Config{
-		Topology: state.Topology{Instances: map[string]string{"sts-a": "tw", "sts-b": "eu", "md-a": "tw"}},
+		Topology: state.Topology{Instances: map[string]string{"sts-a": "tw", "md-a": "tw"}},
 		Planes: map[string]state.Plane{
-			"sts-a": state.PlaneSTS, "sts-b": state.PlaneSTS, "md-a": state.PlaneMD,
+			"sts-a": state.PlaneSTS, "md-a": state.PlaneMD,
 		},
 	}
-	obs := []regionObs{
-		{name: "tw", synced: true, view: tw},
-		{name: "eu", synced: false, view: eu},
-	}
-	got := string(renderMetrics(cfg, time.Unix(1_700_000_000, 0), obs, 0, 1))
+	got := string(renderMetrics(cfg, time.Unix(1_700_000_000, 0), storeObs{storeSnap: storeSnap{synced: true}, view: view}, 0, 1))
 	wantFail := []string{
 		failLine(dig12, 0),
 		failLine(digAB, 1),
@@ -298,20 +294,15 @@ func TestWorkerBusMetrics(t *testing.T) {
 			"md-a": state.PlaneMD, "td-a": state.PlaneTD,
 		},
 	}
-	tw := state.View{Entries: map[string]state.Entry{
+	view := state.View{Entries: map[string]state.Entry{
 		mdPrefix + "down":  {Value: mustBus(t, "md/b", true)},
 		mdPrefix + "up":    {Value: mustBus(t, "md/a", false)},
 		mdPrefix + "none":  {Value: mustPhase(t, "RUNNING")},
 		mdPrefix + "nokey": {Value: mustBus(t, "", false)},
 		mdPrefix + "odd":   {Value: mustBus(t, "a\"b\\c", false)},
+		tdPrefix + "a":     {Value: mustPhase(t, "RUNNING")},
 	}}
-	jp := state.View{Entries: map[string]state.Entry{
-		tdPrefix + "a": {Value: mustPhase(t, "RUNNING")},
-	}}
-	text := string(renderMetrics(cfg, now, []regionObs{
-		{name: "tw", synced: true, contact: now, view: tw},
-		{name: "jp", synced: false, view: jp},
-	}, 0, 0))
+	text := string(renderMetrics(cfg, now, storeObs{storeSnap: storeSnap{synced: true, contact: now}, view: view}, 0, 0))
 	for _, want := range []string{
 		"mftiko_worker_bus_up{instance=\"md-a\",plane=\"md\",region=\"tw\",worker=\"a\\\"b\\\\c\"} 1\n",
 		"mftiko_worker_bus_up{instance=\"md-a\",plane=\"md\",region=\"tw\",worker=\"md/a\"} 1\n",
@@ -329,17 +320,15 @@ func TestWorkerBusMetrics(t *testing.T) {
 	if up < 0 || down < 0 || up > down {
 		t.Fatalf("sort\n%s", text)
 	}
-	stale := string(renderMetrics(cfg, now, []regionObs{{
-		name: "tw", synced: true, contact: now.Add(-15*time.Second - time.Nanosecond), view: tw,
-	}}, 0, 0))
+	stale := string(renderMetrics(cfg, now, storeObs{
+		storeSnap: storeSnap{synced: true, contact: now.Add(-15*time.Second - time.Nanosecond)}, view: view,
+	}, 0, 0))
 	if !bytes.Contains([]byte(stale), []byte("worker=\"md/a\"")) {
-		t.Fatalf("stale region dropped the series\n%s", stale)
+		t.Fatalf("a stale store dropped the series\n%s", stale)
 	}
-	unsynced := string(renderMetrics(cfg, now, []regionObs{{
-		name: "tw", synced: false, contact: now, view: tw,
-	}}, 0, 0))
+	unsynced := string(renderMetrics(cfg, now, storeObs{storeSnap: storeSnap{contact: now}, view: view}, 0, 0))
 	if bytes.Contains([]byte(unsynced), []byte("mftiko_worker_bus_up{")) {
-		t.Fatalf("unsynced region emitted a series\n%s", unsynced)
+		t.Fatalf("an unsynced store emitted a series\n%s", unsynced)
 	}
 }
 

@@ -370,7 +370,7 @@ func (r *run[I, S, L]) step(ctx context.Context) time.Time {
 			r.log.Warn().Err(err).Str("worker", string(a.Key)).Stringer("action", a.Kind).Msg("action failed")
 		}
 	}
-	if !stale && ctx.Err() == nil { // the writes would wait on a cluster the agent cannot reach; they catch up later
+	if !stale && ctx.Err() == nil { // the writes would wait on a store the agent cannot reach; they catch up later
 		observed := r.cfg.Fleet.Observe()
 		if err := r.writeStatuses(ctx, plans, observed); err != nil {
 			r.log.Warn().Err(err).Msg("worker status not written")

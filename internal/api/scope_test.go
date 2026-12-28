@@ -4,9 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,31 +17,26 @@ import (
 
 func TestScopesIn(t *testing.T) {
 	topo := state.Topology{
-		Regions: map[string]state.Region{"tw": {}, "jp": {}},
 		Instances: map[string]string{
 			"td-tw-1": "tw",
 			"td-jp-1": "jp",
 		},
 	}
-	views := map[string]state.View{
-		"tw": {Entries: map[string]state.Entry{
-			state.ScopeKey("td-tw-1", 2, 7):       {Value: []byte("200")},
-			state.ScopeKey("td-tw-1", 2, 8):       {Value: []byte("10")},
-			state.ScopeKey("td-jp-1", 2, 7):       {Value: []byte("1")}, // not this region's instance
-			state.ScopeKey("td-tw-1", 2, 9):       {Value: []byte("nope")},
-			state.ScopePrefix("td-tw-1") + "2/0":  {Value: []byte("5")},
-			state.ScopePrefix("td-tw-1") + "02/1": {Value: []byte("5")},
-			state.ScopePrefix("td-tw-1") + "2/01": {Value: []byte("5")},
-			state.ScopeKey("td-tw-1", 3, 1):       {Value: []byte("50")},
-			state.AccountKey("td-tw-1", 2):        {Value: []byte("x")},
-		}},
-		"jp": {Entries: map[string]state.Entry{
-			state.ScopeKey("td-jp-1", 2, 7): {Value: []byte("100")},
-			state.ScopeKey("td-jp-1", 2, 8): {Value: []byte("9")},
-			state.ScopeKey("td-jp-1", 4, 1): {Value: []byte("1")},
-		}},
-	}
-	rows := scopesIn(topo, views, nil)
+	view := state.View{Entries: map[string]state.Entry{
+		state.ScopeKey("td-tw-1", 2, 7):       {Value: []byte("200")},
+		state.ScopeKey("td-tw-1", 2, 8):       {Value: []byte("10")},
+		state.ScopeKey("td-xx-1", 2, 7):       {Value: []byte("1")}, // not in the deployment
+		state.ScopeKey("td-tw-1", 2, 9):       {Value: []byte("nope")},
+		state.ScopePrefix("td-tw-1") + "2/0":  {Value: []byte("5")},
+		state.ScopePrefix("td-tw-1") + "02/1": {Value: []byte("5")},
+		state.ScopePrefix("td-tw-1") + "2/01": {Value: []byte("5")},
+		state.ScopeKey("td-tw-1", 3, 1):       {Value: []byte("50")},
+		state.AccountKey("td-tw-1", 2):        {Value: []byte("x")},
+		state.ScopeKey("td-jp-1", 2, 7):       {Value: []byte("100")},
+		state.ScopeKey("td-jp-1", 2, 8):       {Value: []byte("9")},
+		state.ScopeKey("td-jp-1", 4, 1):       {Value: []byte("1")},
+	}}
+	rows := scopesIn(topo, view, nil)
 	want := []scopeRow{{2, 7, 100}, {2, 8, 9}, {3, 1, 50}, {4, 1, 1}}
 	if len(rows) != len(want) {
 		t.Fatalf("rows %#v", rows)
@@ -52,7 +47,7 @@ func TestScopesIn(t *testing.T) {
 		}
 	}
 	only := int64(2)
-	filtered := scopesIn(topo, views, &only)
+	filtered := scopesIn(topo, view, &only)
 	if len(filtered) != 2 || filtered[0].uid != 7 || filtered[1].uid != 8 || filtered[0].since != 100 || filtered[1].since != 9 {
 		t.Fatalf("filter %#v", filtered)
 	}
@@ -94,22 +89,22 @@ func TestListScopes(t *testing.T) {
 		return code, body
 	}
 
-	plant := []struct{ region, key, val string }{
-		{"tw", state.AgentKey(state.PlaneCtl, state.ControllerInstance), "agent"},
-		{"tw", state.ScopeKey("td-tw-1", 2, 7), "200"},
-		{"jp", state.ScopeKey("td-jp-1", 2, 7), "100"},
-		{"tw", state.ScopeKey("td-tw-1", 2, 8), "10"},
-		{"jp", state.ScopeKey("td-jp-1", 2, 8), "9"},
-		{"jp", state.ScopeKey("td-jp-1", 2, 15), "1"},
-		{"tw", state.ScopeKey("td-tw-1", 3, 1), "50"},
-		{"tw", state.ScopePrefix("td-tw-1") + "2/nope", "1"},
-		{"tw", state.ScopeKey("td-tw-1", 2, 11), "nope"},
-		{"tw", state.ScopeKey("td-tw-1", 2, 12), "0"},
-		{"tw", state.ScopePrefix("td-tw-1") + "2/01", "5"},
+	plant := []struct{ key, val string }{
+		{state.AgentKey(state.PlaneCtl, state.ControllerInstance), "agent"},
+		{state.ScopeKey("td-tw-1", 2, 7), "200"},
+		{state.ScopeKey("td-jp-1", 2, 7), "100"},
+		{state.ScopeKey("td-tw-1", 2, 8), "10"},
+		{state.ScopeKey("td-jp-1", 2, 8), "9"},
+		{state.ScopeKey("td-jp-1", 2, 15), "1"},
+		{state.ScopeKey("td-tw-1", 3, 1), "50"},
+		{state.ScopePrefix("td-tw-1") + "2/nope", "1"},
+		{state.ScopeKey("td-tw-1", 2, 11), "nope"},
+		{state.ScopeKey("td-tw-1", 2, 12), "0"},
+		{state.ScopePrefix("td-tw-1") + "2/01", "5"},
 	}
 	for _, p := range plant {
-		putKey(t, ctx, e.servers[p.region], p.key, p.val)
-		seen(t, s, p.region, p.key)
+		putKey(t, ctx, e.server, p.key, p.val)
+		seen(t, s, p.key)
 	}
 
 	code, body := call("/api/v1/scopes")
@@ -173,22 +168,11 @@ func TestListScopes(t *testing.T) {
 		t.Fatalf("anonymous %d %s", code, body)
 	}
 
-	e.proxy.Cut()
-	until(t, 15*time.Second, "jp unavailable", func() error {
-		got, _ := s.readiness(time.Now())
-		if len(got.UnavailableRegions) != 1 || got.UnavailableRegions[0] != "jp" {
-			return fmt.Errorf("%v", got.UnavailableRegions)
-		}
-		return nil
-	})
+	e.cut(t, s)
 	code, body = call("/api/v1/scopes")
-	partial := decodeScopes(t, code, body)
-	if len(partial.Freshness.UnavailableRegions) != 1 || partial.Freshness.UnavailableRegions[0] != "jp" || partial.Freshness.ControllerAbsent {
-		t.Fatalf("partial freshness %+v", partial.Freshness)
-	}
-	// jp held the earlier since. What remains is tw only, and the uid that existed only on jp is gone.
-	if !sameScopes(partial.Items, []scopeWant{{2, 7, 200}, {2, 8, 10}, {3, 1, 50}}) {
-		t.Fatalf("partial %#v", partial.Items)
+	down := decodeScopes(t, code, body)
+	if !slices.Equal(down.Freshness.UnavailableRegions, []string{"jp", "tw"}) || down.Freshness.ControllerAbsent || len(down.Items) != 0 {
+		t.Fatalf("store down %+v", down)
 	}
 }
 

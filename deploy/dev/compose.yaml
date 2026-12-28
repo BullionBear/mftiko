@@ -31,8 +31,8 @@ services:
       timeout: 3s
       retries: 30
 
-  # One member, the same version the tests and CI use. A region's control plane in production is a cluster of its
-  # own (E00-D005); locally there is one region and so one etcd, at http://127.0.0.1:2379.
+  # One member, the same version the tests and CI use. There is one for the whole deployment (E25-D002), here at
+  # http://127.0.0.1:2379.
   etcd:
     image: gcr.io/etcd-development/etcd:v3.7.2
     command:

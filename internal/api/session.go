@@ -75,12 +75,12 @@ func (s *Server) CreateSession(w http.ResponseWriter, r *http.Request, params ap
 			return
 		}
 	}
-	views, err := s.availableViews(req.StsInstance)
+	view, err := s.availableView()
 	if err != nil {
 		s.writeSessionProblem(w, err)
 		return
 	}
-	if err := algoOverlap(views, spec, ""); err != nil {
+	if err := algoOverlap(view, spec, ""); err != nil {
 		s.writeSessionProblem(w, err)
 		return
 	}
@@ -119,7 +119,7 @@ func actorName(r *http.Request) string {
 // allocateSession inserts the pending row before the etcd create (E10-D031). A lost etcd call leaves the row.
 // A create that lands and then fails to mark the row still returns 201: the row exists, and reconcile promotes it.
 func (s *Server) allocateSession(ctx context.Context, sts string, spec []byte, actor, key string) (string, int64, []byte, *sessionRecord, error) {
-	views, err := s.availableViews(sts)
+	view, err := s.availableView()
 	if err != nil {
 		return "", 0, nil, nil, err
 	}
@@ -127,13 +127,13 @@ func (s *Server) allocateSession(ctx context.Context, sts string, spec []byte, a
 	if err != nil {
 		return "", 0, nil, nil, err
 	}
-	taken := sessionIDs(views)
+	taken := sessionIDs(view)
 	for id := range open {
 		taken[id] = struct{}{}
 	}
 	sha := digestSpec(spec)
 	src := s.ids()
-	w := s.cl.APIWriter()
+	w := s.st.APIWriter()
 	var rev int64
 	var stored []byte
 	var rec sessionRecord
@@ -205,10 +205,10 @@ func (s *Server) finishReplay(ctx context.Context, row *sessionRecord) (int64, [
 	if row.State == recClosed {
 		return 0, nil, errIdempotencyConflict
 	}
-	if _, err := s.availableViews(row.STS); err != nil {
+	if _, err := s.availableView(); err != nil {
 		return 0, nil, err
 	}
-	w := s.cl.APIWriter()
+	w := s.st.APIWriter()
 	key := state.SessionSpecKey(row.STS, row.SessionID)
 	kv, err := getKV(ctx, w, key)
 	if err != nil {
@@ -290,7 +290,7 @@ func (s *Server) EndSession(w http.ResponseWriter, r *http.Request, id apiv1.Ses
 	var createRev int64
 	var ended []byte
 	key := state.SessionSpecKey(sts, sessionID)
-	rev, err := update(ctx, s.cl.APIWriter(), key, endAttempts, func(cur *mvccpb.KeyValue) ([]byte, bool, error) {
+	rev, err := update(ctx, s.st.APIWriter(), key, endAttempts, func(cur *mvccpb.KeyValue) ([]byte, bool, error) {
 		if cur == nil {
 			return nil, false, errNotFound
 		}
@@ -322,35 +322,26 @@ func (s *Server) EndSession(w http.ResponseWriter, r *http.Request, id apiv1.Ses
 		s.writeSessionProblem(w, err)
 		return
 	}
-	views, unavail := s.regionViews()
-	writeJSON(w, http.StatusOK, detailFrom(sess, s.freshness(views, unavail)))
+	writeJSON(w, http.StatusOK, detailFrom(sess, s.freshness(s.read())))
 }
 
 func (s *Server) findSpec(id string) (string, error) {
-	now := s.now()
+	rd := s.read()
+	if !rd.ok {
+		return "", fmt.Errorf("%w: session %s", errRegionUnavailable, id)
+	}
 	var hits []string
-	down := false
-	for _, c := range s.clusters {
-		view, contact, synced := c.observe()
-		if !(regionSnap{synced: synced, contact: contact}).available(now, s.cfg.UnavailableAfter) {
-			down = true
+	for key := range rd.view.Entries {
+		plane, inst, err := state.Owner(key)
+		if err != nil || plane != state.PlaneSTS || key != state.SessionSpecKey(inst, id) {
 			continue
 		}
-		for key := range view.Entries {
-			plane, inst, err := state.Owner(key)
-			if err != nil || plane != state.PlaneSTS || key != state.SessionSpecKey(inst, id) {
-				continue
-			}
-			hits = append(hits, inst)
-		}
+		hits = append(hits, inst)
 	}
 	switch len(hits) {
 	case 1:
 		return hits[0], nil
 	case 0:
-		if down {
-			return "", fmt.Errorf("%w: session %s", errRegionUnavailable, id)
-		}
 		return "", errNotFound
 	default:
 		return "", fmt.Errorf("api: session %s is in more than one STS instance", id)

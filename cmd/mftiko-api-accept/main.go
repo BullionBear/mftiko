@@ -3,14 +3,14 @@
 // three agents and two API replicas behind it. deploy/accept/README.md is the runbook. It is a dev
 // tool: it gives every etcd user one password and writes the API token next to its config.
 //
-//	mftiko-api-accept setup    -out DIR                    etcd users in both regions, auth on, deployment and API JSON
+//	mftiko-api-accept setup    -out DIR                    etcd users, auth on, deployment and API JSON
 //	mftiko-api-accept main     -creds FILE                 account, session, RUNNING, log on disk, end, W5, audit
 //	mftiko-api-accept ticker                               an unknown ticker ends REJECTED with its reason
 //	mftiko-api-accept invalid                              bad specs are refused and nothing is written
 //	mftiko-api-accept absent   create|resume               writes while the controller is gone, then it catches up
-//	mftiko-api-accept region   before|down|up              one region's etcd stops; the other keeps serving
+//	mftiko-api-accept store    before|down|up              etcd stops: writes are refused, sessions keep running
 //	mftiko-api-accept replicas                             the same writes on two replicas at once
-//	mftiko-api-accept cli      main|faults|inputs|logs|region STEP  the same, with the mftiko CLI as the only client (E11-09, E15-07, E14-08)
+//	mftiko-api-accept cli      main|faults|inputs|logs|store STEP  the same, with the mftiko CLI as the only client (E11-09, E15-07, E14-08)
 //	mftiko-api-accept pms      before|retire|check         the PMS stand-in builds history from the API, SYM and the venue (E21-09)
 //
 // The flows talk to replica a (-api) and replica b (-api-b). Every request they send is checked
@@ -36,8 +36,7 @@ import (
 )
 
 var (
-	etcdURL  = flag.String("etcd", envOr("MFTIKO_ETCD", "http://127.0.0.1:2379"), "etcd endpoint of region accept (default $MFTIKO_ETCD)")
-	etcd2URL = flag.String("etcd2", envOr("MFTIKO_ETCD2", "http://etcd2:2379"), "etcd endpoint of region accept2 (default $MFTIKO_ETCD2)")
+	etcdURL  = flag.String("etcd", envOr("MFTIKO_ETCD", "http://127.0.0.1:2379"), "etcd endpoint (default $MFTIKO_ETCD)")
 	password = flag.String("etcd-password", os.Getenv("MFTIKO_ETCD_PASSWORD"), "password of root and of the users setup creates (default $MFTIKO_ETCD_PASSWORD)")
 	apiA     = flag.String("api", envOr("MFTIKO_API", "http://127.0.0.1:8080"), "API replica a (default $MFTIKO_API)")
 	apiB     = flag.String("api-b", envOr("MFTIKO_API_B", "http://127.0.0.1:8081"), "API replica b (default $MFTIKO_API_B)")
@@ -63,7 +62,7 @@ const (
 
 var commands = map[string]func() error{
 	"setup": setup, "main": mainFlow, "ticker": tickerFlow, "invalid": invalidFlow,
-	"absent": absentFlow, "region": regionFlow, "replicas": replicasFlow, "cli": cliFlow, "pms": pmsFlow,
+	"absent": absentFlow, "store": storeFlow, "replicas": replicasFlow, "cli": cliFlow, "pms": pmsFlow,
 }
 
 func main() {
@@ -87,7 +86,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: mftiko-api-accept setup|main|ticker|invalid|absent|region|replicas|cli|pms [flags]")
+	fmt.Fprintln(os.Stderr, "usage: mftiko-api-accept setup|main|ticker|invalid|absent|store|replicas|cli|pms [flags]")
 	os.Exit(2)
 }
 
@@ -196,7 +195,7 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// remember and recall keep a session id between the steps of absent and region.
+// remember and recall keep a session id between the steps of absent and store.
 func remember(name, id string) error {
 	if err := os.MkdirAll(*stateDir, 0o700); err != nil {
 		return err

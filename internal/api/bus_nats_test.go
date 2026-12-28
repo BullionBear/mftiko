@@ -149,10 +149,10 @@ func assertBusGauge(t *testing.T, rep *mdctlv1.Report, want int) {
 		Planes:           map[string]state.Plane{"md-a": state.PlaneMD},
 	}
 	prefix := state.WorkerStatusPrefix(state.PlaneMD, "md-a")
-	text := string(renderMetrics(cfg, now, []regionObs{{
-		name: "tw", synced: true, contact: now,
-		view: state.View{Entries: map[string]state.Entry{prefix + "h": {Value: raw}}},
-	}}, 0, 0))
+	text := string(renderMetrics(cfg, now, storeObs{
+		storeSnap: storeSnap{synced: true, contact: now},
+		view:      state.View{Entries: map[string]state.Entry{prefix + "h": {Value: raw}}},
+	}, 0, 0))
 	line := "mftiko_worker_bus_up{instance=\"md-a\",plane=\"md\",region=\"tw\",worker=\"md/v/r/0\"} " + strconv.Itoa(want) + "\n"
 	phase := "mftiko_worker_phase{instance=\"md-a\",phase=\"RUNNING\",plane=\"md\",region=\"tw\"} 1\n"
 	if !bytes.Contains([]byte(text), []byte(line)) || !bytes.Contains([]byte(text), []byte(phase)) {

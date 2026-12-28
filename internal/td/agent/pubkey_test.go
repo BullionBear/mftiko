@@ -16,17 +16,17 @@ func TestPublishPubkey(t *testing.T) {
 	srv := etcdtest.Start(t)
 	const inst = "td-tw-1"
 	topo := state.Topology{
-		Regions:   map[string]state.Region{"tw": {Endpoints: srv.Endpoints()}},
+		Endpoints: srv.Endpoints(),
 		Instances: map[string]string{state.ControllerInstance: "tw", inst: "tw"},
 	}
-	tables, err := state.AuthTables(topo, map[string]state.Plane{inst: state.PlaneTD})
+	roles, err := state.AuthRoles(topo, map[string]state.Plane{inst: state.PlaneTD})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := state.EnsureAuth(ctx, srv.Client(t), tables["tw"], etcdtest.Password); err != nil {
+	if err := state.EnsureAuth(ctx, srv.Client(t), roles, etcdtest.Password); err != nil {
 		t.Fatal(err)
 	}
-	cl, err := state.NewClusters(topo, nil, state.AuthDial(inst, etcdtest.Password(inst)))
+	cl, err := state.NewStore(topo, state.AuthDial(inst, etcdtest.Password(inst)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestPublishPubkey(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { term.Close(context.Background()) })
-	reader, err := cl.Reader("tw")
+	reader, err := cl.Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

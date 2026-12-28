@@ -135,16 +135,16 @@ func TestAPISealedAccountReachesReady(t *testing.T) {
 	ctx := t.Context()
 	s := etcdtest.Start(t)
 	topo := state.Topology{
-		Regions:   map[string]state.Region{"tw": {Endpoints: s.Endpoints()}},
+		Endpoints: s.Endpoints(),
 		Instances: map[string]string{readyInst: "tw", state.ControllerInstance: "tw"},
 	}
 	planes := map[string]state.Plane{readyInst: state.PlaneTD}
-	tables, err := state.AuthTables(topo, planes)
+	roles, err := state.AuthRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := s.Client(t)
-	if err := state.EnsureAuth(ctx, root, tables["tw"], etcdtest.Password); err != nil {
+	if err := state.EnsureAuth(ctx, root, roles, etcdtest.Password); err != nil {
 		t.Fatal(err)
 	}
 	pg := pgtest.Start(t)

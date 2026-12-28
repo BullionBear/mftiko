@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -33,10 +32,7 @@ type deployment struct {
 func accDeployment() deployment {
 	return deployment{
 		Topology: state.Topology{
-			Regions: map[string]state.Region{
-				region:  {Endpoints: []string{*etcdURL}},
-				region2: {Endpoints: []string{*etcd2URL}},
-			},
+			Endpoints: []string{*etcdURL},
 			Instances: map[string]string{
 				state.ControllerInstance: region, mdInst: region, tdInst: region, stsInst: region, sts2Inst: region2,
 			},
@@ -47,8 +43,8 @@ func accDeployment() deployment {
 	}
 }
 
-// setup gives every instance, the controller and the API their etcd users in both regions
-// (state.AuthTables), adds root and turns auth on, like mftiko-md-accept setup does for one
+// setup gives every instance, the controller and the API their etcd users
+// (state.AuthRoles), adds root and turns auth on, like mftiko-md-accept setup does for one
 // instance. It writes deployment.json, api-a.json and api-b.json (the replicas differ only in
 // their port), the token and the session-log token, which it keeps across runs. Running it again changes nothing in etcd.
 func setup() error {
@@ -61,18 +57,16 @@ func setup() error {
 		return errors.New("-etcd-password is empty")
 	}
 	dep := accDeployment()
-	tables, err := state.AuthTables(dep.Topology, dep.Planes)
+	roles, err := state.AuthRoles(dep.Topology, dep.Planes)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for name, r := range dep.Regions {
-		if err := ensureAuth(ctx, r.Endpoints[0], tables[name]); err != nil {
-			return fmt.Errorf("region %s: %w", name, err)
-		}
-		say("region %s: users and roles in place, auth on", name)
+	if err := ensureAuth(ctx, roles); err != nil {
+		return err
 	}
+	say("etcd: users and roles in place, auth on")
 	if _, err := sealbox.LoadKeyFile(*sealKey); err != nil {
 		return err
 	}
@@ -124,22 +118,22 @@ func setup() error {
 	return nil
 }
 
-func ensureAuth(ctx context.Context, endpoint string, table state.AuthTable) error {
-	c, err := clientv3.New(clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: 5 * time.Second, Logger: zap.NewNop()})
+func ensureAuth(ctx context.Context, roles []state.Role) error {
+	c, err := clientv3.New(clientv3.Config{Endpoints: []string{*etcdURL}, DialTimeout: 5 * time.Second, Logger: zap.NewNop()})
 	if err != nil {
 		return err
 	}
 	if _, err := c.Get(ctx, "/"); err != nil {
 		// Auth is on already: come back as root.
 		c.Close()
-		c, err = clientv3.New(clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: 5 * time.Second,
+		c, err = clientv3.New(clientv3.Config{Endpoints: []string{*etcdURL}, DialTimeout: 5 * time.Second,
 			Username: "root", Password: *password, Logger: zap.NewNop()})
 		if err != nil {
 			return err
 		}
 	}
 	defer c.Close()
-	if err := state.EnsureAuth(ctx, c, table, func(string) string { return *password }); err != nil {
+	if err := state.EnsureAuth(ctx, c, roles, func(string) string { return *password }); err != nil {
 		return err
 	}
 	if u, err := c.UserGet(ctx, "root"); err != nil {

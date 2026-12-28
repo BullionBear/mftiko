@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,26 +34,11 @@ func testInput(t *testing.T) Input {
 	}
 }
 
-func deployDoc(regions map[string][]string, instances, planes map[string]string) string {
+func deployDoc(endpoints []string, instances, planes map[string]string) string {
 	var b strings.Builder
-	b.WriteString(`{"regions":{`)
+	eps, _ := json.Marshal(append([]string{}, endpoints...))
+	b.WriteString(`{"endpoints":` + string(eps) + `,"instances":{`)
 	first := true
-	for name, eps := range regions {
-		if !first {
-			b.WriteByte(',')
-		}
-		first = false
-		b.WriteString(`"` + name + `":{"endpoints":[`)
-		for i, ep := range eps {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			b.WriteString(`"` + ep + `"`)
-		}
-		b.WriteString(`]}`)
-	}
-	b.WriteString(`},"instances":{`)
-	first = true
 	for inst, region := range instances {
 		if !first {
 			b.WriteByte(',')
@@ -75,7 +61,7 @@ func deployDoc(regions map[string][]string, instances, planes map[string]string)
 
 func goodDeploy() string {
 	return deployDoc(
-		map[string][]string{"tw": {"http://127.0.0.1:1"}},
+		[]string{"http://127.0.0.1:1"},
 		map[string]string{"controller": "tw", "td-tw-1": "tw"},
 		map[string]string{"td-tw-1": "td"},
 	)
@@ -200,26 +186,13 @@ func TestUppercaseTokenHash(t *testing.T) {
 
 func TestMinimumConfig(t *testing.T) {
 	deploy := deployDoc(
-		map[string][]string{"tw": {"http://127.0.0.1:1"}},
+		[]string{"http://127.0.0.1:1"},
 		map[string]string{"controller": "tw"},
 		map[string]string{},
 	)
 	cfg := loadWithin(t, deploy, `{}`, testInput(t))
 	if len(cfg.Users) != 0 || len(cfg.Allow) != 0 {
 		t.Fatalf("users %d allow %d", len(cfg.Users), len(cfg.Allow))
-	}
-}
-
-func TestLoadAcceptsRegionTimeouts(t *testing.T) {
-	deploy := `{
-		"regions": {"tw": {"endpoints": ["http://127.0.0.1:1"], "dial_timeout": "5s", "request_timeout": "2s", "stale_after": "15s"}},
-		"instances": {"controller": "tw", "td-tw-1": "tw"},
-		"planes": {"td-tw-1": "td"}
-	}`
-	cfg := loadWithin(t, deploy, goodConfig(), testInput(t))
-	got := cfg.Topology.Regions["tw"]
-	if got.DialTimeout != "5s" || got.RequestTimeout != "2s" || got.StaleAfter != "15s" {
-		t.Fatalf("%+v", got)
 	}
 }
 
@@ -231,7 +204,8 @@ func TestLoadRejects(t *testing.T) {
 		name, deploy, conf, want string
 	}{
 		{"unknown config field", deploy, `{"nope": 1}`, "unknown field"},
-		{"unknown deployment field", `{"regions":{"tw":{"endpoints":["http://127.0.0.1:1"]}},"instances":{"controller":"tw"},"planes":{},"extra":1}`, conf, "unknown field"},
+		{"unknown deployment field", `{"endpoints":["http://127.0.0.1:1"],"instances":{"controller":"tw"},"planes":{},"extra":1}`, conf, "unknown field"},
+		{"a cluster per region", `{"regions":{"tw":{"endpoints":["http://127.0.0.1:1"]}},"instances":{"controller":"tw"},"planes":{}}`, conf, "unknown field"},
 		{"not json", deploy, `{`, "read config"},
 		{"extra value", deploy, conf + `{}`, "extra data"},
 		{"negative retention", deploy, `{"retention": "-1s"}`, "negative duration"},
@@ -258,17 +232,17 @@ func TestLoadRejects(t *testing.T) {
 		{"td_keys empty", deploy, `{"td_keys": {}}`, errTDKeysRemoved},
 		{"td_keys null", deploy, `{"td_keys": null}`, errTDKeysRemoved},
 		{"no controller", deployDoc(
-			map[string][]string{"tw": {"http://127.0.0.1:1"}},
+			[]string{"http://127.0.0.1:1"},
 			map[string]string{"md-tw-1": "tw"},
 			map[string]string{"md-tw-1": "md"},
 		), `{}`, "controller"},
 		{"bad plane", deployDoc(
-			map[string][]string{"tw": {"http://127.0.0.1:1"}},
+			[]string{"http://127.0.0.1:1"},
 			map[string]string{"controller": "tw", "md-tw-1": "tw"},
 			map[string]string{"md-tw-1": "nope"},
 		), `{}`, "want sts, md or td"},
 		{"no endpoints", deployDoc(
-			map[string][]string{"tw": {}},
+			nil,
 			map[string]string{"controller": "tw"},
 			map[string]string{},
 		), `{}`, "no endpoints"},

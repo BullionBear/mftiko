@@ -8,13 +8,10 @@ import (
 	"testing"
 )
 
-// twoRegions is the topology the routing tests share: a TW STS that uses MD and TD in both regions.
-func twoRegions() Topology {
+// someInstances is the topology the key and scope tests share: a TW STS that uses MD and TD in two regions.
+func someInstances() Topology {
 	return Topology{
-		Regions: map[string]Region{
-			"tw": {Endpoints: []string{"http://127.0.0.1:1"}},
-			"jp": {Endpoints: []string{"http://127.0.0.1:2"}},
-		},
+		Endpoints: []string{"http://127.0.0.1:1"},
 		Instances: map[string]string{
 			"sts-tw-1": "tw", "md-tw-1": "tw", "td-tw-1": "tw", ControllerInstance: "tw",
 			"md-jp-1": "jp", "td-jp-1": "jp",
@@ -28,65 +25,61 @@ func TestKeys(t *testing.T) {
 		got, want string
 		plane     Plane
 		inst      string
-		region    string // in twoRegions
 	}{
-		{SessionSpecKey("sts-tw-1", "a1b2c3"), r + "/sts/sts-tw-1/spec/a1b2c3", PlaneSTS, "sts-tw-1", "tw"},
-		{SessionStatusKey("sts-tw-1", "a1b2c3"), r + "/sts/sts-tw-1/status/a1b2c3", PlaneSTS, "sts-tw-1", "tw"},
-		{AccountKey("td-jp-1", 42), r + "/td/td-jp-1/account/42", PlaneTD, "td-jp-1", "jp"},
-		{PubkeyKey("td-jp-1"), r + "/td/td-jp-1/pubkey", PlaneTD, "td-jp-1", "jp"},
-		{ScopeKey("td-jp-1", 42, 7), r + "/td/td-jp-1/scope/42/7", PlaneTD, "td-jp-1", "jp"},
-		{ScopePrefix("td-tw-1"), r + "/td/td-tw-1/scope/", PlaneTD, "td-tw-1", "tw"},
-		{SessionDemandKey("sts-tw-1", "a1b2c3"), r + "/sts/sts-tw-1/demand/a1b2c3", PlaneSTS, "sts-tw-1", "tw"},
-		// A TW session asking for JP market data: the controller writes the demand into JP's cluster; JP's MD
-		// acks there (E00-D005 rule 1).
+		{SessionSpecKey("sts-tw-1", "a1b2c3"), r + "/sts/sts-tw-1/spec/a1b2c3", PlaneSTS, "sts-tw-1"},
+		{SessionStatusKey("sts-tw-1", "a1b2c3"), r + "/sts/sts-tw-1/status/a1b2c3", PlaneSTS, "sts-tw-1"},
+		{AccountKey("td-jp-1", 42), r + "/td/td-jp-1/account/42", PlaneTD, "td-jp-1"},
+		{PubkeyKey("td-jp-1"), r + "/td/td-jp-1/pubkey", PlaneTD, "td-jp-1"},
+		{ScopeKey("td-jp-1", 42, 7), r + "/td/td-jp-1/scope/42/7", PlaneTD, "td-jp-1"},
+		{ScopePrefix("td-tw-1"), r + "/td/td-tw-1/scope/", PlaneTD, "td-tw-1"},
+		{SessionDemandKey("sts-tw-1", "a1b2c3"), r + "/sts/sts-tw-1/demand/a1b2c3", PlaneSTS, "sts-tw-1"},
 		{
 			MDDemandKey("md-jp-1", "a1b2c3", "feed/trade.BinanceUM_Perp_BTCUSDT"),
-			r + "/md/md-jp-1/demand/a1b2c3/feed/trade.BinanceUM_Perp_BTCUSDT", PlaneMD, "md-jp-1", "jp",
+			r + "/md/md-jp-1/demand/a1b2c3/feed/trade.BinanceUM_Perp_BTCUSDT", PlaneMD, "md-jp-1",
 		},
 		{
 			MDDemandKey("md-tw-1", "a1b2c3", "select/top10"),
-			r + "/md/md-tw-1/demand/a1b2c3/select/top10", PlaneMD, "md-tw-1", "tw",
+			r + "/md/md-tw-1/demand/a1b2c3/select/top10", PlaneMD, "md-tw-1",
 		},
 		{
 			TDDemandKey("td-jp-1", "a1b2c3", 42),
-			r + "/td/td-jp-1/demand/a1b2c3/42", PlaneTD, "td-jp-1", "jp",
+			r + "/td/td-jp-1/demand/a1b2c3/42", PlaneTD, "td-jp-1",
 		},
 		{
 			MDAckKey("md-jp-1", "a1b2c3", "feed/trade.BinanceUM_Perp_BTCUSDT"),
-			r + "/md/md-jp-1/ack/a1b2c3/feed/trade.BinanceUM_Perp_BTCUSDT", PlaneMD, "md-jp-1", "jp",
+			r + "/md/md-jp-1/ack/a1b2c3/feed/trade.BinanceUM_Perp_BTCUSDT", PlaneMD, "md-jp-1",
 		},
 		{
 			TDAckKey("td-jp-1", "a1b2c3", 42),
-			r + "/td/td-jp-1/ack/a1b2c3/42", PlaneTD, "td-jp-1", "jp",
+			r + "/td/td-jp-1/ack/a1b2c3/42", PlaneTD, "td-jp-1",
 		},
-		// The controller's own keys, in its home region (E09-D007).
-		{ElectionPrefix(PlaneCtl, ControllerInstance), r + "/ctl/controller/election", PlaneCtl, ControllerInstance, "tw"},
-		{EpochKey(PlaneCtl, ControllerInstance), r + "/ctl/controller/epoch", PlaneCtl, ControllerInstance, "tw"},
-		{WriterKey(PlaneCtl, ControllerInstance), r + "/ctl/controller/writer", PlaneCtl, ControllerInstance, "tw"},
-		{AgentKey(PlaneCtl, ControllerInstance), r + "/ctl/controller/agent", PlaneCtl, ControllerInstance, "tw"},
-		{ElectionPrefix(PlaneMD, "md-jp-1"), r + "/md/md-jp-1/election", PlaneMD, "md-jp-1", "jp"},
-		{EpochKey(PlaneSTS, "sts-tw-1"), r + "/sts/sts-tw-1/epoch", PlaneSTS, "sts-tw-1", "tw"},
-		{WriterKey(PlaneTD, "td-tw-1"), r + "/td/td-tw-1/writer", PlaneTD, "td-tw-1", "tw"},
-		{AgentKey(PlaneMD, "md-tw-1"), r + "/md/md-tw-1/agent", PlaneMD, "md-tw-1", "tw"},
-		{WorkerStatusKey(PlaneTD, "td-jp-1", "0123456789abcdef"), r + "/td/td-jp-1/worker/0123456789abcdef", PlaneTD, "td-jp-1", "jp"},
-		{IncarnationKey(PlaneSTS, "sts-tw-1", "0123456789abcdef"), r + "/sts/sts-tw-1/incarnation/0123456789abcdef", PlaneSTS, "sts-tw-1", "tw"},
-		{SelectorKey("md-jp-1", "s1"), r + "/md/md-jp-1/selector/s1", PlaneMD, "md-jp-1", "jp"},
-		{PlacementKey("md-tw-1", "a1"), r + "/md/md-tw-1/placement/a1", PlaneMD, "md-tw-1", "tw"},
+		// The controller's own keys (E09-D007).
+		{ElectionPrefix(PlaneCtl, ControllerInstance), r + "/ctl/controller/election", PlaneCtl, ControllerInstance},
+		{EpochKey(PlaneCtl, ControllerInstance), r + "/ctl/controller/epoch", PlaneCtl, ControllerInstance},
+		{WriterKey(PlaneCtl, ControllerInstance), r + "/ctl/controller/writer", PlaneCtl, ControllerInstance},
+		{AgentKey(PlaneCtl, ControllerInstance), r + "/ctl/controller/agent", PlaneCtl, ControllerInstance},
+		{ElectionPrefix(PlaneMD, "md-jp-1"), r + "/md/md-jp-1/election", PlaneMD, "md-jp-1"},
+		{EpochKey(PlaneSTS, "sts-tw-1"), r + "/sts/sts-tw-1/epoch", PlaneSTS, "sts-tw-1"},
+		{WriterKey(PlaneTD, "td-tw-1"), r + "/td/td-tw-1/writer", PlaneTD, "td-tw-1"},
+		{AgentKey(PlaneMD, "md-tw-1"), r + "/md/md-tw-1/agent", PlaneMD, "md-tw-1"},
+		{WorkerStatusKey(PlaneTD, "td-jp-1", "0123456789abcdef"), r + "/td/td-jp-1/worker/0123456789abcdef", PlaneTD, "td-jp-1"},
+		{IncarnationKey(PlaneSTS, "sts-tw-1", "0123456789abcdef"), r + "/sts/sts-tw-1/incarnation/0123456789abcdef", PlaneSTS, "sts-tw-1"},
+		{SelectorKey("md-jp-1", "s1"), r + "/md/md-jp-1/selector/s1", PlaneMD, "md-jp-1"},
+		{PlacementKey("md-tw-1", "a1"), r + "/md/md-tw-1/placement/a1", PlaneMD, "md-tw-1"},
 
-		{SessionSpecPrefix("sts-tw-1"), r + "/sts/sts-tw-1/spec/", PlaneSTS, "sts-tw-1", "tw"},
-		{SessionStatusPrefix("sts-tw-1"), r + "/sts/sts-tw-1/status/", PlaneSTS, "sts-tw-1", "tw"},
-		{AccountPrefix("td-tw-1"), r + "/td/td-tw-1/account/", PlaneTD, "td-tw-1", "tw"},
-		{DemandPrefix(PlaneSTS, "sts-tw-1"), r + "/sts/sts-tw-1/demand/", PlaneSTS, "sts-tw-1", "tw"},
-		{DemandPrefix(PlaneMD, "md-jp-1"), r + "/md/md-jp-1/demand/", PlaneMD, "md-jp-1", "jp"},
-		{DemandPrefix(PlaneTD, "td-jp-1"), r + "/td/td-jp-1/demand/", PlaneTD, "td-jp-1", "jp"},
-		{MDAckPrefix("md-jp-1"), r + "/md/md-jp-1/ack/", PlaneMD, "md-jp-1", "jp"},
-		{TDAckPrefix("td-tw-1"), r + "/td/td-tw-1/ack/", PlaneTD, "td-tw-1", "tw"},
-		{IncarnationPrefix(PlaneMD, "md-jp-1"), r + "/md/md-jp-1/incarnation/", PlaneMD, "md-jp-1", "jp"},
-		{SelectorPrefix("md-jp-1"), r + "/md/md-jp-1/selector/", PlaneMD, "md-jp-1", "jp"},
-		{PlacementPrefix("md-tw-1"), r + "/md/md-tw-1/placement/", PlaneMD, "md-tw-1", "tw"},
-		{WorkerStatusPrefix(PlaneSTS, "sts-tw-1"), r + "/sts/sts-tw-1/worker/", PlaneSTS, "sts-tw-1", "tw"},
+		{SessionSpecPrefix("sts-tw-1"), r + "/sts/sts-tw-1/spec/", PlaneSTS, "sts-tw-1"},
+		{SessionStatusPrefix("sts-tw-1"), r + "/sts/sts-tw-1/status/", PlaneSTS, "sts-tw-1"},
+		{AccountPrefix("td-tw-1"), r + "/td/td-tw-1/account/", PlaneTD, "td-tw-1"},
+		{DemandPrefix(PlaneSTS, "sts-tw-1"), r + "/sts/sts-tw-1/demand/", PlaneSTS, "sts-tw-1"},
+		{DemandPrefix(PlaneMD, "md-jp-1"), r + "/md/md-jp-1/demand/", PlaneMD, "md-jp-1"},
+		{DemandPrefix(PlaneTD, "td-jp-1"), r + "/td/td-jp-1/demand/", PlaneTD, "td-jp-1"},
+		{MDAckPrefix("md-jp-1"), r + "/md/md-jp-1/ack/", PlaneMD, "md-jp-1"},
+		{TDAckPrefix("td-tw-1"), r + "/td/td-tw-1/ack/", PlaneTD, "td-tw-1"},
+		{IncarnationPrefix(PlaneMD, "md-jp-1"), r + "/md/md-jp-1/incarnation/", PlaneMD, "md-jp-1"},
+		{SelectorPrefix("md-jp-1"), r + "/md/md-jp-1/selector/", PlaneMD, "md-jp-1"},
+		{PlacementPrefix("md-tw-1"), r + "/md/md-tw-1/placement/", PlaneMD, "md-tw-1"},
+		{WorkerStatusPrefix(PlaneSTS, "sts-tw-1"), r + "/sts/sts-tw-1/worker/", PlaneSTS, "sts-tw-1"},
 	}
-	topo := twoRegions()
 	for _, c := range cases {
 		if c.got != c.want {
 			t.Errorf("key %q, want %q", c.got, c.want)
@@ -95,10 +88,6 @@ func TestKeys(t *testing.T) {
 		p, inst, err := Owner(c.got)
 		if err != nil || p != c.plane || inst != c.inst {
 			t.Errorf("Owner(%q) = %s, %s, %v; want %s, %s", c.got, p, inst, err, c.plane, c.inst)
-		}
-		region, err := topo.RegionOfKey(c.got)
-		if err != nil || region != c.region {
-			t.Errorf("RegionOfKey(%q) = %s, %v; want %s", c.got, region, err, c.region)
 		}
 	}
 }

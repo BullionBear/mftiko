@@ -10,7 +10,7 @@ import (
 )
 
 const deployment = `{
-  "regions":   {"tw": {"endpoints": ["http://etcd-tw:2379"]}, "jp": {"endpoints": ["http://etcd-jp:2379"]}},
+  "endpoints": ["http://etcd:2379"],
   "instances": {"controller": "tw", "md-tw-1": "tw", "sts-tw-1": "tw", "td-jp-1": "jp"},
   "planes":    {"md-tw-1": "md", "sts-tw-1": "sts", "td-jp-1": "td"}
 }`
@@ -20,12 +20,12 @@ func TestJSON(t *testing.T) {
 	if err := run("-", "json", strings.NewReader(deployment), &out); err != nil {
 		t.Fatal(err)
 	}
-	var tables map[string]state.AuthTable
-	if err := json.Unmarshal(out.Bytes(), &tables); err != nil {
+	var roles []state.Role
+	if err := json.Unmarshal(out.Bytes(), &roles); err != nil {
 		t.Fatal(err)
 	}
-	if got := tables["jp"].Users(); strings.Join(got, ",") != "api,controller,td-jp-1" {
-		t.Fatalf("jp users %v", got)
+	if len(roles) != 5 || roles[4].Name != "td-jp-1" {
+		t.Fatalf("roles %+v", roles)
 	}
 }
 
@@ -35,7 +35,7 @@ func TestEtcdctl(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"# region jp\nexport ETCDCTL_ENDPOINTS='http://etcd-jp:2379'\n",
+		"export ETCDCTL_ENDPOINTS='http://etcd:2379'\n",
 		"etcdctl role grant-permission 'td-jp-1' readwrite '/mftiko/v1/td/td-jp-1/ack/' '/mftiko/v1/td/td-jp-1/ack0'\n",
 		"etcdctl role grant-permission 'td-jp-1' readwrite '/mftiko/v1/td/td-jp-1/pubkey'\n",
 		"etcdctl role grant-permission 'md-tw-1' readwrite '/mftiko/v1/md/md-tw-1/epoch'\n",
@@ -55,9 +55,6 @@ func TestEtcdctl(t *testing.T) {
 			t.Errorf("missing %q", want)
 		}
 	}
-	if strings.Index(out.String(), "# region jp") > strings.Index(out.String(), "# region tw") {
-		t.Error("regions out of order")
-	}
 	for _, forbidden := range []string{
 		"grant-permission 'api' readwrite '/mftiko/v1/sts/sts-tw-1/demand/",
 		"grant-permission 'api' readwrite '/mftiko/v1/md/",
@@ -76,7 +73,7 @@ func TestDrop(t *testing.T) {
 	if err := runDrop("-", "sts-tw-1", strings.NewReader(deployment), &out); err != nil {
 		t.Fatal(err)
 	}
-	want := "# region tw\nexport ETCDCTL_ENDPOINTS='http://etcd-tw:2379'\netcdctl user revoke-role 'sts-tw-1' 'sts-tw-1'\netcdctl user delete 'sts-tw-1'\netcdctl role delete 'sts-tw-1'\n"
+	want := "export ETCDCTL_ENDPOINTS='http://etcd:2379'\netcdctl user revoke-role 'sts-tw-1' 'sts-tw-1'\netcdctl user delete 'sts-tw-1'\netcdctl role delete 'sts-tw-1'\n"
 	if out.String() != want {
 		t.Fatalf("%q", out.String())
 	}
@@ -84,7 +81,7 @@ func TestDrop(t *testing.T) {
 	if err := runDrop("-", "td-jp-1", strings.NewReader(deployment), &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "export ETCDCTL_ENDPOINTS='http://etcd-jp:2379'\n") || !strings.Contains(out.String(), "etcdctl role delete 'td-jp-1'\n") {
+	if !strings.Contains(out.String(), "etcdctl role delete 'td-jp-1'\n") {
 		t.Fatalf("%q", out.String())
 	}
 	for _, inst := range []string{"controller", "nope"} {
@@ -97,22 +94,9 @@ func TestDrop(t *testing.T) {
 	}
 }
 
-func TestRegionTimeoutFields(t *testing.T) {
-	in := strings.Replace(deployment, `"endpoints": ["http://etcd-tw:2379"]`,
-		`"endpoints": ["http://etcd-tw:2379"], "dial_timeout": "5s", "request_timeout": "2s", "stale_after": "15s"`, 1)
-	if err := run("-", "json", strings.NewReader(in), &bytes.Buffer{}); err != nil {
-		t.Fatal(err)
-	}
-	bad := strings.Replace(deployment, `"endpoints": ["http://etcd-tw:2379"]`,
-		`"endpoints": ["http://etcd-tw:2379"], "dial_timeout": "nope"`, 1)
-	if err := run("-", "json", strings.NewReader(bad), &bytes.Buffer{}); err == nil {
-		t.Fatal("bad duration accepted")
-	}
-}
-
 func TestRejects(t *testing.T) {
 	for name, in := range map[string]string{
-		"unknown field": `{"regions": {}, "instances": {}, "planes": {}, "extra": 1}`,
+		"unknown field": `{"endpoints": [], "instances": {}, "planes": {}, "extra": 1}`,
 		"no plane":      strings.Replace(deployment, `"md-tw-1": "md", `, "", 1),
 		"not json":      `{`,
 	} {

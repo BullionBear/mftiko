@@ -8,12 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,22 +23,21 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
-// Server is one API process: a mirror per regional cluster and the HTTP listener (E10-D024–E10-D029).
+// Server is one API process: a mirror of the store and the HTTP listener (E10-D024–E10-D029).
 type Server struct {
-	cfg      Config
-	cl       *state.Clusters
-	clusters []*cluster
-	byName   map[string]*cluster
-	http     *http.Server
-	ln       net.Listener
-	web      *os.Root
-	api      http.Handler
-	apiOnce  sync.Once
-	audit    *auditor
-	apiWG    sync.WaitGroup
-	log      zerolog.Logger
-	now      func() time.Time
-	ids      func() io.Reader // the random source of one id allocation: crypto/rand; tests replace it
+	cfg     Config
+	st      *state.Store
+	mirror  atomic.Pointer[state.Mirror] // the whole keyspace (store.go)
+	http    *http.Server
+	ln      net.Listener
+	web     *os.Root
+	api     http.Handler
+	apiOnce sync.Once
+	audit   *auditor
+	apiWG   sync.WaitGroup
+	log     zerolog.Logger
+	now     func() time.Time
+	ids     func() io.Reader // the random source of one id allocation: crypto/rand; tests replace it
 
 	draining  atomic.Bool
 	drainOnce sync.Once
@@ -86,9 +83,10 @@ type Server struct {
 	reconcilePasses atomic.Uint64
 
 	mu     sync.Mutex
-	logged string // last unavailable_regions logged, joined
+	logged string        // last unavailable_regions logged, joined
+	bell   chan struct{} // closed at the mirror's next change; nil while nobody waits
 
-	// agents remembers the last AgentRecord seen while its region was available (E10-D096).
+	// agents remembers the last AgentRecord seen while the store was available (E10-D096).
 	// Session logs do not read it. They use the live AgentRecord on the election lease (E14-D015).
 	agents agentMemory
 
@@ -99,13 +97,7 @@ type Server struct {
 	logWait func(ctx context.Context, d time.Duration) error
 }
 
-// cluster is one region's mirror of the whole keyspace.
-type cluster struct {
-	name   string
-	mirror atomic.Pointer[state.Mirror]
-}
-
-// Run validates cfg, dials every region and serves until ctx is cancelled. Cancellation is the shutdown path:
+// Run validates cfg, dials the store and serves until ctx is cancelled. Cancellation is the shutdown path:
 // readiness turns 503, the listener stops accepting, in-flight requests get shutdown_timeout, and Run returns
 // nil so the process can exit 0 (E10-D027). A failure before the process is serving returns an error.
 func Run(ctx context.Context, cfg Config) error {
@@ -128,13 +120,13 @@ func start(cfg Config) (*Server, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	cl, err := state.NewClusters(cfg.Topology, nil, state.AuthDial(state.UserAPI, cfg.EtcdPassword))
+	st, err := state.NewStore(cfg.Topology, state.AuthDial(state.UserAPI, cfg.EtcdPassword))
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		cfg: cfg, cl: cl, byName: map[string]*cluster{}, log: cfg.Log, now: cfg.Now,
+		cfg: cfg, st: st, log: cfg.Log, now: cfg.Now,
 		ids: defaultIDs,
 		ctx: ctx, cancel: cancel,
 		logClient: newLogClient(),
@@ -152,11 +144,6 @@ func start(cfg Config) (*Server, error) {
 	}
 	if s.maxBackoff < s.minBackoff {
 		s.maxBackoff = s.minBackoff
-	}
-	for _, name := range slices.Sorted(maps.Keys(cfg.Topology.Regions)) {
-		c := &cluster{name: name}
-		s.clusters = append(s.clusters, c)
-		s.byName[name] = c
 	}
 	if cfg.WebDir != "" {
 		root, err := os.OpenRoot(cfg.WebDir)
@@ -181,11 +168,8 @@ func start(cfg Config) (*Server, error) {
 	s.reconcileKick = make(chan struct{}, 1)
 	s.pubs = map[string]*pubkeySlot{}
 	s.pubChanged = map[string]uint64{}
-	for _, c := range s.clusters {
-		s.wg.Add(2)
-		go s.runMirror(c)
-		go s.runPubkeyMirror(c)
-	}
+	s.wg.Add(1)
+	go s.runMirror()
 	s.wg.Add(1)
 	go s.runReconcile()
 	s.wg.Add(1)
@@ -201,7 +185,7 @@ func start(cfg Config) (*Server, error) {
 		ErrorLog: log.New(logWriter{s.log}, "", 0),
 	}
 	s.log.Info().Str("addr", ln.Addr().String()).Bool("tls", cfg.TLSCert != "").Str("web", cfg.WebDir).
-		Strs("regions", regionNames(s.clusters)).Msg("listen")
+		Strs("regions", cfg.Topology.Regions()).Msg("listen")
 	// A short grace does not stop startup. The API cannot read the agent's -linger (E21-D058).
 	warnShortReplicaGrace(s.log, s.cfg.replicaGrace())
 	return s, nil
@@ -212,14 +196,6 @@ func defaultIDs() io.Reader { return rand.Reader }
 
 func fmtWeb(err error) error {
 	return errors.New("-web: " + err.Error())
-}
-
-func regionNames(cs []*cluster) []string {
-	out := make([]string, len(cs))
-	for i, c := range cs {
-		out[i] = c.name
-	}
-	return out
 }
 
 func (s *Server) serve(ctx context.Context) error {
@@ -279,8 +255,8 @@ func (s *Server) stop() {
 			s.audit.shutdown(ctx)
 			cancel()
 		}
-		if s.cl != nil {
-			s.cl.Close()
+		if s.st != nil {
+			s.st.Close()
 		}
 		s.wg.Wait()
 		if s.web != nil {
@@ -371,14 +347,8 @@ func (s *Server) readyz(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) readiness(now time.Time) (readyBody, int) {
-	names := make([]string, len(s.clusters))
-	snaps := make([]regionSnap, len(s.clusters))
-	for i, c := range s.clusters {
-		names[i] = c.name
-		view, contact, synced := c.observe()
-		snaps[i] = regionSnap{name: c.name, synced: synced, contact: contact, rev: view.Rev}
-	}
-	return readyStatus(names, snaps, now, s.cfg.UnavailableAfter, s.draining.Load())
+	_, snap := s.observe()
+	return readyStatus(s.cfg.Topology.Regions(), snap, now, s.cfg.UnavailableAfter, s.draining.Load())
 }
 
 func (s *Server) note(unavail []string) {
@@ -394,118 +364,6 @@ func (s *Server) note(unavail []string) {
 		ev = s.log.Warn()
 	}
 	ev.Strs("unavailable_regions", unavail).Msg("regions")
-}
-
-func (c *cluster) observe() (state.View, time.Time, bool) {
-	m := c.mirror.Load()
-	if m == nil {
-		return state.View{}, time.Time{}, false
-	}
-	synced := false
-	select {
-	case <-m.Synced():
-		synced = true
-	default:
-	}
-	return m.Snapshot(), m.LastContact(), synced
-}
-
-// snapshot is the region's copy, and whether the first list has finished. Tests use it.
-func (s *Server) snapshot(region string) (state.View, bool) {
-	c := s.byName[region]
-	if c == nil {
-		return state.View{}, false
-	}
-	view, _, synced := c.observe()
-	return view, synced
-}
-
-func (s *Server) runMirror(c *cluster) {
-	defer s.wg.Done()
-	bo := s.minBackoff
-	for {
-		if s.stopped() {
-			return
-		}
-		r, err := s.dial(c.name)
-		if s.stopped() {
-			return
-		}
-		if err != nil {
-			s.log.Warn().Err(err).Str("region", c.name).Msg("mirror dial")
-			if !s.sleep(bo) {
-				return
-			}
-			bo = min(bo*2, s.maxBackoff)
-			continue
-		}
-		opt := s.cfg.Mirror
-		l := s.log.With().Str("region", c.name).Logger()
-		opt.Log = &l
-		m, err := state.NewMirror(r, keyPrefix, opt)
-		if err != nil {
-			s.log.Error().Err(err).Str("region", c.name).Msg("mirror")
-			return
-		}
-		c.mirror.Store(m)
-		watchCtx, watchCancel := context.WithCancel(s.ctx)
-		s.wg.Add(1)
-		go s.watchMirror(watchCtx, m)
-		err = m.Run(s.ctx)
-		watchCancel()
-		if s.stopped() {
-			return
-		}
-		s.log.Warn().Err(err).Str("region", c.name).Msg("mirror stopped")
-		if !s.sleep(bo) {
-			return
-		}
-		bo = min(bo*2, s.maxBackoff)
-	}
-}
-
-// dial waits for the region's client, or for shutdown. Reader's own timeout does not
-// follow this process's context; waiting for it on the way out would hold SIGTERM past
-// the drain limit (E10-D027). The dial keeps running until it finishes, and Clusters.Close
-// drops a client that arrives after shutdown.
-// dialRequest is dial that also returns when ctx is canceled, so a client disconnect
-// does not leave an SSE handler blocked in Clusters.Reader (E10-D027, E10-D094).
-func (s *Server) dialRequest(ctx context.Context, region string) (state.Reader, error) {
-	type result struct {
-		r   state.Reader
-		err error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		r, err := s.cl.Reader(region)
-		ch <- result{r, err}
-	}()
-	select {
-	case <-s.ctx.Done():
-		return nil, s.ctx.Err()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case res := <-ch:
-		return res.r, res.err
-	}
-}
-
-func (s *Server) dial(region string) (state.Reader, error) {
-	type result struct {
-		r   state.Reader
-		err error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		r, err := s.cl.Reader(region)
-		ch <- result{r, err}
-	}()
-	select {
-	case <-s.ctx.Done():
-		return nil, s.ctx.Err()
-	case res := <-ch:
-		return res.r, res.err
-	}
 }
 
 func (s *Server) stopped() bool {

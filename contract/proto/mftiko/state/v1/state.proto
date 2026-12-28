@@ -91,7 +91,7 @@ message DemandEntry {
     mftiko.session.v1.SelectorDecl selector = 2;
     int64 api_id = 3;
   }
-  int64 spec_revision = 10; // 推導自哪一版 session spec；只供除錯，可能來自另一個 cluster，不做比較
+  int64 spec_revision = 10; // 推導自哪一版 session spec；只供除錯，不做比較
   repeated uint32 algo_ids = 11; // 只有帳號項目：同 AccountDecl.algo_ids。TD agent 不讀它（E06-D016）
   mftiko.session.v1.SourceDecl source = 12; // 只有 feed 項目：FeedDecl.source 指名的宣告，從 spec 原樣抄。不設 = 內建（E24-D003）
 }

@@ -10,7 +10,7 @@ import (
 // The API's scope (W10, E10-D042): specs and accounts to put, statuses only to delete (E10-D040), nothing of an agent's
 // or the controller's. Checked before any I/O.
 func TestAPIScope(t *testing.T) {
-	topo := twoRegions()
+	topo := someInstances()
 	spec := SessionSpecKey("sts-tw-1", "a1b2c3")
 	status := SessionStatusKey("sts-tw-1", "a1b2c3")
 	acct := AccountKey("td-jp-1", 42)
@@ -29,7 +29,7 @@ func TestAPIScope(t *testing.T) {
 		{"put retirement", put(RetiredKey("sts-tw-1"))},
 	}
 	for _, c := range allowed {
-		if _, err := routeTxn(topo, apiScope{}, nil, []clientv3.Op{c.op}, nil); err != nil {
+		if err := checkTxn(topo, apiScope{}, nil, []clientv3.Op{c.op}, nil); err != nil {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}
@@ -51,22 +51,22 @@ func TestAPIScope(t *testing.T) {
 		{"delete the whole sts subtree", del(instPrefix(PlaneSTS, "sts-tw-1"), clientv3.WithPrefix())},
 		{"delete retirement", del(RetiredKey("sts-tw-1"))},
 	}
-	// A range on the retirement key is not a key the router can place (E12-D033).
-	if _, err := routeTxn(topo, apiScope{}, nil, []clientv3.Op{del(RetiredKey("sts-tw-1"), clientv3.WithPrefix())}, nil); !errors.Is(err, ErrBadKey) {
+	// A range on the retirement key is refused (E12-D033).
+	if err := checkTxn(topo, apiScope{}, nil, []clientv3.Op{del(RetiredKey("sts-tw-1"), clientv3.WithPrefix())}, nil); !errors.Is(err, ErrBadKey) {
 		t.Errorf("delete retirement by prefix: %v, want ErrBadKey", err)
 	}
 	for _, c := range refused {
-		if _, err := routeTxn(topo, apiScope{}, nil, []clientv3.Op{c.op}, nil); !errors.Is(err, ErrNotWriter) {
+		if err := checkTxn(topo, apiScope{}, nil, []clientv3.Op{c.op}, nil); !errors.Is(err, ErrNotWriter) {
 			t.Errorf("%s: %v, want ErrNotWriter", c.name, err)
 		}
 	}
-	// A spec in TW and an account in JP cannot share a txn.
-	if _, err := routeTxn(topo, apiScope{}, nil, []clientv3.Op{put(spec), put(acct)}, nil); !errors.Is(err, ErrCrossCluster) {
-		t.Errorf("cross-cluster: %v", err)
+	// A spec and an account of another region may share a txn: there is one store (E25-D002).
+	if err := checkTxn(topo, apiScope{}, nil, []clientv3.Op{put(spec), put(acct)}, nil); err != nil {
+		t.Errorf("two regions: %v", err)
 	}
-	// Compares may read any key of the cluster.
+	// Compares may read any key.
 	cmp := clientv3.Compare(clientv3.ModRevision(status), "=", 3)
-	if _, err := routeTxn(topo, apiScope{}, []clientv3.Cmp{cmp}, []clientv3.Op{del(spec), del(status)}, nil); err != nil {
+	if err := checkTxn(topo, apiScope{}, []clientv3.Cmp{cmp}, []clientv3.Op{del(spec), del(status)}, nil); err != nil {
 		t.Errorf("delete spec and status on a status compare: %v", err)
 	}
 }
@@ -75,8 +75,8 @@ func TestAPIScope(t *testing.T) {
 // by the scope even though etcd would take it (E10-D040).
 func TestAPIWriterTxn(t *testing.T) {
 	ctx := testCtx(t)
-	_, topo := singleRegion(t, "sts-tw-1", "td-tw-1")
-	w := newClusters(t, topo, nil, as(t, topo, UserAPI)).APIWriter()
+	_, topo := onShared(t, "sts-tw-1", "td-tw-1")
+	w := newStore(t, topo, as(t, topo, UserAPI)).APIWriter()
 	key := SessionSpecKey("sts-tw-1", "a1b2c3")
 	create := func(val string) (*clientv3.TxnResponse, error) {
 		return w.Txn(ctx, []clientv3.Cmp{clientv3.Compare(clientv3.CreateRevision(key), "=", 0)},
@@ -104,8 +104,8 @@ func TestAPIWriterTxn(t *testing.T) {
 
 func TestAPIRetireTxn(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "sts-tw-1")
-	w := newClusters(t, topo, nil, as(t, topo, UserAPI)).APIWriter()
+	s, topo := onShared(t, "sts-tw-1")
+	w := newStore(t, topo, as(t, topo, UserAPI)).APIWriter()
 	agent := AgentKey(PlaneSTS, "sts-tw-1")
 	key := RetiredKey("sts-tw-1")
 	raw := s.Client(t)

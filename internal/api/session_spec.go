@@ -162,7 +162,7 @@ func (s *Server) buildSessionSpec(ctx context.Context, req apiv1.SessionCreate) 
 	if err := s.fillSources(ctx, req, spec, &fields); err != nil || len(fields) > 0 {
 		return nil, fields, err
 	}
-	if _, err := s.availableViews(req.StsInstance); err != nil {
+	if _, err := s.availableView(); err != nil {
 		return nil, nil, err
 	}
 	if err := s.fillAccounts(ctx, req, spec, &fields); err != nil || len(fields) > 0 {
@@ -588,9 +588,9 @@ func (s *Server) fillAccounts(ctx context.Context, req apiv1.SessionCreate, spec
 	return nil
 }
 
-// algoOverlap is the best-effort check against the mirrors (E10-D012). except is a session being
-// replayed, so its own algos are not a conflict. A region that is down is skipped.
-func algoOverlap(views map[string]state.View, spec *sessionv1.SessionSpec, except string) error {
+// algoOverlap is the best-effort check against the mirror (E10-D012). except is a session being
+// replayed, so its own algos are not a conflict.
+func algoOverlap(view state.View, spec *sessionv1.SessionSpec, except string) error {
 	want := map[algoUse]struct{}{}
 	for _, a := range spec.GetAccounts() {
 		for _, id := range a.GetAlgoIds() {
@@ -600,34 +600,32 @@ func algoOverlap(views map[string]state.View, spec *sessionv1.SessionSpec, excep
 	if len(want) == 0 {
 		return nil
 	}
-	for _, view := range views {
-		for key, entry := range view.Entries {
-			p, inst, err := state.Owner(key)
-			if err != nil || p != state.PlaneSTS || key != state.SessionSpecKey(inst, sessionIDOfSpec(key, inst)) {
-				continue
-			}
-			id := sessionIDOfSpec(key, inst)
-			if id == "" || id == except {
-				continue
-			}
-			// A retired STS instance cannot write a terminal status (W1). The
-			// retirement key, present in this same region mirror, releases the
-			// algo (E12-D034). Without the key the check is unchanged.
-			if _, retired := view.Entries[state.RetiredKey(inst)]; retired {
-				continue
-			}
-			var other sessionv1.SessionSpec
-			if proto.Unmarshal(entry.Value, &other) != nil {
-				continue
-			}
-			if sessionTerminal(statusOf(view, inst, id)) {
-				continue
-			}
-			for _, a := range other.GetAccounts() {
-				for _, algo := range a.GetAlgoIds() {
-					if _, ok := want[algoUse{api: a.GetApiId(), algo: algo}]; ok {
-						return errAlgoOverlap
-					}
+	for key, entry := range view.Entries {
+		p, inst, err := state.Owner(key)
+		if err != nil || p != state.PlaneSTS || key != state.SessionSpecKey(inst, sessionIDOfSpec(key, inst)) {
+			continue
+		}
+		id := sessionIDOfSpec(key, inst)
+		if id == "" || id == except {
+			continue
+		}
+		// A retired STS instance cannot write a terminal status (W1). The
+		// retirement key, present in the same view, releases the
+		// algo (E12-D034). Without the key the check is unchanged.
+		if _, retired := view.Entries[state.RetiredKey(inst)]; retired {
+			continue
+		}
+		var other sessionv1.SessionSpec
+		if proto.Unmarshal(entry.Value, &other) != nil {
+			continue
+		}
+		if sessionTerminal(statusOf(view, inst, id)) {
+			continue
+		}
+		for _, a := range other.GetAccounts() {
+			for _, algo := range a.GetAlgoIds() {
+				if _, ok := want[algoUse{api: a.GetApiId(), algo: algo}]; ok {
+					return errAlgoOverlap
 				}
 			}
 		}

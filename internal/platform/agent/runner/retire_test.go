@@ -14,16 +14,16 @@ func TestConnectRefusesRetiredName(t *testing.T) {
 	s := etcdtest.Start(t)
 	const inst = "sts-tw-1"
 	topo := state.Topology{
-		Regions:   map[string]state.Region{"tw": {Endpoints: s.Endpoints()}},
+		Endpoints: s.Endpoints(),
 		Instances: map[string]string{state.ControllerInstance: "tw", inst: "tw"},
 	}
 	planes := map[string]state.Plane{inst: state.PlaneSTS}
-	tables, err := state.AuthTables(topo, planes)
+	roles, err := state.AuthRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := s.Client(t)
-	if err := state.EnsureAuth(ctx, root, tables["tw"], etcdtest.Password); err != nil {
+	if err := state.EnsureAuth(ctx, root, roles, etcdtest.Password); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := root.Put(ctx, state.RetiredKey(inst), inst); err != nil {
@@ -49,16 +49,16 @@ func TestConnectTreatsDeniedRetirementReadAsAbsent(t *testing.T) {
 	s := etcdtest.Start(t)
 	const inst = "sts-tw-1"
 	topo := state.Topology{
-		Regions:   map[string]state.Region{"tw": {Endpoints: s.Endpoints()}},
+		Endpoints: s.Endpoints(),
 		Instances: map[string]string{state.ControllerInstance: "tw", inst: "tw"},
 	}
 	planes := map[string]state.Plane{inst: state.PlaneSTS}
-	tables, err := state.AuthTables(topo, planes)
+	roles, err := state.AuthRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := s.Client(t)
-	if err := state.EnsureAuth(ctx, root, tables["tw"], etcdtest.Password); err != nil {
+	if err := state.EnsureAuth(ctx, root, roles, etcdtest.Password); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := root.RoleRevokePermission(ctx, inst, state.RetiredKey(inst), ""); err != nil {

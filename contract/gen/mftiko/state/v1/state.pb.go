@@ -625,7 +625,7 @@ type DemandEntry struct {
 	//	*DemandEntry_Selector
 	//	*DemandEntry_ApiId
 	Target        isDemandEntry_Target `protobuf_oneof:"target"`
-	SpecRevision  int64                `protobuf:"varint,10,opt,name=spec_revision,json=specRevision,proto3" json:"spec_revision,omitempty"` // 推導自哪一版 session spec；只供除錯，可能來自另一個 cluster，不做比較
+	SpecRevision  int64                `protobuf:"varint,10,opt,name=spec_revision,json=specRevision,proto3" json:"spec_revision,omitempty"` // 推導自哪一版 session spec；只供除錯，不做比較
 	AlgoIds       []uint32             `protobuf:"varint,11,rep,packed,name=algo_ids,json=algoIds,proto3" json:"algo_ids,omitempty"`         // 只有帳號項目：同 AccountDecl.algo_ids。TD agent 不讀它（E06-D016）
 	Source        *v11.SourceDecl      `protobuf:"bytes,12,opt,name=source,proto3" json:"source,omitempty"`                                  // 只有 feed 項目：FeedDecl.source 指名的宣告，從 spec 原樣抄。不設 = 內建（E24-D003）
 	unknownFields protoimpl.UnknownFields

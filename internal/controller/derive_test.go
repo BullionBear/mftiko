@@ -20,28 +20,19 @@ const (
 
 var deriveNow = time.Unix(1_700_000_000, 0)
 
-func places() map[string]controller.Placement {
-	return map[string]controller.Placement{
-		"sts-tw-1": {Plane: "sts", Region: "tw"},
-		"md-tw-1":  {Plane: "md", Region: "tw"},
-		"md-jp-1":  {Plane: "md", Region: "jp"},
-		"td-tw-1":  {Plane: "td", Region: "tw"},
-		"td-jp-1":  {Plane: "td", Region: "jp"},
+func places() map[string]string {
+	return map[string]string{
+		"sts-tw-1": "sts",
+		"md-tw-1":  "md",
+		"md-jp-1":  "md",
+		"td-tw-1":  "td",
+		"td-jp-1":  "td",
 	}
 }
 
-func openView(regions ...string) controller.View {
-	v := controller.View{
-		Regions:  map[string]controller.Region{},
-		Sessions: map[string]controller.Session{},
-		Demands:  map[string]controller.Demand{},
-		Acks:     map[string]controller.Ack{},
-		Workers:  map[string]controller.Worker{},
-		Agents:   map[string]controller.Agent{},
-	}
-	for _, r := range regions {
-		v.Regions[r] = controller.Region{Rev: 1, Synced: true}
-	}
+func openView() controller.View {
+	v := controller.Assemble(nil)
+	v.Rev, v.Synced = 1, true
 	return v
 }
 
@@ -66,9 +57,9 @@ func sampleSpec() *sessionv1.SessionSpec {
 }
 
 func runningSession(spec *sessionv1.SessionSpec) (controller.View, controller.Session) {
-	v := openView("tw", "jp")
+	v := openView()
 	sess := controller.Session{
-		ID: sessID, Instance: stsInst, Region: "tw",
+		ID: sessID, Instance: stsInst,
 		Spec: spec, SpecRev: specRev,
 	}
 	v.Sessions[controller.SessionRef(stsInst, sessID)] = sess
@@ -327,7 +318,7 @@ func TestDeriveEndedWritesNothing(t *testing.T) {
 	}
 }
 
-func TestDeriveSkipsTerminalStaleAndUnspecified(t *testing.T) {
+func TestDeriveSkipsTerminalAndUnspecified(t *testing.T) {
 	spec := sampleSpec()
 	v, sess := runningSession(spec)
 	sess.Status = &statev1.SessionStatus{Phase: statev1.Phase_PHASE_DONE}
@@ -336,59 +327,10 @@ func TestDeriveSkipsTerminalStaleAndUnspecified(t *testing.T) {
 		t.Fatalf("terminal %+v", plan.Writes)
 	}
 
-	v, sess = runningSession(spec)
-	tw := v.Regions["tw"]
-	tw.Stale = true
-	v.Regions["tw"] = tw
-	if plan := controller.Derive(v, places(), deriveNow); len(plan.Writes) != 0 {
-		t.Fatalf("stale spec region %+v", plan.Writes)
-	}
-
 	spec.DesiredState = sessionv1.DesiredState_DESIRED_STATE_UNSPECIFIED
 	v, _ = runningSession(spec)
 	if plan := controller.Derive(v, places(), deriveNow); len(plan.Writes) != 0 || len(plan.Drifts) != 0 {
 		t.Fatalf("unspecified %+v", plan)
-	}
-}
-
-func TestDeriveSkipsClosedProviderRegion(t *testing.T) {
-	spec := sampleSpec()
-	spec.Accounts[0].TdInstance = "td-tw-1"
-	v, sess := runningSession(spec)
-	jp := v.Regions["jp"]
-	jp.Synced = false
-	jp.Stale = true
-	v.Regions["jp"] = jp
-	plan := controller.Derive(v, places(), deriveNow)
-	got := byKey(t, plan)
-	feedKey := state.MDDemandKey("md-jp-1", sessID, "feed/trade.BinanceUM_Perp_BTCUSDT")
-	if _, ok := got[feedKey]; ok {
-		t.Fatal("wrote into a region that is not synced")
-	}
-	sessKey := state.SessionDemandKey(stsInst, sessID)
-	if asSession(t, got[sessKey]).GetBindings()[0].GetFeed() != "trade.BinanceUM_Perp_BTCUSDT" {
-		t.Fatal("binding dropped with the closed region")
-	}
-	if _, ok := got[state.MDDemandKey("md-tw-1", sessID, "select/near")]; !ok {
-		t.Fatal("open region was skipped")
-	}
-	if _, ok := got[state.TDDemandKey("td-tw-1", sessID, 7)]; !ok {
-		t.Fatal("td in the open region was skipped")
-	}
-
-	for _, w := range plan.Writes {
-		if m, ok := w.Value.(*statev1.SessionDemand); ok {
-			sess.Demand = m
-		} else if m, ok := w.Value.(*statev1.DemandEntry); ok {
-			v.Demands[w.Key] = controller.Demand{Key: w.Key, Value: m}
-		}
-	}
-	v.Sessions[controller.SessionRef(stsInst, sessID)] = sess
-	v.Regions["jp"] = controller.Region{Rev: 2, Synced: true}
-	again := controller.Derive(v, places(), deriveNow.Add(time.Second))
-	got = byKey(t, again)
-	if len(got) != 1 || asEntry(t, got[feedKey]).GetFeed() != "trade.BinanceUM_Perp_BTCUSDT" {
-		t.Fatalf("after open: %v", keysOf(got))
 	}
 }
 

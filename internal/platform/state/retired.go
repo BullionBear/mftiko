@@ -10,22 +10,21 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// InstanceRetired reports whether inst's home region holds /retired/{inst} (E12-D036).
+// InstanceRetired reports whether the store holds /retired/{inst} (E12-D036).
 //
 // A permission-denied read means this process's role was granted before that key existed.
 // EnsureAuth only adds grants, so an upgraded agent on a cluster that has not had the new
 // table applied cannot see the marker. Treating that as retired would stop every agent
 // until the table is applied. The read is therefore "not retired", and campaign proceeds.
 // Any other read error is returned: the agent must not register while it cannot tell.
-func InstanceRetired(ctx context.Context, cl *Clusters, inst string) (bool, error) {
-	if cl == nil {
-		return false, fmt.Errorf("state: retired %s: nil clusters", inst)
+func InstanceRetired(ctx context.Context, st *Store, inst string) (bool, error) {
+	if st == nil {
+		return false, fmt.Errorf("state: retired %s: nil store", inst)
 	}
-	region, err := cl.topo.RegionOf(inst)
-	if err != nil {
+	if _, err := st.topo.RegionOf(inst); err != nil {
 		return false, err
 	}
-	cli, err := cl.client(ctx, region)
+	cli, err := st.client(ctx)
 	if err != nil {
 		return false, err
 	}

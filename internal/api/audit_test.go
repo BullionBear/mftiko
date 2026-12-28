@@ -518,19 +518,16 @@ func TestAuditShutdownAbandonsHeldInsert(t *testing.T) {
 }
 
 func TestReadyIgnoresPostgres(t *testing.T) {
-	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw")
+	server := etcdtest.Start(t)
 	topo := state.Topology{
-		Regions: map[string]state.Region{
-			"tw": {Endpoints: servers["tw"].Endpoints()},
-		},
+		Endpoints: server.Endpoints(),
 		Instances: map[string]string{
 			state.ControllerInstance: "tw",
 			"md-tw-1":                "tw",
 		},
 	}
 	planes := map[string]state.Plane{"md-tw-1": state.PlaneMD}
-	applyAuth(t, ctx, topo, planes, servers)
+	applyAuth(t, topo, planes, server)
 	buf := &lockedBuf{}
 	dep, err := json.Marshal(deployment{Topology: topo, Planes: planes})
 	if err != nil {

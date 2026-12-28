@@ -93,7 +93,7 @@ func TestAccountWorker(t *testing.T) {
 	f.project(t, a.ApiId, inst)
 	check("session create", f.v1, params)
 
-	if _, err := f.env.servers["jp"].Client(t).Delete(t.Context(), key); err != nil {
+	if _, err := f.env.server.Client(t).Delete(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
 	f.srv.reconcileOnce(t.Context())
@@ -104,7 +104,7 @@ func TestAccountWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := f.stored(t, inst, a.ApiId).GetSealedCredentials()
-	if _, err := f.env.servers["jp"].Client(t).Put(t.Context(), state.PubkeyKey(inst), k.Public().String()); err != nil {
+	if _, err := f.env.server.Client(t).Put(t.Context(), state.PubkeyKey(inst), k.Public().String()); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 15*time.Second, "the credentials sealed to the new key", func() error {
@@ -142,7 +142,7 @@ func TestAccountWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := f.env.get(t, "jp", key); string(got.Value) != string(want) {
+	if got := f.env.get(t, key); string(got.Value) != string(want) {
 		t.Fatalf("an account without a worker is %x, want %x", got.Value, want)
 	}
 }

@@ -143,24 +143,20 @@ type Config struct {
 	Log        zerolog.Logger
 }
 
-// Run is the agent's main: connect to its own region and win the term, mirror its demand, and run the skeleton
+// Run is the agent's main: connect to the store and win the term, mirror its demand, and run the skeleton
 // until the term ends (runner.ErrTermEnded) or ctx is done. The shims and their workers outlive it (E01-D002).
 func Run(ctx context.Context, cfg Config) error {
-	cl, term, err := runner.Connect(ctx, cfg.Topology, cfg.Plane, cfg.Instance, cfg.Dial, cfg.Term)
+	store, term, err := runner.Connect(ctx, cfg.Topology, cfg.Plane, cfg.Instance, cfg.Dial, cfg.Term)
 	if err != nil {
 		return err
 	}
-	defer cl.Close()
+	defer store.Close()
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		term.Close(cctx) //nolint:errcheck // the record goes with the session either way
 		cancel()
 	}()
-	home, err := runner.Home(cl, cfg.Instance)
-	if err != nil {
-		return err
-	}
-	reader, err := cl.Reader(home)
+	reader, err := store.Reader(ctx)
 	if err != nil {
 		return err
 	}

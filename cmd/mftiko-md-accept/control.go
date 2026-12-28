@@ -30,12 +30,12 @@ const region = "accept"
 
 func topology() state.Topology {
 	return state.Topology{
-		Regions:   map[string]state.Region{region: {Endpoints: []string{*etcdURL}}},
+		Endpoints: []string{*etcdURL},
 		Instances: map[string]string{*instance: region, state.ControllerInstance: region},
 	}
 }
 
-// setup gives the instance its etcd role and user (state.AuthTables), adds root, and turns auth
+// setup gives the instance its etcd role and user (state.AuthRoles), adds root, and turns auth
 // on, so the agent runs under the same RBAC as in a deployment. Running it again changes nothing.
 // It writes the topology md-agent reads.
 func setup() error {
@@ -51,11 +51,11 @@ func setup() error {
 		return err
 	}
 	defer c.Close()
-	tables, err := state.AuthTables(topology(), map[string]state.Plane{*instance: state.PlaneMD})
+	roles, err := state.AuthRoles(topology(), map[string]state.Plane{*instance: state.PlaneMD})
 	if err != nil {
 		return err
 	}
-	if err := state.EnsureAuth(ctx, c, tables[region], func(string) string { return *password }); err != nil {
+	if err := state.EnsureAuth(ctx, c, roles, func(string) string { return *password }); err != nil {
 		return err
 	}
 	if u, err := c.UserGet(ctx, "root"); err != nil {

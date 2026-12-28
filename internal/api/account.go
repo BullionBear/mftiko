@@ -71,14 +71,14 @@ func (s *Server) ListAccounts(w http.ResponseWriter, r *http.Request, params api
 		writeFields(w, fields)
 		return
 	}
-	views, unavail := s.regionViews()
-	fresh := s.freshness(views, unavail)
+	rd := s.read()
+	fresh := s.freshness(rd)
 	rows, err := s.listAccounts(r.Context(), flagBool(params.IncludeDeleted), afterID, limit+1)
 	if err != nil {
 		s.writeAccountErr(w, err)
 		return
 	}
-	refs := referencesOf(views)
+	refs := referencesOf(rd.view)
 	var next *string
 	if len(rows) > limit {
 		rows = rows[:limit]
@@ -186,8 +186,8 @@ func (s *Server) GetAccount(w http.ResponseWriter, r *http.Request, apiID apiv1.
 		s.writeAccountErr(w, errNotFound)
 		return
 	}
-	views, _ := s.regionViews()
-	writeJSON(w, http.StatusOK, accountJSON(row, referencesOf(views)[row.ID]))
+	view := s.read().view
+	writeJSON(w, http.StatusOK, accountJSON(row, referencesOf(view)[row.ID]))
 }
 
 func (s *Server) UpdateAccount(w http.ResponseWriter, r *http.Request, apiID apiv1.APIID) {
@@ -313,8 +313,8 @@ func (s *Server) UpdateAccount(w http.ResponseWriter, r *http.Request, apiID api
 		}
 	}
 	s.decorate(&stored)
-	views, _ := s.regionViews()
-	writeJSON(w, http.StatusOK, accountJSON(stored, referencesOf(views)[stored.ID]))
+	view := s.read().view
+	writeJSON(w, http.StatusOK, accountJSON(stored, referencesOf(view)[stored.ID]))
 }
 
 func (s *Server) DeleteAccount(w http.ResponseWriter, r *http.Request, apiID apiv1.APIID, params apiv1.DeleteAccountParams) {
@@ -331,8 +331,8 @@ func (s *Server) DeleteAccount(w http.ResponseWriter, r *http.Request, apiID api
 		s.writeAccountErr(w, errNotFound)
 		return
 	}
-	views, _ := s.regionViews()
-	if len(referencesOf(views)[cur.ID]) > 0 {
+	view := s.read().view
+	if len(referencesOf(view)[cur.ID]) > 0 {
 		s.writeAccountErr(w, errReferenced)
 		return
 	}
@@ -501,87 +501,56 @@ func (s *Server) kindByName(name string) (Kind, bool) {
 // classifyInstance is the topology half of E10-D065: a name, in the deployment, on the TD plane.
 // path is the field the caller is checking, for example /accounts/0/td_instance.
 // The public-key half is pubkeyFor.
-func (s *Server) classifyInstance(path, name string) (region string, ok bool, fields []apiv1.FieldError) {
+func (s *Server) classifyInstance(path, name string) (ok bool, fields []apiv1.FieldError) {
 	if !instanceNameRe.MatchString(name) {
-		return "", false, []apiv1.FieldError{{Path: path, Reason: "is not an instance name"}}
+		return false, []apiv1.FieldError{{Path: path, Reason: "is not an instance name"}}
 	}
-	region, err := s.cfg.Topology.RegionOf(name)
-	if err != nil {
-		return "", false, []apiv1.FieldError{{Path: path, Reason: "is not in the topology"}}
+	if _, err := s.cfg.Topology.RegionOf(name); err != nil {
+		return false, []apiv1.FieldError{{Path: path, Reason: "is not in the topology"}}
 	}
 	if s.cfg.Planes[name] != state.PlaneTD {
-		return "", false, []apiv1.FieldError{{Path: path, Reason: "is not a td instance"}}
+		return false, []apiv1.FieldError{{Path: path, Reason: "is not a td instance"}}
 	}
-	return region, true, nil
+	return true, nil
 }
 
-func (s *Server) regionViews() (map[string]state.View, []string) {
-	now := s.now()
-	views := make(map[string]state.View, len(s.clusters))
-	var unavail []string
-	for _, c := range s.clusters {
-		view, contact, synced := c.observe()
-		if (regionSnap{synced: synced, contact: contact}).available(now, s.cfg.UnavailableAfter) {
-			views[c.name] = view
-		} else {
-			unavail = append(unavail, c.name)
-		}
+// freshness is E10-D014. unavailable_regions is empty, or every region while the store is unavailable (E25-D010).
+// controller_absent is set only when the store is available and holds no controller record.
+func (s *Server) freshness(rd reading) apiv1.Freshness {
+	if !rd.ok {
+		return apiv1.Freshness{UnavailableRegions: s.cfg.Topology.Regions()}
 	}
-	slices.Sort(unavail)
-	s.rememberAgents(views)
-	return views, unavail
-}
-
-// freshness is E10-D014. controller_absent is set only when the controller's home region is available
-// and its agent record is missing. A down home region is listed in unavailable_regions instead, and
-// the flag stays false.
-func (s *Server) freshness(views map[string]state.View, unavail []string) apiv1.Freshness {
-	return freshnessOf(s.cfg.Topology, views, unavail)
-}
-
-func freshnessOf(topo state.Topology, views map[string]state.View, unavail []string) apiv1.Freshness {
-	if unavail == nil {
-		unavail = []string{}
-	}
-	absent := false
-	if home, err := topo.RegionOf(state.ControllerInstance); err == nil {
-		if view, ok := views[home]; ok {
-			_, present := view.Entries[state.AgentKey(state.PlaneCtl, state.ControllerInstance)]
-			absent = !present
-		}
-	}
-	return apiv1.Freshness{UnavailableRegions: unavail, ControllerAbsent: absent}
+	_, present := rd.view.Entries[state.AgentKey(state.PlaneCtl, state.ControllerInstance)]
+	return apiv1.Freshness{UnavailableRegions: []string{}, ControllerAbsent: !present}
 }
 
 // referencesOf is E10-D011: a non-terminal spec that names the api_id. A missing or unreadable status
 // counts as non-terminal. An unreadable spec is skipped. Both are the replica's best effort.
-func referencesOf(views map[string]state.View) map[int64][]string {
+func referencesOf(view state.View) map[int64][]string {
 	out := map[int64][]string{}
-	for _, view := range views {
-		for key, e := range view.Entries {
-			inst, id, ok := specOf(key)
-			if !ok {
+	for key, e := range view.Entries {
+		inst, id, ok := specOf(key)
+		if !ok {
+			continue
+		}
+		var spec sessionv1.SessionSpec
+		if err := proto.Unmarshal(e.Value, &spec); err != nil {
+			continue
+		}
+		if terminalStatus(view, inst, id) {
+			continue
+		}
+		seen := map[int64]struct{}{}
+		for _, a := range spec.GetAccounts() {
+			apiID := a.GetApiId()
+			if apiID <= 0 {
 				continue
 			}
-			var spec sessionv1.SessionSpec
-			if err := proto.Unmarshal(e.Value, &spec); err != nil {
+			if _, dup := seen[apiID]; dup {
 				continue
 			}
-			if terminalStatus(view, inst, id) {
-				continue
-			}
-			seen := map[int64]struct{}{}
-			for _, a := range spec.GetAccounts() {
-				apiID := a.GetApiId()
-				if apiID <= 0 {
-					continue
-				}
-				if _, dup := seen[apiID]; dup {
-					continue
-				}
-				seen[apiID] = struct{}{}
-				out[apiID] = append(out[apiID], id)
-			}
+			seen[apiID] = struct{}{}
+			out[apiID] = append(out[apiID], id)
 		}
 	}
 	for id, refs := range out {

@@ -48,7 +48,7 @@ const (
 	DefaultTDReplicaGrace = 2 * tdDefaultLinger
 )
 
-// keyPrefix is the whole mftiko keyspace. The api role can read all of it, so one mirror per cluster watches
+// keyPrefix is the whole mftiko keyspace. The api role can read all of it, so one mirror watches
 // this prefix and nothing narrower (E10-D025, PROTOCOL §3.1).
 const keyPrefix = state.Root + "/"
 
@@ -427,7 +427,7 @@ func allowMatches(allow []string, repository string) bool {
 }
 
 func (c Config) validate() error {
-	if _, err := state.AuthTables(c.Topology, c.Planes); err != nil {
+	if _, err := state.AuthRoles(c.Topology, c.Planes); err != nil {
 		return err
 	}
 	if err := validateUsers(c.Users); err != nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -38,9 +37,8 @@ func testPlanes(topo Topology) map[string]Plane {
 	return planes
 }
 
-// testTables are the auth tables of a test topology: its agent instances, plus the controller (at home in the first
-// region if the topology has none) and the API server.
-func testTables(t *testing.T, topo Topology) map[string]AuthTable {
+// testRoles are the roles of a test topology: its agent instances, plus the controller and the API server.
+func testRoles(t *testing.T, topo Topology) []Role {
 	t.Helper()
 	topo = topo.clone()
 	planes := testPlanes(topo)
@@ -49,64 +47,60 @@ func testTables(t *testing.T, topo Topology) map[string]AuthTable {
 			delete(topo.Instances, inst)
 		}
 	}
-	if _, ok := topo.Instances[ControllerInstance]; !ok {
-		topo.Instances[ControllerInstance] = slices.Sorted(maps.Keys(topo.Regions))[0]
-	}
-	tables, err := AuthTables(topo, planes)
+	topo.Instances[ControllerInstance] = "tw"
+	roles, err := AuthRoles(topo, planes)
 	if err != nil {
-		t.Fatalf("AuthTables: %v", err)
+		t.Fatalf("AuthRoles: %v", err)
 	}
-	return tables
+	return roles
 }
 
 // authMu serialises EnsureAuth: tests that start several processes at once would otherwise race to add the same
 // role.
 var authMu sync.Mutex
 
-// as is the dial of a process authenticated as user, the way production dials (E1-08). Before dialling a region it
-// makes sure, as root, that the region's cluster has the users and roles of topo: every test runs under RBAC.
+// as is the dial of a process authenticated as user, the way production dials (E1-08). Before dialling it makes sure, as
+// root, that the store has the users and roles of topo: every test runs under RBAC.
 func as(t *testing.T, topo Topology, user string) DialFunc {
 	t.Helper()
-	tables := testTables(t, topo)
+	roles := testRoles(t, topo)
 	userDial := AuthDial(user, etcdtest.Password(user))
-	return func(region string, endpoints []string) (*clientv3.Client, error) {
-		root, err := AuthDial(UserRoot, etcdtest.RootPassword())(region, endpoints)
+	return func(endpoints []string) (*clientv3.Client, error) {
+		root, err := AuthDial(UserRoot, etcdtest.RootPassword())(endpoints)
 		if err != nil {
 			return nil, err
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		authMu.Lock()
-		err = EnsureAuth(ctx, root, tables[region], etcdtest.Password)
+		err = EnsureAuth(ctx, root, roles, etcdtest.Password)
 		authMu.Unlock()
 		cancel()
 		root.Close()
 		if err != nil {
-			return nil, fmt.Errorf("apply the auth table of %s: %w", region, err)
+			return nil, fmt.Errorf("apply the roles: %w", err)
 		}
-		return userDial(region, endpoints)
+		return userDial(endpoints)
 	}
 }
 
-func TestAuthTables(t *testing.T) {
-	topo := twoRegions()
+func TestAuthRoles(t *testing.T) {
+	topo := someInstances()
 	planes := map[string]Plane{"sts-tw-1": PlaneSTS, "md-tw-1": PlaneMD, "td-tw-1": PlaneTD, "md-jp-1": PlaneMD, "td-jp-1": PlaneTD}
-	tables, err := AuthTables(topo, planes)
+	roles, err := AuthRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := slices.Sorted(maps.Keys(tables)); !slices.Equal(got, []string{"jp", "tw"}) {
-		t.Fatalf("regions %v", got)
+	var names []string
+	for _, r := range roles {
+		names = append(names, r.Name)
 	}
-	if got := tables["tw"].Users(); !slices.Equal(got, []string{"api", "controller", "md-tw-1", "sts-tw-1", "td-tw-1"}) {
-		t.Fatalf("tw users %v", got)
-	}
-	if got := tables["jp"].Users(); !slices.Equal(got, []string{"api", "controller", "md-jp-1", "td-jp-1"}) {
-		t.Fatalf("jp users %v (an agent exists only in its own region)", got)
+	if !slices.Equal(names, []string{"api", "controller", "md-jp-1", "md-tw-1", "sts-tw-1", "td-jp-1", "td-tw-1"}) {
+		t.Fatalf("roles %v", names)
 	}
 
 	// What each user may write, checked key by key against the table.
-	writes := func(region, user, key string) bool {
-		for _, r := range tables[region].Roles {
+	writes := func(user, key string) bool {
+		for _, r := range roles {
 			if r.Name != user {
 				continue
 			}
@@ -118,8 +112,8 @@ func TestAuthTables(t *testing.T) {
 		}
 		return false
 	}
-	reads := func(region, user, key string) bool {
-		for _, r := range tables[region].Roles {
+	reads := func(user, key string) bool {
+		for _, r := range roles {
 			if r.Name != user {
 				continue
 			}
@@ -134,115 +128,111 @@ func TestAuthTables(t *testing.T) {
 	const sid, entry = "a1b2c3", "feed/trade.BinanceUM_Perp_BTCUSDT"
 	h := WorkerHash("w")
 	type check struct {
-		region, user, key string
-		write             bool
+		user, key string
+		write     bool
 	}
 	for _, c := range []check{
 		// The STS agent: its own keys, not its spec or its assignments, nothing of others.
-		{"tw", "sts-tw-1", ElectionPrefix(PlaneSTS, "sts-tw-1") + "/694d7e8a1c2b3f40", true},
-		{"tw", "sts-tw-1", EpochKey(PlaneSTS, "sts-tw-1"), true},
-		{"tw", "sts-tw-1", WriterKey(PlaneSTS, "sts-tw-1"), true},
-		{"tw", "sts-tw-1", AgentKey(PlaneSTS, "sts-tw-1"), true},
-		{"tw", "sts-tw-1", WorkerStatusKey(PlaneSTS, "sts-tw-1", h), true},
-		{"tw", "sts-tw-1", IncarnationKey(PlaneSTS, "sts-tw-1", h), true},
-		{"tw", "sts-tw-1", SessionStatusKey("sts-tw-1", sid), true},
-		{"tw", "sts-tw-1", SessionSpecKey("sts-tw-1", sid), false},
-		{"tw", "sts-tw-1", SessionDemandKey("sts-tw-1", sid), false},
-		{"tw", "sts-tw-1", AgentKey(PlaneMD, "md-tw-1"), false},
-		{"tw", "sts-tw-1", instPrefix(PlaneSTS, "sts-tw-1") + "electionX", false}, // not under election/
+		{"sts-tw-1", ElectionPrefix(PlaneSTS, "sts-tw-1") + "/694d7e8a1c2b3f40", true},
+		{"sts-tw-1", EpochKey(PlaneSTS, "sts-tw-1"), true},
+		{"sts-tw-1", WriterKey(PlaneSTS, "sts-tw-1"), true},
+		{"sts-tw-1", AgentKey(PlaneSTS, "sts-tw-1"), true},
+		{"sts-tw-1", WorkerStatusKey(PlaneSTS, "sts-tw-1", h), true},
+		{"sts-tw-1", IncarnationKey(PlaneSTS, "sts-tw-1", h), true},
+		{"sts-tw-1", SessionStatusKey("sts-tw-1", sid), true},
+		{"sts-tw-1", SessionSpecKey("sts-tw-1", sid), false},
+		{"sts-tw-1", SessionDemandKey("sts-tw-1", sid), false},
+		{"sts-tw-1", AgentKey(PlaneMD, "md-tw-1"), false},
+		{"sts-tw-1", instPrefix(PlaneSTS, "sts-tw-1") + "electionX", false}, // not under election/
 		// MD and TD: acks yes, demands no.
-		{"tw", "md-tw-1", MDAckKey("md-tw-1", sid, entry), true},
-		{"tw", "md-tw-1", SelectorKey("md-tw-1", "s"), true},
-		{"tw", "md-tw-1", PlacementKey("md-tw-1", "a"), true},
-		{"tw", "md-tw-1", MDDemandKey("md-tw-1", sid, entry), false},
-		{"tw", "td-tw-1", TDAckKey("td-tw-1", sid, 42), true},
-		{"tw", "td-tw-1", PubkeyKey("td-tw-1"), true},
-		{"tw", "td-tw-1", PubkeyKey("td-jp-1"), false},
-		{"tw", "td-tw-1", ScopeKey("td-tw-1", 42, 7), true},
-		{"tw", "td-tw-1", ScopeKey("td-jp-1", 42, 7), false},
-		{"jp", "td-jp-1", ScopeKey("td-jp-1", 42, 7), true},
-		{"tw", "api", ScopeKey("td-tw-1", 42, 7), false},
-		{"tw", "md-tw-1", ScopeKey("td-tw-1", 42, 7), false},
-		{"tw", "controller", ScopeKey("td-tw-1", 42, 7), false},
-		{"jp", "td-jp-1", PubkeyKey("td-jp-1"), true},
-		{"jp", "td-jp-1", PubkeyKey("td-tw-1"), false},
-		{"tw", "md-tw-1", PubkeyKey("td-tw-1"), false},
-		{"tw", "sts-tw-1", PubkeyKey("td-tw-1"), false},
-		{"tw", "td-tw-1", TDDemandKey("td-tw-1", sid, 42), false},
-		{"tw", "td-tw-1", AccountKey("td-tw-1", 42), false},
-		// The controller: every demand of the region, its own keys, nothing the agents or the API write.
-		{"tw", "controller", SessionDemandKey("sts-tw-1", sid), true},
-		{"tw", "controller", MDDemandKey("md-tw-1", sid, entry), true},
-		{"tw", "controller", TDDemandKey("td-tw-1", sid, 42), true},
-		{"jp", "controller", MDDemandKey("md-jp-1", sid, entry), true},
-		{"jp", "controller", WriterKey(PlaneCtl, ControllerInstance), true},
-		{"tw", "controller", AgentKey(PlaneCtl, ControllerInstance), true},
-		{"tw", "controller", PubkeyKey("td-tw-1"), false},
-		{"tw", "controller", MDAckKey("md-tw-1", sid, entry), false},
-		{"tw", "controller", SessionStatusKey("sts-tw-1", sid), false},
-		{"tw", "controller", SessionSpecKey("sts-tw-1", sid), false},
-		{"tw", "controller", WriterKey(PlaneMD, "md-tw-1"), false},
+		{"md-tw-1", MDAckKey("md-tw-1", sid, entry), true},
+		{"md-tw-1", SelectorKey("md-tw-1", "s"), true},
+		{"md-tw-1", PlacementKey("md-tw-1", "a"), true},
+		{"md-tw-1", MDDemandKey("md-tw-1", sid, entry), false},
+		{"td-tw-1", TDAckKey("td-tw-1", sid, 42), true},
+		{"td-tw-1", PubkeyKey("td-tw-1"), true},
+		{"td-tw-1", PubkeyKey("td-jp-1"), false},
+		{"td-tw-1", ScopeKey("td-tw-1", 42, 7), true},
+		{"td-tw-1", ScopeKey("td-jp-1", 42, 7), false},
+		{"td-jp-1", ScopeKey("td-jp-1", 42, 7), true},
+		{"api", ScopeKey("td-tw-1", 42, 7), false},
+		{"md-tw-1", ScopeKey("td-tw-1", 42, 7), false},
+		{"controller", ScopeKey("td-tw-1", 42, 7), false},
+		{"td-jp-1", PubkeyKey("td-jp-1"), true},
+		{"td-jp-1", PubkeyKey("td-tw-1"), false},
+		{"md-tw-1", PubkeyKey("td-tw-1"), false},
+		{"sts-tw-1", PubkeyKey("td-tw-1"), false},
+		{"td-tw-1", TDDemandKey("td-tw-1", sid, 42), false},
+		{"td-tw-1", AccountKey("td-tw-1", 42), false},
+		// The controller: every demand, its own keys, nothing the agents or the API write.
+		{"controller", SessionDemandKey("sts-tw-1", sid), true},
+		{"controller", MDDemandKey("md-tw-1", sid, entry), true},
+		{"controller", TDDemandKey("td-tw-1", sid, 42), true},
+		{"controller", MDDemandKey("md-jp-1", sid, entry), true},
+		{"controller", WriterKey(PlaneCtl, ControllerInstance), true},
+		{"controller", AgentKey(PlaneCtl, ControllerInstance), true},
+		{"controller", PubkeyKey("td-tw-1"), false},
+		{"controller", MDAckKey("md-tw-1", sid, entry), false},
+		{"controller", SessionStatusKey("sts-tw-1", sid), false},
+		{"controller", SessionSpecKey("sts-tw-1", sid), false},
+		{"controller", WriterKey(PlaneMD, "md-tw-1"), false},
 		// The API server: spec, account, and the whole status prefix (E10-D040). Nothing else, and
-		// nothing under an instance this region's role was not given.
-		{"tw", "api", SessionSpecKey("sts-tw-1", sid), true},
-		{"tw", "api", AccountKey("td-tw-1", 42), true},
-		{"jp", "api", AccountKey("td-jp-1", 42), true},
-		{"tw", "api", SessionStatusKey("sts-tw-1", sid), true}, // E10-D040: write is the whole status/ prefix
-		{"tw", "api", SessionDemandKey("sts-tw-1", sid), false},
-		{"tw", "api", MDDemandKey("md-tw-1", sid, entry), false},
-		{"tw", "api", TDDemandKey("td-tw-1", sid, 42), false},
-		{"tw", "api", MDAckKey("md-tw-1", sid, entry), false},
-		{"tw", "api", TDAckKey("td-tw-1", sid, 42), false},
-		{"tw", "api", PubkeyKey("td-tw-1"), false},
-		{"jp", "api", PubkeyKey("td-jp-1"), false},
-		{"tw", "api", AgentKey(PlaneSTS, "sts-tw-1"), false},
-		{"tw", "api", AgentKey(PlaneCtl, ControllerInstance), false},
-		{"tw", "api", WorkerStatusKey(PlaneSTS, "sts-tw-1", h), false},
-		{"tw", "api", WriterKey(PlaneSTS, "sts-tw-1"), false},
-		{"tw", "api", WriterKey(PlaneCtl, ControllerInstance), false},
-		{"jp", "api", SessionSpecKey("sts-tw-1", sid), false},   // another region's instance
-		{"jp", "api", SessionStatusKey("sts-tw-1", sid), false}, // jp has no STS, so no status grant
-		{"tw", "api", AccountKey("td-jp-1", 42), false},         // td-jp-1's account is granted only in jp
-		{"tw", "api", SessionSpecKey("sts-jp-1", sid), false},   // an instance this cluster does not grant
-		{"tw", "api", SessionStatusKey("sts-jp-1", sid), false},
-		{"tw", "api", RetiredKey("sts-tw-1"), true},
-		{"tw", "api", RetiredKey("td-jp-1"), false},
-		{"jp", "api", RetiredKey("td-jp-1"), true},
-		{"tw", "sts-tw-1", RetiredKey("sts-tw-1"), false},
-		{"tw", "controller", RetiredKey("sts-tw-1"), false},
+		// nothing under an instance the role was not given.
+		{"api", SessionSpecKey("sts-tw-1", sid), true},
+		{"api", AccountKey("td-tw-1", 42), true},
+		{"api", AccountKey("td-jp-1", 42), true},
+		{"api", SessionStatusKey("sts-tw-1", sid), true}, // E10-D040: write is the whole status/ prefix
+		{"api", SessionDemandKey("sts-tw-1", sid), false},
+		{"api", MDDemandKey("md-tw-1", sid, entry), false},
+		{"api", TDDemandKey("td-tw-1", sid, 42), false},
+		{"api", MDAckKey("md-tw-1", sid, entry), false},
+		{"api", TDAckKey("td-tw-1", sid, 42), false},
+		{"api", PubkeyKey("td-tw-1"), false},
+		{"api", PubkeyKey("td-jp-1"), false},
+		{"api", AgentKey(PlaneSTS, "sts-tw-1"), false},
+		{"api", AgentKey(PlaneCtl, ControllerInstance), false},
+		{"api", WorkerStatusKey(PlaneSTS, "sts-tw-1", h), false},
+		{"api", WriterKey(PlaneSTS, "sts-tw-1"), false},
+		{"api", WriterKey(PlaneCtl, ControllerInstance), false},
+		{"api", SessionSpecKey("sts-jp-1", sid), false}, // not in the topology
+		{"api", SessionStatusKey("sts-jp-1", sid), false},
+		{"api", RetiredKey("sts-tw-1"), true},
+		{"api", RetiredKey("td-jp-1"), true},
+		{"sts-tw-1", RetiredKey("sts-tw-1"), false},
+		{"controller", RetiredKey("sts-tw-1"), false},
 	} {
-		if got := writes(c.region, c.user, c.key); got != c.write {
-			t.Errorf("%s in %s writes %s: %v, want %v", c.user, c.region, c.key, got, c.write)
+		if got := writes(c.user, c.key); got != c.write {
+			t.Errorf("%s writes %s: %v, want %v", c.user, c.key, got, c.write)
 		}
 	}
 	for _, c := range []check{
-		{"tw", "md-tw-1", MDDemandKey("md-tw-1", sid, entry), true}, // its own demands, read only
-		{"tw", "td-tw-1", AccountKey("td-tw-1", 42), true},
-		{"tw", "td-tw-1", PubkeyKey("td-tw-1"), true},
-		{"jp", "td-jp-1", PubkeyKey("td-jp-1"), true},
-		{"tw", "td-tw-1", ScopeKey("td-tw-1", 42, 7), true},
-		{"tw", "api", ScopeKey("td-tw-1", 42, 7), true},
-		{"tw", "md-tw-1", ScopeKey("td-tw-1", 42, 7), false},
-		{"tw", "md-tw-1", PubkeyKey("td-tw-1"), false},
-		{"tw", "td-tw-1", PubkeyKey("td-jp-1"), false},
-		{"tw", "api", PubkeyKey("td-tw-1"), true},
-		{"tw", "sts-tw-1", SessionSpecKey("sts-tw-1", sid), true},
-		{"tw", "md-tw-1", AgentKey(PlaneTD, "td-tw-1"), false}, // nothing of other instances
-		{"tw", "controller", MDAckKey("md-tw-1", sid, entry), true},
-		{"tw", "api", WorkerStatusKey(PlaneMD, "md-tw-1", h), true},
-		{"tw", "api", SessionDemandKey("sts-tw-1", sid), true},
-		{"tw", "api", MDAckKey("md-tw-1", sid, entry), true},
-		{"tw", "api", WriterKey(PlaneCtl, ControllerInstance), true},
-		{"tw", "api", AgentKey(PlaneTD, "td-tw-1"), true},
-		{"tw", "api", SessionSpecKey("sts-jp-1", sid), true}, // read covers another instance's prefix
-		{"jp", "api", AccountKey("td-tw-1", 42), true},
-		{"tw", "sts-tw-1", RetiredKey("sts-tw-1"), true},
-		{"tw", "sts-tw-1", RetiredKey("md-tw-1"), false},
-		{"tw", "controller", RetiredKey("sts-tw-1"), true},
-		{"tw", "api", RetiredKey("sts-tw-1"), true},
+		{"md-tw-1", MDDemandKey("md-tw-1", sid, entry), true}, // its own demands, read only
+		{"td-tw-1", AccountKey("td-tw-1", 42), true},
+		{"td-tw-1", PubkeyKey("td-tw-1"), true},
+		{"td-jp-1", PubkeyKey("td-jp-1"), true},
+		{"td-tw-1", ScopeKey("td-tw-1", 42, 7), true},
+		{"api", ScopeKey("td-tw-1", 42, 7), true},
+		{"md-tw-1", ScopeKey("td-tw-1", 42, 7), false},
+		{"md-tw-1", PubkeyKey("td-tw-1"), false},
+		{"td-tw-1", PubkeyKey("td-jp-1"), false},
+		{"api", PubkeyKey("td-tw-1"), true},
+		{"sts-tw-1", SessionSpecKey("sts-tw-1", sid), true},
+		{"md-tw-1", AgentKey(PlaneTD, "td-tw-1"), false}, // nothing of other instances
+		{"controller", MDAckKey("md-tw-1", sid, entry), true},
+		{"api", WorkerStatusKey(PlaneMD, "md-tw-1", h), true},
+		{"api", SessionDemandKey("sts-tw-1", sid), true},
+		{"api", MDAckKey("md-tw-1", sid, entry), true},
+		{"api", WriterKey(PlaneCtl, ControllerInstance), true},
+		{"api", AgentKey(PlaneTD, "td-tw-1"), true},
+		{"api", SessionSpecKey("sts-jp-1", sid), true}, // read covers another instance's prefix
+		{"api", AccountKey("td-tw-1", 42), true},
+		{"sts-tw-1", RetiredKey("sts-tw-1"), true},
+		{"sts-tw-1", RetiredKey("md-tw-1"), false},
+		{"controller", RetiredKey("sts-tw-1"), true},
+		{"api", RetiredKey("sts-tw-1"), true},
 	} {
-		if got := reads(c.region, c.user, c.key); got != c.write {
-			t.Errorf("%s in %s reads %s: %v, want %v", c.user, c.region, c.key, got, c.write)
+		if got := reads(c.user, c.key); got != c.write {
+			t.Errorf("%s reads %s: %v, want %v", c.user, c.key, got, c.write)
 		}
 	}
 
@@ -251,17 +241,17 @@ func TestAuthTables(t *testing.T) {
 		topo   Topology
 		planes map[string]Plane
 	}{
-		{"no controller", Topology{Regions: topo.Regions, Instances: map[string]string{"md-tw-1": "tw"}}, map[string]Plane{"md-tw-1": PlaneMD}},
+		{"no controller", Topology{Endpoints: topo.Endpoints, Instances: map[string]string{"md-tw-1": "tw"}}, map[string]Plane{"md-tw-1": PlaneMD}},
 		{"no plane", topo, map[string]Plane{"sts-tw-1": PlaneSTS}},
 		{"controller plane", topo, map[string]Plane{"sts-tw-1": PlaneCtl}},
-		{"reserved name", Topology{Regions: topo.Regions, Instances: map[string]string{ControllerInstance: "tw", "api": "tw"}},
+		{"reserved name", Topology{Endpoints: topo.Endpoints, Instances: map[string]string{ControllerInstance: "tw", "api": "tw"}},
 			map[string]Plane{"api": PlaneMD}},
-		{"plane of an unknown instance", Topology{Regions: topo.Regions, Instances: map[string]string{ControllerInstance: "tw"}},
+		{"plane of an unknown instance", Topology{Endpoints: topo.Endpoints, Instances: map[string]string{ControllerInstance: "tw"}},
 			map[string]Plane{"md-kr-1": PlaneMD}},
 		{"bad topology", Topology{}, nil},
 	}
 	for _, c := range bad {
-		if _, err := AuthTables(c.topo, c.planes); !errors.Is(err, ErrBadTopology) {
+		if _, err := AuthRoles(c.topo, c.planes); !errors.Is(err, ErrBadTopology) {
 			t.Errorf("%s: %v, want ErrBadTopology", c.name, err)
 		}
 	}
@@ -271,9 +261,9 @@ func TestAuthTables(t *testing.T) {
 // an agent, watches of another instance, and revoking a lease that holds a key the user may not write.
 func TestRBACEnforced(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "sts-tw-1", "md-tw-1", "md-tw-2", "td-tw-1")
+	s, topo := onShared(t, "sts-tw-1", "md-tw-1", "md-tw-2", "td-tw-1")
 	raw := s.Client(t)
-	if _, err := as(t, topo, "md-tw-1")("tw", s.Endpoints()); err != nil { // applies the tables
+	if _, err := as(t, topo, "md-tw-1")(s.Endpoints()); err != nil { // applies the tables
 		t.Fatal(err)
 	}
 	md := etcdtest.ClientAs(t, s.Endpoints(), "md-tw-1")
@@ -475,13 +465,13 @@ func TestTokenExpiry(t *testing.T) {
 	ctx := testCtx(t)
 	s := etcdtest.Start(t, etcdtest.TokenTTL(testTokenTTL))
 	raw := s.Client(t)
-	topo := topologyOf(map[string]*etcdtest.Server{"tw": s}, map[string]string{"md-tw-1": "tw"})
-	cl := newClusters(t, topo, nil, as(t, topo, "md-tw-1"))
+	topo := topologyOn(s, "md-tw-1")
+	cl := newStore(t, topo, as(t, topo, "md-tw-1"))
 	term := campaign(t, ctx, cl, PlaneMD, "md-tw-1", TermOptions{SessionTTL: sessionTTL})
 	if err := term.PutRecord(ctx, "record"); err != nil {
 		t.Fatal(err)
 	}
-	r, err := cl.Reader("tw")
+	r, err := cl.Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -547,13 +537,13 @@ func TestSigningKeyRotation(t *testing.T) {
 	ctx := testCtx(t)
 	s := etcdtest.Start(t)
 	raw := s.Client(t)
-	topo := topologyOf(map[string]*etcdtest.Server{"tw": s}, map[string]string{"md-tw-1": "tw"})
-	cl := newClusters(t, topo, nil, as(t, topo, "md-tw-1"))
+	topo := topologyOn(s, "md-tw-1")
+	cl := newStore(t, topo, as(t, topo, "md-tw-1"))
 	term := campaign(t, ctx, cl, PlaneMD, "md-tw-1", TermOptions{})
 	if err := term.PutRecord(ctx, "record"); err != nil {
 		t.Fatal(err)
 	}
-	r, err := cl.Reader("tw")
+	r, err := cl.Reader(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,12 +581,12 @@ func TestPasswordRotation(t *testing.T) {
 	ctx := testCtx(t)
 	s := etcdtest.Start(t)
 	raw := s.Client(t)
-	topo := topologyOf(map[string]*etcdtest.Server{"tw": s}, map[string]string{"md-tw-1": "tw", "sts-tw-1": "tw"})
-	if err := EnsureAuth(ctx, raw, testTables(t, topo)["tw"], etcdtest.Password); err != nil {
+	topo := topologyOn(s, "md-tw-1", "sts-tw-1")
+	if err := EnsureAuth(ctx, raw, testRoles(t, topo), etcdtest.Password); err != nil {
 		t.Fatal(err)
 	}
 	dial := func(user, password string) *clientv3.Client {
-		c, err := AuthDial(user, password)("tw", s.Endpoints())
+		c, err := AuthDial(user, password)(s.Endpoints())
 		if err != nil {
 			t.Fatalf("%s signs in: %v", user, err)
 		}
@@ -628,21 +618,21 @@ func TestPasswordRotation(t *testing.T) {
 // A dial with the wrong credentials fails, and the next use dials again.
 func TestDialWrongPassword(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "md-tw-1")
-	if _, err := as(t, topo, "md-tw-1")("tw", s.Endpoints()); err != nil {
+	s, topo := onShared(t, "md-tw-1")
+	if _, err := as(t, topo, "md-tw-1")(s.Endpoints()); err != nil {
 		t.Fatal(err)
 	}
 	user, other := "md-tw-1", "md-tw-2"
 	wrong := 0
-	dial := func(region string, eps []string) (*clientv3.Client, error) {
+	dial := func(eps []string) (*clientv3.Client, error) {
 		wrong++
 		if wrong == 1 {
-			return AuthDial(user, etcdtest.Password(other))(region, eps) // another user's
+			return AuthDial(user, etcdtest.Password(other))(eps) // another user's
 		}
-		return AuthDial(user, etcdtest.Password(user))(region, eps)
+		return AuthDial(user, etcdtest.Password(user))(eps)
 	}
-	cl := newClusters(t, topo, nil, dial)
-	if _, err := cl.client(ctx, "tw"); !errors.Is(err, rpctypes.ErrAuthFailed) {
+	cl := newStore(t, topo, dial)
+	if _, err := cl.client(ctx); !errors.Is(err, rpctypes.ErrAuthFailed) {
 		t.Fatalf("first dial: %v, want auth failed", err)
 	}
 	if _, err := Campaign(ctx, cl, PlaneMD, "md-tw-1", TermOptions{ID: "x"}); err != nil {
@@ -661,8 +651,8 @@ func TestMirrorAfterTokenExpiry(t *testing.T) {
 	ctx := testCtx(t)
 	s := etcdtest.Start(t, etcdtest.TokenTTL(testTokenTTL))
 	raw := s.Client(t)
-	topo := topologyOf(map[string]*etcdtest.Server{"tw": s}, map[string]string{"td-tw-1": "tw"})
-	r, err := newClusters(t, topo, nil, as(t, topo, "td-tw-1")).Reader("tw") // the agent's own, narrow, rights
+	topo := topologyOn(s, "td-tw-1")
+	r, err := newStore(t, topo, as(t, topo, "td-tw-1")).Reader(ctx) // the agent's own, narrow, rights
 	if err != nil {
 		t.Fatal(err)
 	}

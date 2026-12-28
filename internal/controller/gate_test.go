@@ -14,7 +14,7 @@ import (
 )
 
 func gateAt(v controller.View, now time.Time) (controller.Plan, time.Time) {
-	return controller.Gate(v, controller.Derive(v, places(), now), places(), now)
+	return controller.Gate(v, controller.Derive(v, places(), now), now)
 }
 
 func installPlan(v *controller.View, plan controller.Plan) {
@@ -38,36 +38,36 @@ func entryStatus(st statev1.EntryState, reason string) *statev1.EntryStatus {
 	return &statev1.EntryStatus{State: st, Reason: reason, Subject: "sub", UpdatedAtNs: 5}
 }
 
-func putFeedAck(v *controller.View, inst, region, session, feed string, st *statev1.EntryStatus, lastKnown bool) {
+func putFeedAck(v *controller.View, inst, session, feed string, st *statev1.EntryStatus, lastKnown bool) {
 	entry := "feed/" + feed
 	key := state.MDAckKey(inst, session, entry)
 	v.Acks[key] = controller.Ack{
-		Key: key, Region: region, Instance: inst, Plane: "md",
+		Key: key, Instance: inst, Plane: "md",
 		Session: session, Entry: entry, Value: st, LastKnown: lastKnown,
 	}
 }
 
-func putSelectAck(v *controller.View, inst, region, session, name string, st *statev1.EntryStatus, lastKnown bool) {
+func putSelectAck(v *controller.View, inst, session, name string, st *statev1.EntryStatus, lastKnown bool) {
 	entry := "select/" + name
 	key := state.MDAckKey(inst, session, entry)
 	v.Acks[key] = controller.Ack{
-		Key: key, Region: region, Instance: inst, Plane: "md",
+		Key: key, Instance: inst, Plane: "md",
 		Session: session, Entry: entry, Value: st, LastKnown: lastKnown,
 	}
 }
 
-func putAPIAck(v *controller.View, inst, region, session string, apiID int64, st *statev1.EntryStatus, lastKnown bool) {
+func putAPIAck(v *controller.View, inst, session string, apiID int64, st *statev1.EntryStatus, lastKnown bool) {
 	key := state.TDAckKey(inst, session, apiID)
 	v.Acks[key] = controller.Ack{
-		Key: key, Region: region, Instance: inst, Plane: "td",
+		Key: key, Instance: inst, Plane: "td",
 		Session: session, Entry: strconv.FormatInt(apiID, 10), Value: st, LastKnown: lastKnown,
 	}
 }
 
 func ackAll(v *controller.View, st *statev1.EntryStatus, lastKnown bool) {
-	putFeedAck(v, "md-jp-1", "jp", sessID, "trade.BinanceUM_Perp_BTCUSDT", st, lastKnown)
-	putSelectAck(v, "md-tw-1", "tw", sessID, "near", proto.Clone(st).(*statev1.EntryStatus), lastKnown)
-	putAPIAck(v, "td-jp-1", "jp", sessID, 7, proto.Clone(st).(*statev1.EntryStatus), lastKnown)
+	putFeedAck(v, "md-jp-1", sessID, "trade.BinanceUM_Perp_BTCUSDT", st, lastKnown)
+	putSelectAck(v, "md-tw-1", sessID, "near", proto.Clone(st).(*statev1.EntryStatus), lastKnown)
+	putAPIAck(v, "td-jp-1", sessID, 7, proto.Clone(st).(*statev1.EntryStatus), lastKnown)
 }
 
 func sessionWrite(t *testing.T, plan controller.Plan) *statev1.SessionDemand {
@@ -124,7 +124,7 @@ func TestGateStartStaysAndSilenceClears(t *testing.T) {
 	installPlan(&v, started)
 
 	pending := entryStatus(statev1.EntryState_ENTRY_STATE_PENDING, "boot")
-	putFeedAck(&v, "md-jp-1", "jp", sessID, "trade.BinanceUM_Perp_BTCUSDT", pending, false)
+	putFeedAck(&v, "md-jp-1", sessID, "trade.BinanceUM_Perp_BTCUSDT", pending, false)
 	plan, next := gateAt(v, deriveNow.Add(time.Second))
 	wrote := sessionWrite(t, plan)
 	if !wrote.GetStart() || wrote.GetDesired() != sessionv1.DesiredState_DESIRED_STATE_RUNNING ||
@@ -171,7 +171,7 @@ func TestGateNackEndsOnce(t *testing.T) {
 			first, _ := gateAt(v, deriveNow)
 			installPlan(&v, first)
 			ackAll(&v, entryStatus(statev1.EntryState_ENTRY_STATE_READY, "up"), false)
-			putAPIAck(&v, "td-jp-1", "jp", sessID, 7, entryStatus(st, "nope"), false)
+			putAPIAck(&v, "td-jp-1", sessID, 7, entryStatus(st, "nope"), false)
 			plan, next := gateAt(v, deriveNow.Add(time.Second))
 			wrote := sessionWrite(t, plan)
 			if wrote.GetDesired() != sessionv1.DesiredState_DESIRED_STATE_ENDED ||
@@ -208,7 +208,7 @@ func TestGateTimeoutAndHandoff(t *testing.T) {
 	sess.Demand.Bindings[0].Status = boot
 	v.Sessions[controller.SessionRef(stsInst, sessID)] = sess
 	seedDemands(&v, spec)
-	putFeedAck(&v, "md-jp-1", "jp", sessID, "trade.BinanceUM_Perp_BTCUSDT", boot, false)
+	putFeedAck(&v, "md-jp-1", sessID, "trade.BinanceUM_Perp_BTCUSDT", boot, false)
 
 	plan, next := gateAt(v, deriveNow)
 	if len(plan.Writes) != 0 {
@@ -279,7 +279,7 @@ func TestGateReasonPriority(t *testing.T) {
 			sess.Demand = runningDemand(issued)
 			v.Sessions[controller.SessionRef(stsInst, sessID)] = sess
 			if tc.nack {
-				putAPIAck(&v, "td-jp-1", "jp", sessID, 7, entryStatus(statev1.EntryState_ENTRY_STATE_DEAD, "down"), false)
+				putAPIAck(&v, "td-jp-1", sessID, 7, entryStatus(statev1.EntryState_ENTRY_STATE_DEAD, "down"), false)
 			}
 			wrote := sessionWrite(t, gateAtFirst(v, deriveNow))
 			if wrote.GetEndReason() != tc.reason || wrote.GetDesired() != sessionv1.DesiredState_DESIRED_STATE_ENDED ||
@@ -309,107 +309,6 @@ func TestGateSpecDeletedSkipsTerminal(t *testing.T) {
 	plan, next := gateAt(v, deriveNow)
 	if len(plan.Writes) != 0 || !next.IsZero() {
 		t.Fatalf("%+v", plan)
-	}
-}
-
-func TestGateStaleAck(t *testing.T) {
-	v, _ := runningSession(sampleSpec())
-	first, _ := gateAt(v, deriveNow)
-	installPlan(&v, first)
-	ackAll(&v, entryStatus(statev1.EntryState_ENTRY_STATE_READY, "up"), false)
-	jp := v.Regions["jp"]
-	jp.Stale = true
-	v.Regions["jp"] = jp
-
-	plan, next := gateAt(v, deriveNow.Add(time.Second))
-	wrote := sessionWrite(t, plan)
-	if wrote.GetStart() || wrote.GetDesired() != sessionv1.DesiredState_DESIRED_STATE_RUNNING {
-		t.Fatalf("stale ready released start %+v", wrote)
-	}
-	if wrote.GetBindings()[0].GetStatus().GetState() != statev1.EntryState_ENTRY_STATE_READY ||
-		wrote.GetBindings()[1].GetStatus().GetState() != statev1.EntryState_ENTRY_STATE_READY {
-		t.Fatalf("bindings not copied %+v", wrote.GetBindings())
-	}
-	if next.IsZero() {
-		t.Fatal("waiting session has no deadline")
-	}
-	installPlan(&v, plan)
-
-	putAPIAck(&v, "td-jp-1", "jp", sessID, 7, entryStatus(statev1.EntryState_ENTRY_STATE_DEAD, "down"), false)
-	plan, _ = gateAt(v, deriveNow.Add(2*time.Second))
-	wrote = sessionWrite(t, plan)
-	if wrote.GetDesired() != sessionv1.DesiredState_DESIRED_STATE_RUNNING || wrote.GetEndReason() != "" ||
-		wrote.GetBindings()[2].GetStatus().GetState() != statev1.EntryState_ENTRY_STATE_DEAD {
-		t.Fatalf("stale nack ended the session %+v", wrote)
-	}
-
-	// A fresh nack still ends it, and a past deadline does not outrank that.
-	tw := v.Regions["tw"]
-	tw.Stale = false
-	v.Regions["tw"] = tw
-	putSelectAck(&v, "md-tw-1", "tw", sessID, "near", entryStatus(statev1.EntryState_ENTRY_STATE_REJECTED, "bad"), false)
-	wrote = sessionWrite(t, gateAtFirst(v, deriveNow.Add(time.Hour)))
-	if wrote.GetEndReason() != "deps_failed" {
-		t.Fatalf("%+v", wrote)
-	}
-}
-
-// A provider region that has not synced since this leader's election has not
-// been read. Its acks are not in the view, and the bindings keep what is
-// stored instead of being wiped (E13-D018, E13-D037, N6).
-func TestGateUnsyncedProviderKeepsStatus(t *testing.T) {
-	v, _ := runningSession(sampleSpec())
-	first, _ := gateAt(v, deriveNow)
-	installPlan(&v, first)
-	ackAll(&v, entryStatus(statev1.EntryState_ENTRY_STATE_READY, "up"), false)
-	started, _ := gateAt(v, deriveNow.Add(time.Second))
-	installPlan(&v, started)
-	if !sessionWrite(t, started).GetStart() {
-		t.Fatal("not started")
-	}
-
-	for k, a := range v.Acks {
-		if a.Region == "jp" {
-			delete(v.Acks, k)
-		}
-	}
-	for k, d := range v.Demands {
-		if d.Region == "jp" {
-			delete(v.Demands, k)
-		}
-	}
-	v.Regions["jp"] = controller.Region{Stale: true}
-	plan, _ := gateAt(v, deriveNow.Add(time.Hour))
-	if _, ok := byKey(t, plan)[state.SessionDemandKey(stsInst, sessID)]; ok {
-		t.Fatalf("assignment rewritten while jp is unsynced: %+v", sessionWrite(t, plan))
-	}
-
-	// The tw ack still moves; jp's stored statuses ride along unchanged.
-	putSelectAck(&v, "md-tw-1", "tw", sessID, "near", entryStatus(statev1.EntryState_ENTRY_STATE_PENDING, "again"), false)
-	wrote := sessionWrite(t, gateAtFirst(v, deriveNow.Add(time.Hour)))
-	b := wrote.GetBindings()
-	if !wrote.GetStart() || wrote.GetEndReason() != "" ||
-		b[0].GetStatus().GetReason() != "up" || b[2].GetStatus().GetReason() != "up" ||
-		b[1].GetStatus().GetReason() != "again" {
-		t.Fatalf("%+v", wrote)
-	}
-}
-
-func TestGateStaleReadyTimesOut(t *testing.T) {
-	spec := sampleSpec()
-	spec.DepsTimeoutS = 5
-	v, sess := runningSession(spec)
-	issued := deriveNow.Add(-5 * time.Second)
-	sess.Demand = runningDemand(issued)
-	v.Sessions[controller.SessionRef(stsInst, sessID)] = sess
-	ackAll(&v, entryStatus(statev1.EntryState_ENTRY_STATE_READY, "up"), false)
-	jp := v.Regions["jp"]
-	jp.Stale = true
-	v.Regions["jp"] = jp
-	wrote := sessionWrite(t, gateAtFirst(v, deriveNow))
-	if wrote.GetEndReason() != "deps_timeout" || wrote.GetStart() ||
-		wrote.GetBindings()[0].GetStatus().GetState() != statev1.EntryState_ENTRY_STATE_READY {
-		t.Fatalf("%+v", wrote)
 	}
 }
 
@@ -448,7 +347,7 @@ func TestGateDropsRevival(t *testing.T) {
 			IssuedAtNs: 42, Start: true,
 		},
 	}}}
-	out, next := controller.Gate(v, plan, places(), deriveNow)
+	out, next := controller.Gate(v, plan, deriveNow)
 	if len(out.Writes) != 0 || !next.IsZero() {
 		t.Fatalf("kept a revival %+v", out.Writes)
 	}
@@ -468,24 +367,6 @@ func TestGateKeepsInvalidSpec(t *testing.T) {
 	}
 }
 
-func TestGateClosedRegionArmsDeadline(t *testing.T) {
-	spec := sampleSpec()
-	spec.DepsTimeoutS = 15
-	v, sess := runningSession(spec)
-	sess.Demand = runningDemand(deriveNow)
-	v.Sessions[controller.SessionRef(stsInst, sessID)] = sess
-	tw := v.Regions["tw"]
-	tw.Stale = true
-	v.Regions["tw"] = tw
-	plan, next := gateAt(v, deriveNow.Add(time.Second))
-	if len(plan.Writes) != 0 {
-		t.Fatalf("wrote into a stale session region %+v", plan.Writes)
-	}
-	if !next.Equal(deriveNow.Add(15 * time.Second)) {
-		t.Fatalf("next %s", next)
-	}
-}
-
 func TestGateEarliestDeadline(t *testing.T) {
 	spec := sampleSpec()
 	spec.DepsTimeoutS = 30
@@ -494,7 +375,7 @@ func TestGateEarliestDeadline(t *testing.T) {
 	other.DepsTimeoutS = 10
 	const otherID = "def456"
 	v.Sessions[controller.SessionRef(stsInst, otherID)] = controller.Session{
-		ID: otherID, Instance: stsInst, Region: "tw",
+		ID: otherID, Instance: stsInst,
 		Spec: other, SpecRev: specRev,
 	}
 	_, next := gateAt(v, deriveNow)
@@ -514,13 +395,13 @@ func TestGateDriftKeepsStoredBindings(t *testing.T) {
 		},
 	}
 	v.Sessions[controller.SessionRef(stsInst, sessID)] = sess
-	putFeedAck(&v, "md-jp-1", "jp", sessID, "trade.BinanceUM_Perp_BTCUSDT",
+	putFeedAck(&v, "md-jp-1", sessID, "trade.BinanceUM_Perp_BTCUSDT",
 		entryStatus(statev1.EntryState_ENTRY_STATE_READY, "up"), false)
 	plan := controller.Derive(v, places(), deriveNow)
 	if len(plan.Drifts) != 1 || len(plan.Writes) != 0 {
 		t.Fatalf("derive %+v", plan)
 	}
-	out, next := controller.Gate(v, plan, places(), deriveNow)
+	out, next := controller.Gate(v, plan, deriveNow)
 	if len(out.Drifts) != 1 {
 		t.Fatalf("drifts %+v", out.Drifts)
 	}
@@ -546,7 +427,7 @@ func TestGateReadsAssembledAck(t *testing.T) {
 	demandKey := state.MDDemandKey("md-tw-1", sessID, entry)
 	ackKey := state.MDAckKey("md-tw-1", sessID, entry)
 	snaps := []controller.Snapshot{{
-		Plane: "sts", Instance: stsInst, Region: "tw", Rev: 3, Synced: true, LastContact: deriveNow,
+		Plane: "sts", Instance: stsInst,
 		Specs: []controller.SpecIn{{Session: sessID, Rev: specRev, Value: spec}},
 		SessionDemands: []controller.SessionDemandIn{{Session: sessID, Value: &statev1.SessionDemand{
 			Desired: sessionv1.DesiredState_DESIRED_STATE_RUNNING, SpecRevision: specRev,
@@ -556,7 +437,7 @@ func TestGateReadsAssembledAck(t *testing.T) {
 			}},
 		}}},
 	}, {
-		Plane: "md", Instance: "md-tw-1", Region: "tw", Rev: 4, Synced: true, LastContact: deriveNow,
+		Plane: "md", Instance: "md-tw-1",
 		Demands: []controller.DemandIn{{
 			Key: demandKey, Session: sessID, Entry: entry,
 			Value: &statev1.DemandEntry{Target: &statev1.DemandEntry_Feed{Feed: feed}},
@@ -569,8 +450,8 @@ func TestGateReadsAssembledAck(t *testing.T) {
 		}},
 		Agent: &statev1.AgentRecord{Plane: "md", Instance: "md-tw-1"},
 	}}
-	v := controller.Assemble(deriveNow, time.Minute, []string{"tw"}, snaps)
-	plan, next := controller.Gate(v, controller.Plan{}, places(), deriveNow)
+	v := controller.Assemble(snaps)
+	plan, next := controller.Gate(v, controller.Plan{}, deriveNow)
 	wrote := sessionWrite(t, plan)
 	if !wrote.GetStart() || wrote.GetBindings()[0].GetStatus().GetSubject() != "md.v1.f.md-tw-1.trade.X" ||
 		!next.IsZero() {
