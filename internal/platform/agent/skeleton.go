@@ -29,13 +29,13 @@ type Plan[S, L Hashed] struct {
 // Demand is what Intake read from the agent's demand/ prefix, as of one revision.
 type Demand[I any] struct {
 	Rev      int64
-	Items    map[string]I     // by etcd key
+	Items    map[string]I     // by key
 	Rejected map[string]error // keys whose value Intake could not take: an unknown enum, a missing field
 	// LastContact is the latest time the copy is known to hold everything committed before (state.Mirror).
 	LastContact time.Time
 }
 
-// Stale reports whether the demand is older than after at now: no contact with etcd since then, or none yet.
+// Stale reports whether the demand is older than after at now: no contact with the store since then, or none yet.
 // While it is stale the agent changes nothing by it (DECISIONS E01-D009).
 func (d Demand[I]) Stale(now time.Time, after time.Duration) bool {
 	return d.LastContact.IsZero() || now.Sub(d.LastContact) > after

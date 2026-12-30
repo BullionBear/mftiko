@@ -13,15 +13,14 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
-	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
 func TestPubkeyUnavailable(t *testing.T) {
-	f := newAccountFix(t, startAccountsDB(t))
-	if _, err := f.env.servers["tw"].Client(t).Delete(t.Context(), state.PubkeyKey("td-tw-1")); err != nil {
+	f := newAccountFix(t)
+	if _, err := f.env.server.Client(t).Delete(t.Context(), state.PubkeyKey("td-tw-1")); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 10*time.Second, "pubkey gone", func() error {
@@ -42,9 +41,7 @@ func TestPubkeyUnavailable(t *testing.T) {
 	if err := json.Unmarshal(body, &created); err != nil {
 		t.Fatal(err)
 	}
-	err := f.srv.ensureSessionReplicas(t.Context(), &sessionv1.SessionSpec{
-		Accounts: []*sessionv1.AccountDecl{{Name: "a", ApiId: created.ApiId, TdInstance: "td-tw-1"}},
-	})
+	err := f.place(t.Context(), created.ApiId, "td-tw-1")
 	var missing *pubkeyUnavailable
 	if !errors.As(err, &missing) || missing.inst != "td-tw-1" {
 		t.Fatalf("project: %v", err)
@@ -52,8 +49,8 @@ func TestPubkeyUnavailable(t *testing.T) {
 	if n := f.replicaCount(t, created.ApiId); n != 0 {
 		t.Fatalf("replica rows %d", n)
 	}
-	if f.env.get(t, "tw", state.AccountKey("td-tw-1", created.ApiId)) != nil {
-		t.Fatal("missing pubkey wrote etcd")
+	if f.env.get(t, state.AccountKey("td-tw-1", created.ApiId)) != nil {
+		t.Fatal("a missing pubkey wrote the key")
 	}
 	code, _, body = f.call(t, http.MethodPost, "/api/v1/accounts", withField(accountBody("n2", "Binance", "td-tw-1", "hmac", "k", "s", "", nil), "td_instance", "td-tw-1"))
 	if code != http.StatusBadRequest || fieldReason(t, body, "/td_instance") != "is not accepted" {
@@ -62,7 +59,7 @@ func TestPubkeyUnavailable(t *testing.T) {
 }
 
 func TestPubkeyUnreadable(t *testing.T) {
-	f := newAccountFix(t, startAccountsDB(t))
+	f := newAccountFix(t)
 	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", "td-tw-1", "hmac", "k", "s", "", nil))
 	if code != http.StatusCreated {
 		t.Fatalf("create %d %s", code, body)
@@ -72,7 +69,7 @@ func TestPubkeyUnreadable(t *testing.T) {
 		t.Fatalf("fingerprint %x", got)
 	}
 	key := state.PubkeyKey("td-tw-1")
-	if _, err := f.env.servers["tw"].Client(t).Put(t.Context(), key, "zz"); err != nil {
+	if _, err := f.env.server.Client(t).Put(t.Context(), key, "zz"); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 10*time.Second, "unreadable pubkey", func() error {
@@ -92,9 +89,7 @@ func TestPubkeyUnreadable(t *testing.T) {
 	if err := json.Unmarshal(body, &second); err != nil {
 		t.Fatal(err)
 	}
-	err := f.srv.ensureSessionReplicas(t.Context(), &sessionv1.SessionSpec{
-		Accounts: []*sessionv1.AccountDecl{{Name: "a", ApiId: second.ApiId, TdInstance: "td-tw-1"}},
-	})
+	err := f.place(t.Context(), second.ApiId, "td-tw-1")
 	var missing *pubkeyUnavailable
 	if !errors.As(err, &missing) || missing.inst != "td-tw-1" {
 		t.Fatalf("project: %v", err)
@@ -110,24 +105,23 @@ func TestPubkeyUnreadable(t *testing.T) {
 	}
 }
 
-func TestPubkeyFromEtcd(t *testing.T) {
-	dsn := startAccountsDB(t)
+func TestPubkeyFromStore(t *testing.T) {
 	env := newWriteEnv(t)
-	etcdKey, err := sealbox.GenerateKey()
+	stored, err := sealbox.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 	const inst = "td-tw-1"
 	keyName := state.PubkeyKey(inst)
-	if _, err := env.servers["tw"].Client(t).Put(t.Context(), keyName, etcdKey.Public().String()); err != nil {
+	if _, err := env.server.Client(t).Put(t.Context(), keyName, stored.Public().String()); err != nil {
 		t.Fatal(err)
 	}
-	f := startAccountFix(t, dsn, env)
-	until(t, 10*time.Second, "etcd pubkey cached", func() error {
+	f := startAccountFix(t, env)
+	until(t, 10*time.Second, "the pubkey is cached", func() error {
 		f.srv.pubMu.Lock()
 		defer f.srv.pubMu.Unlock()
 		sl := f.srv.pubs[inst]
-		if sl == nil || sl.state != pubOK || sl.key != etcdKey.Public() {
+		if sl == nil || sl.state != pubOK || sl.key != stored.Public() {
 			return errors.New("not yet")
 		}
 		return nil
@@ -145,7 +139,7 @@ func TestPubkeyFromEtcd(t *testing.T) {
 	}
 	f.project(t, created.ApiId, inst)
 	opened := f.stored(t, inst, created.ApiId)
-	if _, err := sealbox.OpenCredentials(etcdKey, opened.GetSealedCredentials(), created.ApiId, "Binance"); err != nil {
+	if _, err := sealbox.OpenCredentials(stored, opened.GetSealedCredentials(), created.ApiId, "Binance"); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(f.log.String(), "td pubkey differs") {
@@ -154,7 +148,7 @@ func TestPubkeyFromEtcd(t *testing.T) {
 	if strings.Contains(f.metrics(t), `mftiko_td_pubkey_changed_total{`) {
 		t.Fatal("first adopt incremented the counter")
 	}
-	sum := etcdKey.Public().SHA256()
+	sum := stored.Public().SHA256()
 	if got := f.fingerprint(t, inst); !bytes.Equal(got, sum[:]) {
 		t.Fatalf("fingerprint %x", got)
 	}
@@ -164,11 +158,11 @@ func TestPubkeyFromEtcd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.servers["tw"].Client(t).Put(t.Context(), keyName, next.Public().String()); err != nil {
+	if _, err := env.server.Client(t).Put(t.Context(), keyName, next.Public().String()); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 10*time.Second, "resealed to the new pubkey", func() error {
-		kv := f.env.get(t, "tw", state.AccountKey(inst, created.ApiId))
+		kv := f.env.get(t, state.AccountKey(inst, created.ApiId))
 		if kv == nil {
 			return errors.New("missing projection")
 		}
@@ -194,7 +188,7 @@ func TestPubkeyFromEtcd(t *testing.T) {
 		t.Fatalf("metrics %s", f.metrics(t))
 	}
 
-	if _, err := env.servers["tw"].Client(t).Put(t.Context(), keyName, next.Public().String()+"\n"); err != nil {
+	if _, err := env.server.Client(t).Put(t.Context(), keyName, next.Public().String()+"\n"); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 10*time.Second, "newline cached", func() error {

@@ -50,7 +50,7 @@ func (e *env) last() started {
 	return s[len(s)-1]
 }
 
-// A declared worker through its life, with a real etcd, registry, artifact store and shim (E24-D025).
+// A declared worker through its life, with a real Postgres, registry, artifact store and shim (E24-D025).
 func TestDeclaredWorkerLife(t *testing.T) {
 	e := setup(t)
 	reg := artifacttest.New(t)

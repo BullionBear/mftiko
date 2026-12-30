@@ -84,8 +84,8 @@ func TestReplicaDueBoundary(t *testing.T) {
 
 func TestReplicaReferenceRules(t *testing.T) {
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	if !blocksReplica(recPending, nil, false) || !blocksReplica(recCreated, nil, false) {
-		t.Fatal("pending and created without ended_at must block")
+	if !blocksReplica(recCreated, nil, false) {
+		t.Fatal("created without ended_at must block")
 	}
 	if blocksReplica(recCreated, &at, false) || !blocksReplica(recCreated, &at, true) {
 		t.Fatal("created with ended_at follows whether the spec is still running")
@@ -95,12 +95,11 @@ func TestReplicaReferenceRules(t *testing.T) {
 	}
 
 	s := &Server{cfg: Config{Topology: state.Topology{Instances: map[string]string{"sts-tw-1": "tw"}}}}
-	if !s.sessionRunning(nil, nil, "sts-missing", "sess-1") {
+	if !s.sessionRunning(reading{ok: true}, "sts-missing", "sess-1") {
 		t.Fatal("unknown sts instance did not block")
 	}
-	down := map[string]struct{}{"tw": {}}
-	if !s.sessionRunning(nil, down, "sts-tw-1", "sess-1") {
-		t.Fatal("down region did not block")
+	if !s.sessionRunning(reading{}, "sts-tw-1", "sess-1") {
+		t.Fatal("an unavailable store did not block")
 	}
 	raw, err := proto.Marshal(&sessionv1.SessionSpec{
 		Accounts: []*sessionv1.AccountDecl{{Name: "acct-1", ApiId: 1, TdInstance: "td-tw-1"}},
@@ -109,36 +108,36 @@ func TestReplicaReferenceRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	specKey := state.SessionSpecKey("sts-tw-1", "sess-1")
-	views := map[string]state.View{"tw": {Entries: map[string]state.Entry{}}}
-	if s.sessionRunning(views, nil, "sts-tw-1", "sess-1") {
+	rd := reading{ok: true, view: state.View{Entries: map[string]state.Entry{}}}
+	if s.sessionRunning(rd, "sts-tw-1", "sess-1") {
 		t.Fatal("missing spec blocked")
 	}
-	views["tw"].Entries[specKey] = state.Entry{Value: raw}
-	if !s.sessionRunning(views, nil, "sts-tw-1", "sess-1") {
+	rd.view.Entries[specKey] = state.Entry{Value: raw}
+	if !s.sessionRunning(rd, "sts-tw-1", "sess-1") {
 		t.Fatal("missing status was treated as terminal")
 	}
-	live := liveEtcdReplicas(views)
+	live := liveReplicas(rd.view)
 	if _, ok := live[replicaKey{inst: "td-tw-1", id: 1}]; !ok {
 		t.Fatal("non-terminal spec was not a reference")
 	}
 	if _, ok := live[replicaKey{inst: "td-jp-1", id: 1}]; ok {
 		t.Fatal("spec referenced an instance it does not name")
 	}
-	views["tw"].Entries[specKey] = state.Entry{Value: []byte("zz")}
-	if len(liveEtcdReplicas(views)) != 0 {
+	rd.view.Entries[specKey] = state.Entry{Value: []byte("zz")}
+	if len(liveReplicas(rd.view)) != 0 {
 		t.Fatal("unreadable spec was not skipped")
 	}
-	views["tw"].Entries[specKey] = state.Entry{Value: raw}
+	rd.view.Entries[specKey] = state.Entry{Value: raw}
 	status, err := proto.Marshal(&statev1.SessionStatus{Phase: statev1.Phase_PHASE_DONE})
 	if err != nil {
 		t.Fatal(err)
 	}
-	views["tw"].Entries[state.SessionStatusKey("sts-tw-1", "sess-1")] = state.Entry{Value: status}
-	if s.sessionRunning(views, nil, "sts-tw-1", "sess-1") || len(liveEtcdReplicas(views)) != 0 {
+	rd.view.Entries[state.SessionStatusKey("sts-tw-1", "sess-1")] = state.Entry{Value: status}
+	if s.sessionRunning(rd, "sts-tw-1", "sess-1") || len(liveReplicas(rd.view)) != 0 {
 		t.Fatal("terminal spec still referenced the replica")
 	}
-	views["tw"].Entries[state.SessionStatusKey("sts-tw-1", "sess-1")] = state.Entry{Value: []byte("zz")}
-	if !s.sessionRunning(views, nil, "sts-tw-1", "sess-1") || len(liveEtcdReplicas(views)) != 1 {
+	rd.view.Entries[state.SessionStatusKey("sts-tw-1", "sess-1")] = state.Entry{Value: []byte("zz")}
+	if !s.sessionRunning(rd, "sts-tw-1", "sess-1") || len(liveReplicas(rd.view)) != 1 {
 		t.Fatal("unreadable status was treated as terminal")
 	}
 }
@@ -149,7 +148,7 @@ func newGraceFix(t *testing.T, clock *testClock, grace time.Duration) *accountFi
 	env.cfg.Now = clock.Now
 	env.cfg.TDReplicaGrace = grace
 	env.cfg.UnavailableAfter = 48 * time.Hour
-	return startAccountFix(t, startAccountsDB(t), env)
+	return startAccountFix(t, env)
 }
 
 func (f *accountFix) holdReconcile(fn func()) {
@@ -284,18 +283,18 @@ WHERE td_instance = $1 AND api_id = $2`, inst, id).Scan(&n); err != nil {
 	return n == 1
 }
 
-func (f *accountFix) hasEtcdAccount(t *testing.T, inst string, id int64) bool {
+func (f *accountFix) hasKey(t *testing.T, inst string, id int64) bool {
 	t.Helper()
 	key := state.AccountKey(inst, id)
-	return f.env.get(t, f.env.region(t, key), key) != nil
+	return f.env.get(t, key) != nil
 }
 
 func (f *accountFix) wantReplica(t *testing.T, inst string, id int64, present bool) {
 	t.Helper()
-	etcd := f.hasEtcdAccount(t, inst, id)
+	key := f.hasKey(t, inst, id)
 	row := f.hasReplicaRow(t, inst, id)
-	if etcd != present || row != present {
-		t.Fatalf("%s api %d etcd %v row %v, want present %v", inst, id, etcd, row, present)
+	if key != present || row != present {
+		t.Fatalf("%s api %d key %v row %v, want present %v", inst, id, key, row, present)
 	}
 }
 
@@ -306,20 +305,20 @@ func (f *accountFix) putSpec(t *testing.T, sessionID string, spec *sessionv1.Ses
 		t.Fatal(err)
 	}
 	key := state.SessionSpecKey("sts-tw-1", sessionID)
-	if _, err := f.env.servers["tw"].Client(t).Put(t.Context(), key, string(raw)); err != nil {
+	if _, err := f.env.server.Client(t).Put(t.Context(), key, string(raw)); err != nil {
 		t.Fatal(err)
 	}
-	seen(t, f.srv, "tw", key)
+	seen(t, f.srv, key)
 	return key
 }
 
 func (f *accountFix) dropSpec(t *testing.T, key string) {
 	t.Helper()
-	if _, err := f.env.servers["tw"].Client(t).Delete(t.Context(), key); err != nil {
+	if _, err := f.env.server.Client(t).Delete(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 10*time.Second, "spec gone "+key, func() error {
-		if v, _ := f.srv.snapshot("tw"); hasKey(v, key) {
+		if v, _ := f.srv.snapshot(); hasKey(v, key) {
 			return errors.New("still there")
 		}
 		return nil
@@ -346,32 +345,18 @@ func TestReplicaGrace(t *testing.T) {
 	}
 	var code int
 	var body []byte
-	var twLeft, jpLeft, twRow, jpRow bool
 	f.holdReconcile(func() {
 		f.project(t, a1.ApiId, "td-tw-1")
 		f.project(t, a1.ApiId, "td-jp-1")
 		code, _, body = f.call(t, http.MethodDelete, fmt.Sprintf("/api/v1/accounts/%d?revision=%d", a1.ApiId, a1.Revision), "")
-		twLeft = f.hasEtcdAccount(t, "td-tw-1", a1.ApiId)
-		jpLeft = f.hasEtcdAccount(t, "td-jp-1", a1.ApiId)
-		twRow = f.hasReplicaRow(t, "td-tw-1", a1.ApiId)
-		jpRow = f.hasReplicaRow(t, "td-jp-1", a1.ApiId)
 	})
 	if code != http.StatusNoContent {
 		t.Fatalf("delete %d %s", code, body)
 	}
-	if twLeft || jpLeft || !twRow || !jpRow {
-		t.Fatalf("after delete etcd tw %v jp %v rows tw %v jp %v", twLeft, jpLeft, twRow, jpRow)
-	}
-	f.srv.reconcileOnce(context.Background())
-	if f.hasReplicaRow(t, "td-tw-1", a1.ApiId) || f.hasReplicaRow(t, "td-jp-1", a1.ApiId) {
-		t.Fatal("deleted account rows waited for grace")
-	}
-	if f.hasEtcdAccount(t, "td-tw-1", a1.ApiId) || f.hasEtcdAccount(t, "td-jp-1", a1.ApiId) {
-		t.Fatal("deleted account etcd key came back")
-	}
-
+	f.wantReplica(t, "td-tw-1", a1.ApiId, false)
+	f.wantReplica(t, "td-jp-1", a1.ApiId, false)
 	// Exactly grace keeps the replica. A non-terminal spec keeps it past grace.
-	// The delete then fails between etcd and the row, and the next pass finishes it (E21-D057).
+	// A delete that does not commit leaves both the row and the key, and the next pass deletes both (E25-D017).
 	a2 := f.createNamed(t, "acct-2")
 	if a2.ApiId != 2 {
 		t.Fatalf("api id %d", a2.ApiId)
@@ -390,24 +375,14 @@ func TestReplicaGrace(t *testing.T) {
 	f.wantReplica(t, "td-tw-1", a2.ApiId, true)
 
 	f.holdReconcile(func() {
-		f.srv.hook = func(step string) error {
-			if step == "replica-after-etcd-delete" {
-				return errors.New("stop after etcd delete")
-			}
-			return nil
-		}
+		f.srv.halt(true)
 	})
 	f.dropSpec(t, specKey)
 	f.srv.reconcileOnce(context.Background())
-	var etcdGone, rowKept bool
 	f.holdReconcile(func() {
-		etcdGone = !f.hasEtcdAccount(t, "td-tw-1", a2.ApiId)
-		rowKept = f.hasReplicaRow(t, "td-tw-1", a2.ApiId)
-		f.srv.hook = nil
+		f.wantReplica(t, "td-tw-1", a2.ApiId, true)
+		f.srv.halt(false)
 	})
-	if !etcdGone || !rowKept {
-		t.Fatalf("after etcd delete etcd gone %v row kept %v", etcdGone, rowKept)
-	}
 	f.srv.reconcileOnce(context.Background())
 	f.wantReplica(t, "td-tw-1", a2.ApiId, false)
 
@@ -443,7 +418,7 @@ func TestReplicaGrace(t *testing.T) {
 		t.Fatal("grace session resealed the replica")
 	}
 	if !bytes.Equal(f.stored(t, "td-tw-1", a4.ApiId).GetSealedCredentials(), after) {
-		t.Fatal("etcd sealbox changed")
+		t.Fatal("the sealbox in the store changed")
 	}
 	f.holdReconcile(func() { clock.Set(base.Add(grace + time.Millisecond)) })
 	f.srv.reconcileOnce(context.Background())
@@ -512,7 +487,7 @@ func TestReplicaReuseDuringExpire(t *testing.T) {
 	f.holdReconcile(func() {
 		clock.Set(start.Add(grace + time.Millisecond))
 		opened = clock.Now()
-		f.srv.hook = func(step string) error {
+		f.srv.setHook(func(step string) error {
 			if step != "replica-before-expire" {
 				return nil
 			}
@@ -524,7 +499,7 @@ func TestReplicaReuseDuringExpire(t *testing.T) {
 				hookErr = errors.New("session was not created before replica expiry")
 				return hookErr
 			}
-		}
+		})
 	})
 	go func() {
 		defer close(cont)
@@ -584,20 +559,20 @@ func TestReplicaReuseDuringExpire(t *testing.T) {
 		t.Fatal("reused replica was resealed")
 	}
 	specKey := state.SessionSpecKey("sts-tw-1", "000000")
-	if f.env.get(t, f.env.region(t, specKey), specKey) == nil {
+	if f.env.get(t, specKey) == nil {
 		t.Fatal("session spec missing")
 	}
 
 	// Past the reuse timestamp, the live session still keeps the replica.
 	f.holdReconcile(func() {
-		f.srv.hook = nil
+		f.srv.setHook(nil)
 		clock.Set(opened.Add(grace + time.Millisecond))
 	})
 	for range 3 {
 		f.srv.reconcileOnce(context.Background())
 	}
 	f.wantReplica(t, "td-tw-1", acct.ApiId, true)
-	if f.env.get(t, f.env.region(t, specKey), specKey) == nil {
+	if f.env.get(t, specKey) == nil {
 		t.Fatal("session spec missing after later passes")
 	}
 }

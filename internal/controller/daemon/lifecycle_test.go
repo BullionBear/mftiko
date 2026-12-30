@@ -10,32 +10,32 @@ import (
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/controller"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 func probeMirror() state.MirrorOptions {
 	return state.MirrorOptions{
-		ProbeInterval: 100 * time.Millisecond,
-		MinBackoff:    50 * time.Millisecond,
-		MaxBackoff:    200 * time.Millisecond,
+		Poll:       100 * time.Millisecond,
+		MinBackoff: 50 * time.Millisecond,
+		MaxBackoff: 200 * time.Millisecond,
 	}
 }
 
-func present(t *testing.T, ctx context.Context, srv *etcdtest.Server, key string) bool {
+func present(t *testing.T, ctx context.Context, srv *kvtest.Server, key string) bool {
 	t.Helper()
 	_, ok := kvOf(t, ctx, srv, key)
 	return ok
 }
 
-// serverKey is one etcd key and the server it lives on.
+// serverKey is one key and the server it lives on.
 type serverKey struct {
-	srv *etcdtest.Server
+	srv *kvtest.Server
 	key string
 }
 
 // goneAfterAssignment is one poll of an ordered removal. It reads the assignment first, then each demand. The
-// reads are separate Gets and can sit on different servers, so they are not one snapshot. Reading a demand first
+// reads are separate Gets and can sit on different srv, so they are not one snapshot. Reading a demand first
 // lets both delete rounds land before the assignment is read, and the poll reports a demand the controller has
 // already removed. Once the assignment is gone, those demands were removed on an earlier round and nothing writes
 // them back, so one that is still present is the ordering failure.
@@ -52,27 +52,26 @@ func goneAfterAssignment(t *testing.T, ctx context.Context, assign serverKey, de
 	return nil
 }
 
-// A terminal session keeps every demand until its worker key is gone. Demands
-// in a fresh region go first; a stale provider region holds its demands and
-// the assignment. Restoring it removes the rest, and the assignment last.
+// A terminal session keeps every demand until its worker key is gone. While the
+// view is stale nothing goes, though the worker key has. Then the demands go,
+// and the assignment last.
 // Spec, status and ack stay (E13-D033, E13-D035, E13-D009).
 func TestLifecycleOrder(t *testing.T) {
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	proxy := etcdtest.NewProxy(t, servers["jp"])
-	topo, planes := mixedTopo(servers)
-	topo.Regions["jp"] = state.Region{Endpoints: proxy.Endpoints()}
-	applyPlanes(t, ctx, topo, planes, servers)
-	cfg := config(topo, t.Name(), testLog(t))
+	srv := shared.Take(t)
+	proxy := kvtest.NewProxy(t, srv)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
+	cfg.DSN = proxy.DSNAs(srv, state.ControllerInstance)
 	cfg.Planes = planes
 	cfg.Resync = 40 * time.Millisecond
 	cfg.StaleAfter = time.Second
 	cfg.Mirror = probeMirror()
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
-	waitFresh(t, c, "tw")
-	waitFresh(t, c, "jp")
+	waitFresh(t, c)
 
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", deriveSess), sampleSpec())
+	putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", deriveSess), sampleSpec())
 	sessKey := state.SessionDemandKey("sts-tw-1", deriveSess)
 	twKey := state.MDDemandKey("md-tw-1", deriveSess, "select/near")
 	feedKey := state.MDDemandKey("md-jp-1", deriveSess, "feed/trade.BinanceUM_Perp_BTCUSDT")
@@ -86,11 +85,11 @@ func TestLifecycleOrder(t *testing.T) {
 
 	until(t, 20*time.Second, "the derived demands are stored", func() error {
 		for _, item := range []struct {
-			srv *etcdtest.Server
+			srv *kvtest.Server
 			key string
 		}{
-			{servers["tw"], sessKey}, {servers["tw"], twKey},
-			{servers["jp"], feedKey}, {servers["jp"], tdKey},
+			{srv, sessKey}, {srv, twKey},
+			{srv, feedKey}, {srv, tdKey},
 		} {
 			if !present(t, ctx, item.srv, item.key) {
 				return fmt.Errorf("missing %s", item.key)
@@ -99,10 +98,10 @@ func TestLifecycleOrder(t *testing.T) {
 		return nil
 	})
 
-	putProto(t, ctx, servers["tw"], workerKey, &statev1.WorkerStatus{Phase: "RUNNING"})
-	putProto(t, ctx, servers["tw"], agentKey, &statev1.AgentRecord{Plane: "sts", Instance: "sts-tw-1", Epoch: 1})
-	putProto(t, ctx, servers["tw"], ackKey, &statev1.EntryStatus{State: statev1.EntryState_ENTRY_STATE_READY})
-	putProto(t, ctx, servers["tw"], statusKey, &statev1.SessionStatus{Phase: statev1.Phase_PHASE_DONE})
+	putProto(t, ctx, srv, workerKey, &statev1.WorkerStatus{Phase: "RUNNING"})
+	putProto(t, ctx, srv, agentKey, &statev1.AgentRecord{Plane: "sts", Instance: "sts-tw-1", Epoch: 1})
+	putProto(t, ctx, srv, ackKey, &statev1.EntryStatus{State: statev1.EntryState_ENTRY_STATE_READY})
+	putProto(t, ctx, srv, statusKey, &statev1.SessionStatus{Phase: statev1.Phase_PHASE_DONE})
 
 	afterRound(t, c, func() error {
 		sess := c.View().Sessions[controller.SessionRef("sts-tw-1", deriveSess)]
@@ -112,11 +111,11 @@ func TestLifecycleOrder(t *testing.T) {
 		return nil
 	})
 	for _, item := range []struct {
-		srv *etcdtest.Server
+		srv *kvtest.Server
 		key string
 	}{
-		{servers["tw"], sessKey}, {servers["tw"], twKey},
-		{servers["jp"], feedKey}, {servers["jp"], tdKey},
+		{srv, sessKey}, {srv, twKey},
+		{srv, feedKey}, {srv, tdKey},
 	} {
 		if !present(t, ctx, item.srv, item.key) {
 			t.Fatalf("worker still present, but %s was deleted", item.key)
@@ -124,52 +123,39 @@ func TestLifecycleOrder(t *testing.T) {
 	}
 
 	proxy.Cut()
-	waitStable(t, c, "jp", func(r controller.Region) bool {
-		return r.Synced && r.Stale
-	}, "jp is stale after the cut")
-	if !present(t, ctx, servers["tw"], twKey) || !present(t, ctx, servers["tw"], sessKey) {
+	waitStale(t, c)
+	if !present(t, ctx, srv, twKey) || !present(t, ctx, srv, sessKey) {
 		t.Fatal("demands deleted while the worker key was still there")
 	}
 
-	if _, err := client(t, servers["tw"]).Delete(ctx, workerKey); err != nil {
+	if _, err := client(t, srv).Delete(ctx, workerKey); err != nil {
 		t.Fatal(err)
 	}
-	until(t, 20*time.Second, "the fresh region's demand is removed", func() error {
-		if present(t, ctx, servers["tw"], twKey) {
-			return errors.New("tw demand still present")
-		}
-		return nil
-	})
-	afterRound(t, c, func() error {
-		if !c.View().Regions["jp"].Stale {
-			return errors.New("jp recovered on its own")
-		}
-		return nil
-	})
+	waitStale(t, c)
 	for _, item := range []struct {
-		srv *etcdtest.Server
+		srv *kvtest.Server
 		key string
 	}{
-		{servers["jp"], feedKey}, {servers["jp"], tdKey}, {servers["tw"], sessKey},
-		{servers["tw"], specKey}, {servers["tw"], statusKey}, {servers["tw"], ackKey},
-		{servers["tw"], agentKey},
+		{srv, twKey}, {srv, feedKey}, {srv, tdKey}, {srv, sessKey},
+		{srv, specKey}, {srv, statusKey}, {srv, ackKey},
+		{srv, agentKey},
 	} {
 		if !present(t, ctx, item.srv, item.key) {
-			t.Fatalf("deleted while jp was stale: %s", item.key)
+			t.Fatalf("deleted while the view was stale: %s", item.key)
 		}
 	}
-	if present(t, ctx, servers["tw"], workerKey) {
+	if present(t, ctx, srv, workerKey) {
 		t.Fatal("worker key was rewritten")
 	}
 
 	proxy.Restore()
-	waitFresh(t, c, "jp")
+	waitFresh(t, c)
 	until(t, 20*time.Second, "the remaining demands go, then the assignment", func() error {
-		return goneAfterAssignment(t, ctx, serverKey{servers["tw"], sessKey},
-			serverKey{servers["jp"], feedKey}, serverKey{servers["jp"], tdKey})
+		return goneAfterAssignment(t, ctx, serverKey{srv, sessKey},
+			serverKey{srv, twKey}, serverKey{srv, feedKey}, serverKey{srv, tdKey})
 	})
 	for _, key := range []string{specKey, statusKey, ackKey, agentKey} {
-		if !present(t, ctx, servers["tw"], key) {
+		if !present(t, ctx, srv, key) {
 			t.Fatalf("controller deleted %s", key)
 		}
 	}
@@ -179,18 +165,17 @@ func TestLifecycleOrder(t *testing.T) {
 // removed by the next full resync. A demand whose session exists is not.
 func TestOrphanRemovedOnResync(t *testing.T) {
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	topo, planes := mixedTopo(servers)
-	applyPlanes(t, ctx, topo, planes, servers)
-	cfg := config(topo, t.Name(), testLog(t))
+	srv := shared.Take(t)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = 40 * time.Millisecond
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
-	waitFresh(t, c, "tw")
-	waitFresh(t, c, "jp")
+	waitFresh(t, c)
 
 	const live = "live01"
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", live), &sessionv1.SessionSpec{
+	putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", live), &sessionv1.SessionSpec{
 		Name: "s", DesiredState: sessionv1.DesiredState_DESIRED_STATE_ENDED,
 	})
 	until(t, 20*time.Second, "the live session is in the view", func() error {
@@ -202,12 +187,12 @@ func TestOrphanRemovedOnResync(t *testing.T) {
 	liveKey := state.MDDemandKey("md-jp-1", live, "feed/x")
 	orphanKey := state.MDDemandKey("md-jp-1", "nope", "feed/x")
 	entry := &statev1.DemandEntry{Target: &statev1.DemandEntry_Feed{Feed: "x"}}
-	putProto(t, ctx, servers["jp"], liveKey, entry)
-	putProto(t, ctx, servers["jp"], orphanKey, entry)
+	putProto(t, ctx, srv, liveKey, entry)
+	putProto(t, ctx, srv, orphanKey, entry)
 
 	mark := c.Stats().Full
 	until(t, 20*time.Second, "the next full resync removes the orphan", func() error {
-		if present(t, ctx, servers["jp"], orphanKey) {
+		if present(t, ctx, srv, orphanKey) {
 			return errors.New("orphan still present")
 		}
 		if c.Stats().Full <= mark {
@@ -215,7 +200,7 @@ func TestOrphanRemovedOnResync(t *testing.T) {
 		}
 		return nil
 	})
-	if !present(t, ctx, servers["jp"], liveKey) {
+	if !present(t, ctx, srv, liveKey) {
 		t.Fatal("a demand whose session exists was removed")
 	}
 	if c.View().Sessions[controller.SessionRef("sts-tw-1", live)].Spec.GetName() != "s" {
@@ -226,26 +211,25 @@ func TestOrphanRemovedOnResync(t *testing.T) {
 // A mirror notify reconciles, but it is not a full resync, so an orphan stays.
 func TestOrphanNotRemovedOnNotify(t *testing.T) {
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	topo, planes := mixedTopo(servers)
-	applyPlanes(t, ctx, topo, planes, servers)
-	cfg := config(topo, t.Name(), testLog(t))
+	srv := shared.Take(t)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = time.Hour
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
-	waitFresh(t, c, "tw")
-	waitFresh(t, c, "jp")
+	waitFresh(t, c)
 
 	key := state.MDDemandKey("md-jp-1", "nope", "feed/x")
-	putProto(t, ctx, servers["jp"], key, &statev1.DemandEntry{Target: &statev1.DemandEntry_Feed{Feed: "x"}})
+	putProto(t, ctx, srv, key, &statev1.DemandEntry{Target: &statev1.DemandEntry_Feed{Feed: "x"}})
 	until(t, 20*time.Second, "the orphan is in the view", func() error {
-		if c.View().Demands[key].Region != "jp" {
+		if c.View().Demands[key].Key == "" {
 			return errors.New("not listed")
 		}
 		return nil
 	})
 	full, rounds := c.Stats().Full, c.Stats().Rounds
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", "other"), &sessionv1.SessionSpec{
+	putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", "other"), &sessionv1.SessionSpec{
 		Name: "o", DesiredState: sessionv1.DesiredState_DESIRED_STATE_ENDED,
 	})
 	until(t, 20*time.Second, "a later notify round has run", func() error {
@@ -258,7 +242,7 @@ func TestOrphanNotRemovedOnNotify(t *testing.T) {
 		}
 		return nil
 	})
-	if !present(t, ctx, servers["jp"], key) {
+	if !present(t, ctx, srv, key) {
 		t.Fatal("a notify round removed the orphan")
 	}
 	if got := c.Stats().Full; got != full {
@@ -266,127 +250,22 @@ func TestOrphanNotRemovedOnNotify(t *testing.T) {
 	}
 }
 
-func twoSTS(servers map[string]*etcdtest.Server) (state.Topology, map[string]state.Plane) {
-	topo := state.Topology{
-		Regions: map[string]state.Region{},
-		Instances: map[string]string{
-			state.ControllerInstance: "tw",
-			"sts-tw-1":               "tw",
-			"md-tw-1":                "tw",
-			"sts-jp-1":               "jp",
-			"md-jp-1":                "jp",
-		},
-	}
-	for region, srv := range servers {
-		topo.Regions[region] = state.Region{Endpoints: srv.Endpoints()}
-	}
-	planes := map[string]state.Plane{
-		"sts-tw-1": state.PlaneSTS,
-		"md-tw-1":  state.PlaneMD,
-		"sts-jp-1": state.PlaneSTS,
-		"md-jp-1":  state.PlaneMD,
-	}
-	return topo, planes
-}
-
-// While an STS region has not synced, demands of a session that lives there
-// are kept, including demands in a region that is fresh. So is an orphan: it
-// might belong to a session on the region we cannot see (E13-D034, E13-D006).
-func TestStaleSTSKeepsDemands(t *testing.T) {
-	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	proxy := etcdtest.NewProxy(t, servers["jp"])
-	proxy.Cut()
-	topo, planes := twoSTS(servers)
-	topo.Regions["jp"] = state.Region{Endpoints: proxy.Endpoints()}
-	applyPlanes(t, ctx, topo, planes, servers)
-
-	const kept = "kept01"
-	specKey := state.SessionSpecKey("sts-jp-1", kept)
-	statusKey := state.SessionStatusKey("sts-jp-1", kept)
-	sessKey := state.SessionDemandKey("sts-jp-1", kept)
-	agentKey := state.AgentKey(state.PlaneSTS, "sts-jp-1")
-	jpKey := state.MDDemandKey("md-jp-1", kept, "feed/x")
-	twKey := state.MDDemandKey("md-tw-1", kept, "feed/x")
-	orphanKey := state.MDDemandKey("md-tw-1", "orphan1", "feed/x")
-	entry := &statev1.DemandEntry{Target: &statev1.DemandEntry_Feed{Feed: "x"}}
-	putProto(t, ctx, servers["jp"], specKey, &sessionv1.SessionSpec{Name: "kept"})
-	putProto(t, ctx, servers["jp"], statusKey, &statev1.SessionStatus{Phase: statev1.Phase_PHASE_DONE})
-	putProto(t, ctx, servers["jp"], sessKey, &statev1.SessionDemand{IssuedAtNs: 1})
-	putProto(t, ctx, servers["jp"], agentKey, &statev1.AgentRecord{Plane: "sts", Instance: "sts-jp-1", Epoch: 1})
-	putProto(t, ctx, servers["jp"], jpKey, entry)
-	putProto(t, ctx, servers["tw"], twKey, entry)
-	putProto(t, ctx, servers["tw"], orphanKey, entry)
-
-	cfg := config(topo, t.Name(), testLog(t))
-	cfg.Planes = planes
-	cfg.Resync = 30 * time.Millisecond
-	cfg.StaleAfter = time.Second
-	cfg.Mirror = probeMirror()
-	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
-	waitFresh(t, c, "tw")
-	until(t, 20*time.Second, "two full rounds while jp is unsynced", func() error {
-		r := c.View().Regions["jp"]
-		if r.Synced || !r.Stale {
-			return fmt.Errorf("jp %+v", r)
-		}
-		if c.Stats().Full < 2 {
-			return fmt.Errorf("full %d", c.Stats().Full)
-		}
-		return nil
-	})
-	afterRound(t, c, func() error { return nil })
-	for _, item := range []struct {
-		srv *etcdtest.Server
-		key string
-	}{
-		{servers["tw"], twKey}, {servers["tw"], orphanKey},
-		{servers["jp"], jpKey}, {servers["jp"], sessKey},
-		{servers["jp"], specKey}, {servers["jp"], statusKey}, {servers["jp"], agentKey},
-	} {
-		if !present(t, ctx, item.srv, item.key) {
-			t.Fatalf("removed while the STS region was unsynced: %s", item.key)
-		}
-	}
-
-	proxy.Restore()
-	waitFresh(t, c, "jp")
-	until(t, 20*time.Second, "jp fresh: the orphan and the ended session are removed in order", func() error {
-		if err := goneAfterAssignment(t, ctx, serverKey{servers["jp"], sessKey},
-			serverKey{servers["tw"], twKey}, serverKey{servers["jp"], jpKey}); err != nil {
-			return err
-		}
-		// The orphan is removed on the same round as the demands, but the assignment waits only for the
-		// session's own demands, so the orphan can still be present for a moment after the assignment is gone.
-		if present(t, ctx, servers["tw"], orphanKey) {
-			return errors.New("still present")
-		}
-		return nil
-	})
-	for _, key := range []string{specKey, statusKey, agentKey} {
-		if !present(t, ctx, servers["jp"], key) {
-			t.Fatalf("controller deleted %s", key)
-		}
-	}
-}
-
 // A retired STS instance ends its session and releases demands even while the
 // status is non-terminal and the worker key is still there (E12-D034).
 func TestRetireSTSReleasesDemands(t *testing.T) {
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	topo, planes := mixedTopo(servers)
-	applyPlanes(t, ctx, topo, planes, servers)
-	cfg := config(topo, t.Name(), testLog(t))
+	srv := shared.Take(t)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = 40 * time.Millisecond
 	cfg.StaleAfter = time.Second
 	cfg.Mirror = probeMirror()
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
-	waitFresh(t, c, "tw")
-	waitFresh(t, c, "jp")
+	waitFresh(t, c)
 
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", deriveSess), sampleSpec())
+	putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", deriveSess), sampleSpec())
 	sessKey := state.SessionDemandKey("sts-tw-1", deriveSess)
 	twKey := state.MDDemandKey("md-tw-1", deriveSess, "select/near")
 	feedKey := state.MDDemandKey("md-jp-1", deriveSess, "feed/trade.BinanceUM_Perp_BTCUSDT")
@@ -398,11 +277,11 @@ func TestRetireSTSReleasesDemands(t *testing.T) {
 
 	until(t, 20*time.Second, "the derived demands are stored", func() error {
 		for _, item := range []struct {
-			srv *etcdtest.Server
+			srv *kvtest.Server
 			key string
 		}{
-			{servers["tw"], sessKey}, {servers["tw"], twKey},
-			{servers["jp"], feedKey}, {servers["jp"], tdKey},
+			{srv, sessKey}, {srv, twKey},
+			{srv, feedKey}, {srv, tdKey},
 		} {
 			if !present(t, ctx, item.srv, item.key) {
 				return fmt.Errorf("missing %s", item.key)
@@ -410,8 +289,8 @@ func TestRetireSTSReleasesDemands(t *testing.T) {
 		}
 		return nil
 	})
-	putProto(t, ctx, servers["tw"], workerKey, &statev1.WorkerStatus{Phase: "RUNNING"})
-	putProto(t, ctx, servers["tw"], statusKey, &statev1.SessionStatus{Phase: statev1.Phase_PHASE_RUNNING})
+	putProto(t, ctx, srv, workerKey, &statev1.WorkerStatus{Phase: "RUNNING"})
+	putProto(t, ctx, srv, statusKey, &statev1.SessionStatus{Phase: statev1.Phase_PHASE_RUNNING})
 	mark := c.Stats().Rounds
 	until(t, 20*time.Second, "more rounds with the worker still present", func() error {
 		if c.Stats().Rounds < mark+2 {
@@ -420,18 +299,18 @@ func TestRetireSTSReleasesDemands(t *testing.T) {
 		return nil
 	})
 	for _, item := range []struct {
-		srv *etcdtest.Server
+		srv *kvtest.Server
 		key string
 	}{
-		{servers["tw"], sessKey}, {servers["tw"], twKey},
-		{servers["jp"], feedKey}, {servers["jp"], tdKey}, {servers["tw"], workerKey},
+		{srv, sessKey}, {srv, twKey},
+		{srv, feedKey}, {srv, tdKey}, {srv, workerKey},
 	} {
 		if !present(t, ctx, item.srv, item.key) {
 			t.Fatalf("deleted before retirement: %s", item.key)
 		}
 	}
 
-	if _, err := client(t, servers["tw"]).Put(ctx, state.RetiredKey("sts-tw-1"), "sts-tw-1"); err != nil {
+	if _, err := client(t, srv).Put(ctx, state.RetiredKey("sts-tw-1"), "sts-tw-1"); err != nil {
 		t.Fatal(err)
 	}
 	ref := controller.SessionRef("sts-tw-1", deriveSess)
@@ -441,7 +320,7 @@ func TestRetireSTSReleasesDemands(t *testing.T) {
 			saw = true
 			return nil
 		}
-		st, ok := kvOf(t, ctx, servers["tw"], sessKey)
+		st, ok := kvOf(t, ctx, srv, sessKey)
 		if ok {
 			var d statev1.SessionDemand
 			mustProto(t, st.val, &d)
@@ -461,11 +340,11 @@ func TestRetireSTSReleasesDemands(t *testing.T) {
 	}
 	until(t, 20*time.Second, "demands and the assignment are gone", func() error {
 		for _, item := range []struct {
-			srv *etcdtest.Server
+			srv *kvtest.Server
 			key string
 		}{
-			{servers["tw"], twKey}, {servers["jp"], feedKey},
-			{servers["jp"], tdKey}, {servers["tw"], sessKey},
+			{srv, twKey}, {srv, feedKey},
+			{srv, tdKey}, {srv, sessKey},
 		} {
 			if present(t, ctx, item.srv, item.key) {
 				return fmt.Errorf("still present %s", item.key)
@@ -474,7 +353,7 @@ func TestRetireSTSReleasesDemands(t *testing.T) {
 		return nil
 	})
 	for _, key := range []string{specKey, statusKey, workerKey, state.RetiredKey("sts-tw-1")} {
-		if !present(t, ctx, servers["tw"], key) {
+		if !present(t, ctx, srv, key) {
 			t.Fatalf("controller deleted %s", key)
 		}
 	}
@@ -482,28 +361,27 @@ func TestRetireSTSReleasesDemands(t *testing.T) {
 
 func TestRetireMDKeepsExistingDemands(t *testing.T) {
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	topo, planes := mixedTopo(servers)
-	applyPlanes(t, ctx, topo, planes, servers)
-	cfg := config(topo, t.Name(), testLog(t))
+	srv := shared.Take(t)
+	topo, planes := mixedTopo()
+	applyPlanes(t, topo, planes, srv)
+	cfg := config(srv, topo, t.Name(), testLog(t))
 	cfg.Planes = planes
 	cfg.Resync = 40 * time.Millisecond
 	cfg.StaleAfter = time.Second
 	cfg.Mirror = probeMirror()
 	c := startAsync(t, ctx, cfg).ready(30 * time.Second)
-	waitFresh(t, c, "tw")
-	waitFresh(t, c, "jp")
+	waitFresh(t, c)
 
-	putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", deriveSess), sampleSpec())
+	putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", deriveSess), sampleSpec())
 	sessKey := state.SessionDemandKey("sts-tw-1", deriveSess)
 	feedKey := state.MDDemandKey("md-jp-1", deriveSess, "feed/trade.BinanceUM_Perp_BTCUSDT")
 	until(t, 20*time.Second, "the feed demand is stored", func() error {
-		if !present(t, ctx, servers["jp"], feedKey) || !present(t, ctx, servers["tw"], sessKey) {
+		if !present(t, ctx, srv, feedKey) || !present(t, ctx, srv, sessKey) {
 			return errors.New("missing")
 		}
 		return nil
 	})
-	if _, err := client(t, servers["jp"]).Put(ctx, state.RetiredKey("md-jp-1"), "md-jp-1"); err != nil {
+	if _, err := client(t, srv).Put(ctx, state.RetiredKey("md-jp-1"), "md-jp-1"); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 20*time.Second, "the view lists the retired MD", func() error {
@@ -519,7 +397,7 @@ func TestRetireMDKeepsExistingDemands(t *testing.T) {
 		}
 		return nil
 	})
-	st, ok := kvOf(t, ctx, servers["tw"], sessKey)
+	st, ok := kvOf(t, ctx, srv, sessKey)
 	if !ok {
 		t.Fatal("assignment deleted")
 	}
@@ -528,7 +406,7 @@ func TestRetireMDKeepsExistingDemands(t *testing.T) {
 	if d.GetDesired() != sessionv1.DesiredState_DESIRED_STATE_RUNNING || d.GetEndReason() == "invalid_spec" {
 		t.Fatalf("existing assignment desired=%s reason=%s", d.GetDesired(), d.GetEndReason())
 	}
-	if !present(t, ctx, servers["jp"], feedKey) {
+	if !present(t, ctx, srv, feedKey) {
 		t.Fatal("existing feed demand was deleted")
 	}
 }
@@ -542,18 +420,17 @@ func TestRetireProviderBlocksNewAssignment(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			servers := etcdtest.StartRegions(t, "tw", "jp")
-			topo, planes := mixedTopo(servers)
-			applyPlanes(t, ctx, topo, planes, servers)
-			cfg := config(topo, t.Name(), testLog(t))
+			srv := shared.Take(t)
+			topo, planes := mixedTopo()
+			applyPlanes(t, topo, planes, srv)
+			cfg := config(srv, topo, t.Name(), testLog(t))
 			cfg.Planes = planes
 			cfg.Resync = 40 * time.Millisecond
 			cfg.StaleAfter = time.Second
 			cfg.Mirror = probeMirror()
 			c := startAsync(t, ctx, cfg).ready(30 * time.Second)
-			waitFresh(t, c, "tw")
-			waitFresh(t, c, "jp")
-			if _, err := client(t, servers["jp"]).Put(ctx, state.RetiredKey(tc.inst), tc.inst); err != nil {
+			waitFresh(t, c)
+			if _, err := client(t, srv).Put(ctx, state.RetiredKey(tc.inst), tc.inst); err != nil {
 				t.Fatal(err)
 			}
 			until(t, 20*time.Second, "the view lists "+tc.inst, func() error {
@@ -563,12 +440,12 @@ func TestRetireProviderBlocksNewAssignment(t *testing.T) {
 				return nil
 			})
 			const id = "def456"
-			putProto(t, ctx, servers["tw"], state.SessionSpecKey("sts-tw-1", id), sampleSpec())
+			putProto(t, ctx, srv, state.SessionSpecKey("sts-tw-1", id), sampleSpec())
 			sessKey := state.SessionDemandKey("sts-tw-1", id)
 			feedKey := state.MDDemandKey("md-jp-1", id, "feed/trade.BinanceUM_Perp_BTCUSDT")
 			tdKey := state.TDDemandKey("td-jp-1", id, 7)
 			until(t, 20*time.Second, "the new session is invalid_spec", func() error {
-				st, ok := kvOf(t, ctx, servers["tw"], sessKey)
+				st, ok := kvOf(t, ctx, srv, sessKey)
 				if !ok {
 					return errors.New("assignment missing")
 				}
@@ -579,7 +456,7 @@ func TestRetireProviderBlocksNewAssignment(t *testing.T) {
 				}
 				return nil
 			})
-			if present(t, ctx, servers["jp"], feedKey) || present(t, ctx, servers["jp"], tdKey) {
+			if present(t, ctx, srv, feedKey) || present(t, ctx, srv, tdKey) {
 				t.Fatal("a retired provider was assigned")
 			}
 		})

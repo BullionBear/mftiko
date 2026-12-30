@@ -3,46 +3,52 @@ package state
 import (
 	"context"
 	"fmt"
-	"strings"
+	"slices"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 )
 
 // APIWriter is the API server's write path (PROTOCOL §3.2 W10, DECISIONS E10-D006, E10-D042). The API does not campaign:
-// several replicas write at once, so there is no writer key and no fencing. What keeps two replicas from
-// overwriting each other is the caller's own compares in the same txn: create_revision == 0 to create, the
-// mod_revision it read to update or delete.
+// several replicas write at once, so there is no lease and no fence. What keeps two replicas from overwriting each
+// other is the caller's own compares in the same txn: create revision 0 to create, the mod revision it read to update
+// or delete.
 //
 // W1 holds by scope, checked before any I/O as Term checks its own:
 //   - put: the session specs of STS instances, the accounts of TD instances (the API rows of §3.1), and the
 //     exact retirement key of an instance (E12-D033);
-//   - delete: specs, accounts, and the session statuses of STS instances (W5). The retirement key is not
-//     deleted. etcd RBAC cannot keep the api user from putting a status, since one prefix grant covers both
-//     (E10-D040); this scope is what does.
+//   - delete: specs, accounts, and the session statuses of STS instances (W5). The retirement key is not deleted.
 //
-// Every key of a txn must route to one cluster (ErrCrossCluster): there are no cross-cluster writes.
-type APIWriter struct{ cl *Clusters }
+// The scope is all that does: the API server connects as the store's owner, whom the store does not check (E25-D009).
+type APIWriter struct {
+	st *Store
+	q  kv.Querier // the caller's transaction, or nil for one of its own
+}
 
-// APIWriter is c's write path for the API server. c should be dialled as the api user (AuthDial(UserAPI, …)), so
-// that etcd enforces the same rows the scope does.
-func (c *Clusters) APIWriter() *APIWriter { return &APIWriter{cl: c} }
+// APIWriter is s's write path for the API server.
+func (s *Store) APIWriter() *APIWriter { return &APIWriter{st: s} }
 
-// Txn runs If(cmps) Then(then) Else(els) in the one cluster every key routes to, and returns etcd's response:
-// Succeeded says whether cmps held. A key outside the API's scope is ErrNotWriter, keys in two clusters are
-// ErrCrossCluster, an unknown instance is ErrUnknownInstance; all before any I/O. Otherwise the error is the dial's
-// or etcd's, wrapped.
-func (w *APIWriter) Txn(ctx context.Context, cmps []clientv3.Cmp, then, els []clientv3.Op) (*clientv3.TxnResponse, error) {
-	region, err := routeTxn(w.cl.topo, apiScope{}, cmps, then, els)
-	if err != nil {
+// In is the same write path inside q, a transaction of the caller's: what Txn writes is there when that commits, with the
+// caller's own rows (E25-D017). From the first Txn on, every other writer of the store waits for it, so the rows come
+// first and the commit right after.
+func (w *APIWriter) In(q kv.Querier) *APIWriter { return &APIWriter{st: w.st, q: q} }
+
+// Txn runs If(cmps) Then(then) Else(els): Succeeded says whether cmps held. A key outside the API's scope is
+// ErrNotWriter, an unknown instance is ErrUnknownInstance; both before any I/O. Otherwise the error is the store's,
+// wrapped.
+func (w *APIWriter) Txn(ctx context.Context, cmps []kv.Cmp, then, els []kv.Op) (*kv.TxnResponse, error) {
+	if err := checkTxn(w.st.topo, apiScope{}, cmps, then, els); err != nil {
 		return nil, err
 	}
-	cli, err := w.cl.client(ctx, region)
-	if err != nil {
-		return nil, err
+	t := kv.Txn{If: cmps, Then: then, Else: els}
+	var resp *kv.TxnResponse
+	var err error
+	if w.q != nil {
+		resp, err = t.In(ctx, w.q)
+	} else {
+		resp, err = w.st.c.Txn(ctx, t)
 	}
-	resp, err := cli.Txn(ctx).If(cmps...).Then(then...).Else(els...).Commit()
 	if err != nil {
-		return nil, fmt.Errorf("state: txn in %s: %w", region, err)
+		return nil, fmt.Errorf("state: %w", err)
 	}
 	return resp, nil
 }
@@ -50,17 +56,15 @@ func (w *APIWriter) Txn(ctx context.Context, cmps []clientv3.Cmp, then, els []cl
 // apiScope is what the API may put and delete (PROTOCOL §3.1, W10).
 type apiScope struct{}
 
-func (apiScope) check(key, end []byte, del bool) error {
-	k := string(key)
-	if _, ok := RetiredInstance(k); ok {
-		// Put of the exact key only. Routing has already required the instance
-		// to exist. Delete, and any range, stay refused: the record is permanent.
-		if !del && len(end) == 0 {
+func (apiScope) check(key, end string, del bool) error {
+	if _, ok := RetiredInstance(key); ok {
+		// Put of the exact key only: checkKey has refused a range. Delete stays refused: the record is permanent.
+		if !del {
 			return nil
 		}
-		return fmt.Errorf("%w: api may not delete %q", ErrNotWriter, k)
+		return fmt.Errorf("%w: api may not delete %q", ErrNotWriter, key)
 	}
-	p, inst, err := Owner(k)
+	p, inst, err := Owner(key)
 	if err != nil {
 		return err
 	}
@@ -74,20 +78,15 @@ func (apiScope) check(key, end []byte, del bool) error {
 	case PlaneTD:
 		prefixes = []string{AccountPrefix(inst)}
 	}
-	for _, pre := range prefixes {
-		if !strings.HasPrefix(k, pre) {
-			continue
-		}
-		if len(end) == 0 || (string(end) != "\x00" && string(end) <= clientv3.GetPrefixRangeEnd(pre)) {
-			return nil
-		}
+	if slices.ContainsFunc(prefixes, func(pre string) bool { return within(pre, key, end) }) {
+		return nil
 	}
 	verb := "write"
 	if del {
 		verb = "delete"
 	}
-	if len(end) > 0 {
-		return fmt.Errorf("%w: api may not %s [%q, %q)", ErrNotWriter, verb, k, end)
+	if end != "" {
+		return fmt.Errorf("%w: api may not %s [%q, %q)", ErrNotWriter, verb, key, end)
 	}
-	return fmt.Errorf("%w: api may not %s %q", ErrNotWriter, verb, k)
+	return fmt.Errorf("%w: api may not %s %q", ErrNotWriter, verb, key)
 }

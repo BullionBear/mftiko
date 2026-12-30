@@ -24,9 +24,8 @@ const (
 	PlaneCtl Plane = "ctl"
 )
 
-// ControllerInstance is the controller's instance name. Every controller process uses it, so two of them fence
-// each other in every cluster even when their topologies disagree on the home region (PROTOCOL §3.2 W2, E09-D007).
-// Topology.Instances[ControllerInstance] is the home region.
+// ControllerInstance is the controller's instance name. Every controller process uses it, so two of them fence each other
+// (PROTOCOL §3.2 W2, E09-D007).
 const ControllerInstance = "controller"
 
 func (p Plane) valid() bool { return p.agent() || p == PlaneCtl }
@@ -34,8 +33,8 @@ func (p Plane) valid() bool { return p.agent() || p == PlaneCtl }
 // agent reports whether p is one of the three agent planes, the ones with workers.
 func (p Plane) agent() bool { return p == PlaneSTS || p == PlaneMD || p == PlaneTD }
 
-// instanceName is the instance name syntax (PROTOCOL §2).
-var instanceName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+// instanceName is the instance name syntax (PROTOCOL §2). An instance name is also a Postgres role: 63 bytes at most.
+var instanceName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
 // WorkerHash is h in PROTOCOL §2: hex(sha256(worker key))[:16].
 func WorkerHash(workerKey string) string {
@@ -116,13 +115,13 @@ func SessionDemandKey(stsInst, sessionID string) string {
 	return DemandPrefix(PlaneSTS, stsInst) + sessionID
 }
 
-// MDDemandKey is an MD demand entry, written by the controller into the MD instance's cluster (PROTOCOL §3.1, E00-D005).
+// MDDemandKey is an MD demand entry, written by the controller (PROTOCOL §3.1).
 // entry is feed/{feed key} or select/{name}, appended verbatim.
 func MDDemandKey(mdInst, sessionID, entry string) string {
 	return DemandPrefix(PlaneMD, mdInst) + sessionID + "/" + entry
 }
 
-// TDDemandKey is a TD demand entry, written by the controller into the TD instance's cluster (PROTOCOL §3.1, E00-D005).
+// TDDemandKey is a TD demand entry, written by the controller (PROTOCOL §3.1).
 func TDDemandKey(tdInst, sessionID string, apiID int64) string {
 	return DemandPrefix(PlaneTD, tdInst) + sessionID + "/" + apiIDString(apiID)
 }
@@ -143,16 +142,6 @@ func TDAckKey(tdInst, sessionID string, apiID int64) string {
 // TDAckPrefix lists every ack of a TD instance.
 func TDAckPrefix(tdInst string) string { return instPrefix(PlaneTD, tdInst) + "ack/" }
 
-// ElectionPrefix is where an instance's agents, or the controller's processes, campaign (PROTOCOL §3.2 W2).
-// concurrency.Election appends the "/".
-func ElectionPrefix(p Plane, inst string) string { return instPrefix(p, inst) + "election" }
-
-// EpochKey holds the instance's epoch, 20-digit zero-padded decimal (PROTOCOL §2, §3.2 W2).
-func EpochKey(p Plane, inst string) string { return instPrefix(p, inst) + "epoch" }
-
-// WriterKey is the fencing key, one copy in every cluster the instance writes to (PROTOCOL §3.2 W2).
-func WriterKey(p Plane, inst string) string { return instPrefix(p, inst) + "writer" }
-
 // AgentKey is the AgentRecord of an agent or of the controller (PROTOCOL §3.1).
 func AgentKey(p Plane, inst string) string { return instPrefix(p, inst) + "agent" }
 
@@ -161,8 +150,7 @@ func AgentKey(p Plane, inst string) string { return instPrefix(p, inst) + "agent
 const RetiredPrefix = Root + "/retired/"
 
 // RetiredKey is the permanent marker that inst is retired. The value is the
-// instance name; readers care only that the key exists. It lives in inst's
-// home region. The API writes it and does not delete it (E12-D033, E12-D036).
+// instance name; readers care only that the key exists. The API writes it and does not delete it (E12-D033, E12-D036).
 func RetiredKey(inst string) string { return RetiredPrefix + inst }
 
 // RetiredInstance reports the instance named by an exact retirement key.
@@ -175,22 +163,14 @@ func RetiredInstance(key string) (string, bool) {
 	return inst, true
 }
 
-// RetireCleanTargets are the keys mftiko-retire-clean may delete for one
-// instance (E12-D035). prefixes take a prefix delete; exact are single keys.
-// They are the keys W1 assigns to that instance. spec, demand and account are
-// absent: a grant wide enough to delete them would let a live agent delete
-// another writer's keys. scope is absent too: it is this TD agent's key, and it
-// is kept forever (E21-D067).
-func RetireCleanTargets(p Plane, inst string) (prefixes, exact []string) {
+// RetireCleanTargets are the prefixes mftiko-store clean deletes for one retired instance (E12-D035): the keys W1 assigns
+// to it. Its AgentRecord went with its last lease. spec, demand and account are absent: they are other writers' keys.
+// scope is absent too: it is this TD agent's key, and it is kept forever (E21-D067).
+func RetireCleanTargets(p Plane, inst string) (prefixes []string) {
 	if !p.agent() {
-		return nil, nil
+		return nil
 	}
-	exact = []string{EpochKey(p, inst), WriterKey(p, inst), AgentKey(p, inst)}
-	prefixes = []string{
-		ElectionPrefix(p, inst) + "/",
-		WorkerStatusPrefix(p, inst),
-		IncarnationPrefix(p, inst),
-	}
+	prefixes = []string{WorkerStatusPrefix(p, inst), IncarnationPrefix(p, inst)}
 	switch p {
 	case PlaneSTS:
 		prefixes = append(prefixes, SessionStatusPrefix(inst))
@@ -199,7 +179,7 @@ func RetireCleanTargets(p Plane, inst string) (prefixes, exact []string) {
 	case PlaneTD:
 		prefixes = append(prefixes, TDAckPrefix(inst))
 	}
-	return prefixes, exact
+	return prefixes
 }
 
 // WorkerStatusKey is one worker's WorkerStatus; h is WorkerHash of the worker key (PROTOCOL §3.1).
@@ -252,7 +232,7 @@ func SessionOf(key string) (string, bool) {
 }
 
 // Owner returns the plane and instance a key belongs to: the two path segments after Root. Every key in
-// PROTOCOL §3.1 is /{plane}/{inst}/..., and that instance is the one the routing rule (PROTOCOL §3, E00-D005) names:
+// PROTOCOL §3.1 is /{plane}/{inst}/..., and that instance is the one that acts on it:
 // session spec, demand and status -> the STS instance, demand entry and ack -> the provider, everything else -> the
 // instance.
 // A prefix that ends right after the instance (Root/{plane}/{inst}/) also resolves.

@@ -37,11 +37,8 @@ bins=(
 	mftiko-sym
 	mftiko-mdfetch
 	mftiko-migrate
-	mftiko-etcd-roles
-	mftiko-etcd-backup
-	mftiko-retire-clean
+	mftiko-store
 	mftiko-seal
-	mftiko-account-import
 	mftiko-latency-exporter
 )
 

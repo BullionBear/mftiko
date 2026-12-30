@@ -8,15 +8,14 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"go.etcd.io/etcd/api/v3/mvccpb"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	tdctlv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/tdctl/v1"
 	workerv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/worker/v1"
 	"github.com/BullionBear/mftiko/internal/platform/agent"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 	"github.com/BullionBear/mftiko/internal/td/account"
 )
 
@@ -103,27 +102,27 @@ type seqKV struct {
 	cre      map[string]int64
 }
 
-func (s *seqKV) Get(ctx context.Context, key string, _ ...clientv3.OpOption) (*clientv3.GetResponse, error) {
+func (s *seqKV) Get(ctx context.Context, key string, _ ...kv.OpOption) (*kv.GetResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	v, ok := s.val[key]
 	if !ok {
-		return &clientv3.GetResponse{}, nil
+		return &kv.GetResponse{}, nil
 	}
-	return &clientv3.GetResponse{Kvs: []*mvccpb.KeyValue{{
-		Key: []byte(key), Value: []byte(v), ModRevision: s.mod[key], CreateRevision: s.cre[key],
+	return &kv.GetResponse{Kvs: []*kv.KeyValue{{
+		Key: key, Value: []byte(v), ModRevision: s.mod[key], CreateRevision: s.cre[key],
 	}}}, nil
 }
 
-func (s *seqKV) Txn(ctx context.Context, _ []clientv3.Cmp, _ []clientv3.Op, _ []clientv3.Op) (*clientv3.TxnResponse, error) {
+func (s *seqKV) Txn(ctx context.Context, _ []kv.Cmp, _ []kv.Op, _ []kv.Op) (*kv.TxnResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	s.txns++
 	if s.nextFail > 0 {
 		s.nextFail--
-		return &clientv3.TxnResponse{Succeeded: false}, nil
+		return &kv.TxnResponse{Succeeded: false}, nil
 	}
 	s.puts++
 	s.val[s.key] = s.next
@@ -131,47 +130,41 @@ func (s *seqKV) Txn(ctx context.Context, _ []clientv3.Cmp, _ []clientv3.Op, _ []
 	if s.cre[s.key] == 0 {
 		s.cre[s.key] = s.mod[s.key]
 	}
-	return &clientv3.TxnResponse{Succeeded: true}, nil
+	return &kv.TxnResponse{Succeeded: true}, nil
 }
 
-func (s *seqKV) Put(context.Context, string, string, ...clientv3.OpOption) error {
+func (s *seqKV) Put(context.Context, string, string) error {
 	return errors.New("put")
 }
 
-func (s *seqKV) Delete(context.Context, string, ...clientv3.OpOption) error {
+func (s *seqKV) Delete(context.Context, string, ...kv.OpOption) error {
 	return errors.New("delete")
 }
 
 func TestRecordScopes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	srv := etcdtest.Start(t)
+	srv := kvtest.Start(t)
 	const inst = "td-tw-1"
 	topo := state.Topology{
-		Regions:   map[string]state.Region{"tw": {Endpoints: srv.Endpoints()}},
 		Instances: map[string]string{state.ControllerInstance: "tw", inst: "tw"},
 	}
-	tables, err := state.AuthTables(topo, map[string]state.Plane{inst: state.PlaneTD})
+	roles, err := state.StoreRoles(topo, map[string]state.Plane{inst: state.PlaneTD})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := state.EnsureAuth(ctx, srv.Client(t), tables["tw"], etcdtest.Password); err != nil {
-		t.Fatal(err)
-	}
-	cl, err := state.NewClusters(topo, nil, state.AuthDial(inst, etcdtest.Password(inst)))
+	srv.Apply(t, roles)
+	cl, err := state.NewStore(topo, srv.DSNAs(inst), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cl.Close() })
+	t.Cleanup(cl.Close)
 	term, err := state.Campaign(ctx, cl, state.PlaneTD, inst, state.TermOptions{ID: "scope-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { term.Close(context.Background()) })
-	reader, err := cl.Reader("tw")
-	if err != nil {
-		t.Fatal(err)
-	}
+	reader := cl.Reader()
 	var buf bytes.Buffer
 	p := &plane{inst: inst, get: reader, w: term, log: zerolog.New(&buf)}
 
@@ -198,11 +191,11 @@ func TestRecordScopes(t *testing.T) {
 	key8 := state.ScopeKey(inst, 42, 8)
 	kv7 := scopeKV(t, ctx, srv, key7)
 	kv8 := scopeKV(t, ctx, srv, key8)
-	if string(kv7.Value) != "100" || kv7.Lease != 0 {
-		t.Fatalf("uid 7: %q lease %d", kv7.Value, kv7.Lease)
+	if string(kv7.Value) != "100" {
+		t.Fatalf("uid 7: %q", kv7.Value)
 	}
-	if string(kv8.Value) != "50" || kv8.Lease != 0 {
-		t.Fatalf("uid 8: %q lease %d", kv8.Value, kv8.Lease)
+	if string(kv8.Value) != "50" {
+		t.Fatalf("uid 8: %q", kv8.Value)
 	}
 	if !scopeAbsent(t, ctx, srv, state.ScopeKey(inst, 42, 0)) || !scopeAbsent(t, ctx, srv, state.ScopeKey(inst, 42, 9)) {
 		t.Fatal("uid 0 or a non-positive since was written")
@@ -234,8 +227,8 @@ func TestRecordScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	kv7 = scopeKV(t, ctx, srv, key7)
-	if string(kv7.Value) != "40" || kv7.ModRevision == rev || kv7.Lease != 0 {
-		t.Fatalf("earlier since: %q rev %d lease %d", kv7.Value, kv7.ModRevision, kv7.Lease)
+	if string(kv7.Value) != "40" || kv7.ModRevision == rev {
+		t.Fatalf("earlier since: %q rev %d", kv7.Value, kv7.ModRevision)
 	}
 
 	nine := state.ScopeKey(inst, 42, 11)
@@ -266,8 +259,8 @@ func TestRecordScopes(t *testing.T) {
 	if err := p.recordScopes(ctx, map[agent.WorkerKey]agent.Observed{WorkerKey(42): {Report: fix}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := scopeKV(t, ctx, srv, junk); string(got.Value) != "7" || got.Lease != 0 {
-		t.Fatalf("junk replaced: %q lease %d", got.Value, got.Lease)
+	if got := scopeKV(t, ctx, srv, junk); string(got.Value) != "7" {
+		t.Fatalf("junk replaced: %q", got.Value)
 	}
 	if !bytes.Contains(buf.Bytes(), []byte("scope value replaced")) {
 		t.Fatalf("log %q", buf.String())
@@ -301,7 +294,7 @@ func scopeReport(m map[uint32]int64) (*workerv1.Report, error) {
 	return &workerv1.Report{Contract: account.Contract, Payload: b}, nil
 }
 
-func scopeKV(t *testing.T, ctx context.Context, srv *etcdtest.Server, key string) *mvccpb.KeyValue {
+func scopeKV(t *testing.T, ctx context.Context, srv *kvtest.Server, key string) *kv.KeyValue {
 	t.Helper()
 	resp, err := srv.Client(t).Get(ctx, key)
 	if err != nil {
@@ -313,7 +306,7 @@ func scopeKV(t *testing.T, ctx context.Context, srv *etcdtest.Server, key string
 	return resp.Kvs[0]
 }
 
-func scopeAbsent(t *testing.T, ctx context.Context, srv *etcdtest.Server, key string) bool {
+func scopeAbsent(t *testing.T, ctx context.Context, srv *kvtest.Server, key string) bool {
 	t.Helper()
 	resp, err := srv.Client(t).Get(ctx, key)
 	if err != nil {

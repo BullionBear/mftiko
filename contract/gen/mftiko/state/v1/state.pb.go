@@ -153,7 +153,7 @@ type Account struct {
 	// 帳號種類（DECISIONS E03-D001），不是 venue：BinancePM 可以交易 Binance、BinanceUM、BinanceCM 的商品。
 	// 兩個 enum 的名稱可能相同（帳號種類 BinanceUM 交易 venue BinanceUM），不可互查。
 	Kind              string           `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
-	SealedCredentials []byte           `protobuf:"bytes,3,opt,name=sealed_credentials,json=sealedCredentials,proto3" json:"sealed_credentials,omitempty"` // AccountCredentials 以 TD instance 的公鑰封裝（E06-D013、§3.6）；etcd 裡不放明文
+	SealedCredentials []byte           `protobuf:"bytes,3,opt,name=sealed_credentials,json=sealedCredentials,proto3" json:"sealed_credentials,omitempty"` // AccountCredentials 以 TD instance 的公鑰封裝（E06-D013、§3.6）；store 裡不放明文
 	Settings          *AccountSettings `protobuf:"bytes,4,opt,name=settings,proto3" json:"settings,omitempty"`
 	Enabled           bool             `protobuf:"varint,5,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	Worker            *AccountWorker   `protobuf:"bytes,6,opt,name=worker,proto3" json:"worker,omitempty"` // 這個帳號的 TD 實作（E24-D023）。不設就是內建的
@@ -294,7 +294,7 @@ func (x *AccountWorker) GetParams() []byte {
 	return nil
 }
 
-// sealed_credentials 封裝前的明文（E06-D013）。只在封裝工具、API server 與 TD agent 的記憶體裡；不進 etcd、不進 log。
+// sealed_credentials 封裝前的明文（E06-D013）。只在封裝工具、API server 與 TD agent 的記憶體裡；不進 store、不進 log。
 // api_id 與 kind 一起封進去，解開之後與帳號的 key、宣告比對：一個帳號的密文搬到另一個帳號底下就解不出來用。
 type AccountCredentials struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -625,7 +625,7 @@ type DemandEntry struct {
 	//	*DemandEntry_Selector
 	//	*DemandEntry_ApiId
 	Target        isDemandEntry_Target `protobuf_oneof:"target"`
-	SpecRevision  int64                `protobuf:"varint,10,opt,name=spec_revision,json=specRevision,proto3" json:"spec_revision,omitempty"` // 推導自哪一版 session spec；只供除錯，可能來自另一個 cluster，不做比較
+	SpecRevision  int64                `protobuf:"varint,10,opt,name=spec_revision,json=specRevision,proto3" json:"spec_revision,omitempty"` // 推導自哪一版 session spec；只供除錯，不做比較
 	AlgoIds       []uint32             `protobuf:"varint,11,rep,packed,name=algo_ids,json=algoIds,proto3" json:"algo_ids,omitempty"`         // 只有帳號項目：同 AccountDecl.algo_ids。TD agent 不讀它（E06-D016）
 	Source        *v11.SourceDecl      `protobuf:"bytes,12,opt,name=source,proto3" json:"source,omitempty"`                                  // 只有 feed 項目：FeedDecl.source 指名的宣告，從 spec 原樣抄。不設 = 內建（E24-D003）
 	unknownFields protoimpl.UnknownFields
@@ -947,7 +947,7 @@ func (*Binding_Selector) isBinding_Target() {}
 
 func (*Binding_ApiId) isBinding_Target() {}
 
-// 不綁 lease（§3.2 W7）。provider 的 AgentRecord 不在時，是它最後寫下的狀態。
+// 不跟著租約（§3.2 W7）。provider 的 AgentRecord 不在時，是它最後寫下的狀態。
 type EntryStatus struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	State  EntryState             `protobuf:"varint,1,opt,name=state,proto3,enum=mftiko.state.v1.EntryState" json:"state,omitempty"`
@@ -1034,7 +1034,7 @@ func (x *EntryStatus) GetUpdatedAtNs() int64 {
 	return 0
 }
 
-// 綁在選主 session 的 lease 上（§3.2 W7）：存在就表示這個 instance 有活著的 agent。
+// 跟著租約（§3.2 W7）：存在就表示這個 instance 有活著的 agent。
 type AgentRecord struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Plane         string                 `protobuf:"bytes,1,opt,name=plane,proto3" json:"plane,omitempty"`
@@ -1135,7 +1135,7 @@ func (x *AgentRecord) GetLogAddr() string {
 	return ""
 }
 
-// 不綁 lease（§3.2 W7）。階段或 conditions 改變時寫；worker 確定不在之後由 agent 刪除。
+// 不跟著租約（§3.2 W7）。階段或 conditions 改變時寫；worker 確定不在之後由 agent 刪除。
 type WorkerStatus struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
 	Worker      *v1.WorkerRef          `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`

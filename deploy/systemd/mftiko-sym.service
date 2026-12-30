@@ -6,7 +6,7 @@
 
 [Unit]
 Description=mftiko SYM
-After=network-online.target etcd.service nats.service
+After=network-online.target postgresql.service nats.service
 Wants=network-online.target
 StartLimitIntervalSec=0
 

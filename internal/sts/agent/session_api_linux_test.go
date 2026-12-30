@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 	"google.golang.org/protobuf/proto"
 
@@ -20,10 +19,7 @@ import (
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/api"
-	"github.com/BullionBear/mftiko/internal/platform/pgtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
-	"github.com/BullionBear/mftiko/migrations"
 )
 
 // sessionAPIToken is the bearer the test sends. The API stores only its SHA-256 (E10-D009).
@@ -85,9 +81,6 @@ func TestScenarioSessionCreateAndEnd(t *testing.T) {
 func (e *env) startAPI(conf map[string]any) string {
 	t := e.t
 	t.Helper()
-	pg := pgtest.Start(t)
-	applySessionSchema(t, pg.DSN())
-
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -96,11 +89,9 @@ func (e *env) startAPI(conf map[string]any) string {
 	ln.Close()
 
 	dep, err := json.Marshal(struct {
-		Regions   map[string]state.Region `json:"regions"`
-		Instances map[string]string       `json:"instances"`
-		Planes    map[string]string       `json:"planes"`
+		Instances map[string]string `json:"instances"`
+		Planes    map[string]string `json:"planes"`
 	}{
-		Regions:   e.cfg.Topology.Regions,
 		Instances: e.cfg.Topology.Instances,
 		Planes:    map[string]string{e.inst(): "sts"},
 	})
@@ -120,12 +111,11 @@ func (e *env) startAPI(conf map[string]any) string {
 	buf := &syncBuf{}
 	log := zerolog.New(buf).Level(zerolog.InfoLevel)
 	cfg, err := api.Load(bytes.NewReader(dep), bytes.NewReader(raw), api.Input{
-		EtcdPassword: etcdtest.Password(state.UserAPI),
-		CookieKey:    "cookie-key",
-		AccountKeys:  "v1:ERERERERERERERERERERERERERERERERERERERERERE=",
-		PostgresDSN:  pg.DSN(),
-		Mirror:       state.MirrorOptions{ProbeInterval: 50 * time.Millisecond, Log: &log},
-		Log:          log,
+		CookieKey:   "cookie-key",
+		AccountKeys: "v1:ERERERERERERERERERERERERERERERERERERERERERE=",
+		PostgresDSN: e.s.DSN(),
+		Mirror:      state.MirrorOptions{Poll: 50 * time.Millisecond, Log: &log},
+		Log:         log,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -163,26 +153,6 @@ func (e *env) startAPI(conf map[string]any) string {
 		return resp.StatusCode == http.StatusOK && bytes.Contains(raw.Bytes(), []byte(`"unavailable_regions":[]`))
 	})
 	return base
-}
-
-func applySessionSchema(t *testing.T, dsn string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	for _, name := range []string{"0003_audit.up.sql", "0004_session_records.up.sql", "0005_session_records_final.up.sql", "0012_session_record_api_ids.up.sql"} {
-		b, err := migrations.FS.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := pgtest.ExecSQL(ctx, conn, string(b)); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-	}
 }
 
 func sessionPost(t *testing.T, url, body string) (int, http.Header, []byte) {

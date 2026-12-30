@@ -2,13 +2,15 @@
 
 #385 的紀錄。依 [DECISIONS.md](../../docs/DECISIONS.md) E12-D075–E12-D078。步驟照 [runbook.md](../../docs/runbook.md) 做，runbook 以外多出來的步驟記在最後一節，並補回 runbook。
 
+這是 2026-10-26 的紀錄，當時控制平面是每個 region 一個 etcd；下面的環境、結果與問題照當時寫。`drill.sh` 已改成 E25 之後的部署（控制平面只有主機 A 的 Postgres），改過之後還沒有在兩台主機上跑過：斷網的 `etcd-md`、`etcd-sts-b` 現在是 `pg-md`、`pg-sts-b`，`ctl-jp2` 沒有了。
+
 `drill.sh` 從這台機器以 ssh 操作兩台主機。可以重跑的部分都在裡面：
 
 ```sh
 D=deploy/drill/drill.sh
 $D infra                       # 使用者、nats-server、Postgres 與 registry 的容器
 $D release <tag> <dist 目錄>    # 兩台都 mftiko-release fetch、install
-$D configure <nats 目錄> <tag>  # 兩台的 /etc/mftiko/*（etcd 使用者由 mftiko-etcd-roles -apply 補上）
+$D configure <nats 目錄> <tag>  # 兩台的 /etc/mftiko/*（Postgres 角色由 mftiko-store roles -apply 補上）
 $D session <api_id>            # 兩個演練 session
 $D status                      # unit、NRestarts、readyz、gauge、shim 與 worker 的 PID
 $D orders <RFC 3339>           # 兩個 session 從那個時間起的下單統計與最長空窗

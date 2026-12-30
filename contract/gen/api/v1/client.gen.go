@@ -105,14 +105,14 @@ type ClientInterface interface {
 
 	// CreateAccountWithBody 建立帳號
 	//
-	// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描 region 的副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 etcd。
+	// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 store。
 	// `credentials` 必填，缺少回 400（E10-D062）。明文以帳號金鑰做 AEAD 存進 Postgres（E21-D003、E21-D019）。`api_id` 與 `kind` 一起封進去。明文與 AEAD 都不進回應。sealbox 在建立 session 時才寫進該 instance 的副本（E21-D005）。
 	// `key_type` 必須在該種類的 `key_types` 內，passphrase 依種類必須有或不能有，key 與 secret 不可為空；違反回 400，錯誤只說欄位，不向交易所驗證 key（E10-D064）。
 	// 請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。
 	// `exch_account_uid` 必填。去掉前後空白後不可為空，最長 64 字元（E21-D025）。`exchange` 由 kind 推出，不由呼叫端指定（E21-D008）。
 	// `name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。軟刪除後的名稱可以再用。
 	// `enabled` 不公開，API 一律寫 true（E10-D034）。
-	// Postgres 不可用回 503 `storage_unavailable`。TD region 不可用不影響建立。
+	// Postgres 不可用回 503 `storage_unavailable`。store 不可用不影響建立。
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -121,14 +121,14 @@ type ClientInterface interface {
 
 	// CreateAccount 建立帳號
 	//
-	// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描 region 的副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 etcd。
+	// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 store。
 	// `credentials` 必填，缺少回 400（E10-D062）。明文以帳號金鑰做 AEAD 存進 Postgres（E21-D003、E21-D019）。`api_id` 與 `kind` 一起封進去。明文與 AEAD 都不進回應。sealbox 在建立 session 時才寫進該 instance 的副本（E21-D005）。
 	// `key_type` 必須在該種類的 `key_types` 內，passphrase 依種類必須有或不能有，key 與 secret 不可為空；違反回 400，錯誤只說欄位，不向交易所驗證 key（E10-D064）。
 	// 請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。
 	// `exch_account_uid` 必填。去掉前後空白後不可為空，最長 64 字元（E21-D025）。`exchange` 由 kind 推出，不由呼叫端指定（E21-D008）。
 	// `name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。軟刪除後的名稱可以再用。
 	// `enabled` 不公開，API 一律寫 true（E10-D034）。
-	// Postgres 不可用回 503 `storage_unavailable`。TD region 不可用不影響建立。
+	// Postgres 不可用回 503 `storage_unavailable`。store 不可用不影響建立。
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -137,24 +137,24 @@ type ClientInterface interface {
 
 	// DeleteAccount 刪除帳號
 	//
-	// 軟刪除：Postgres 列留下並設 `deleted_at`，每個副本的 etcd 投影刪掉；副本列留下，由 reconcile 再試 etcd 刪除（E21-D012、E21-D024）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。任一副本所在的 region 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 region。.
+	// 軟刪除：Postgres 列留下並設 `deleted_at`，它的副本與 store 裡的帳號一起刪掉（E21-D012、E21-D024、E25-D017）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。.
 	//
 	// Corresponds with DELETE /accounts/{api_id} (the `DeleteAccount` operationId).
 	DeleteAccount(ctx context.Context, apiId APIID, params *DeleteAccountParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetAccount 取得帳號
 	//
-	// 讀 Postgres（E21-D029）。不含憑證、密文或指紋（E10-D063）。已軟刪除的帳號省略 `include_deleted` 時回 404。region 不可用仍回 200。.
+	// 讀 Postgres（E21-D029）。不含憑證、密文或指紋（E10-D063）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。.
 	//
 	// Corresponds with GET /accounts/{api_id} (the `GetAccount` operationId).
 	GetAccount(ctx context.Context, apiId APIID, params *GetAccountParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdateAccountWithBody 更新帳號
 	//
-	// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 etcd 的 `mod_revision`。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。任一副本所在的 region 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 region。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
+	// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 store 的 revision。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
 	//
 	// **換憑證或改 `settings` 會重啟這個帳號的 account worker**（E10-D034）：新連線與 recon 完成前，這個帳號的下單路徑是斷的。
-	// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 etcd，不會重啟。
+	// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 store，不會重啟。
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -163,10 +163,10 @@ type ClientInterface interface {
 
 	// UpdateAccount 更新帳號
 	//
-	// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 etcd 的 `mod_revision`。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。任一副本所在的 region 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 region。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
+	// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 store 的 revision。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
 	//
 	// **換憑證或改 `settings` 會重啟這個帳號的 account worker**（E10-D034）：新連線與 recon 完成前，這個帳號的下單路徑是斷的。
-	// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 etcd，不會重啟。
+	// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 store，不會重啟。
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -208,7 +208,8 @@ type ClientInterface interface {
 	// | `instance` | `InstanceDetail` |
 	// | `reset` | `ResetEvent`：重新 list 這些 topic |
 	//
-	// - `id` 是各 region 的 etcd revision：`<region>=<rev>[;<region>=<rev>…]`。重連時帶 `Last-Event-ID`，從各 region 的 revision 接著送，連到任何一個副本都接得上。某個 region 已經 compacted，就送 `reset`。
+	// - `id` 是 store 的 revision，內容不透明。重連時帶 `Last-Event-ID`，連到任何一個副本都接得上：先送這之後刪掉的 session（`session_removed`），再送目前的狀態。接不上的 `id`（太舊，或不是這個 API 給的）先送 `reset`（E25-D010）。
+	// - store 不可用時，連線留著，已送出的資源再送一次，`freshness` 列出每個 region。
 	// - 連上時先送每個符合條件資源的目前狀態，再送後續的變化。
 	// - 每 15 秒送一行註解（`: keepalive`）當心跳。
 	// - 部署要求 HTTP/2。認證用 cookie：瀏覽器的 `EventSource` 不能帶 header。
@@ -233,9 +234,9 @@ type ClientInterface interface {
 
 	// RetireInstance 永久退役一個 instance
 	//
-	// 在該 instance 的 region 寫 `/retired/{name}`，並在 Postgres `retired_instances` 記一列（E12-D033）。
+	// 在 store 寫 `/retired/{name}`，並在 Postgres `retired_instances` 記一列（E12-D033）。
 	// `AgentRecord` 還在時回 409 `conflict`，不寫。agent 不在時重複呼叫回 204。
-	// 不在 topology 的名稱，以及 controller，回 404。region 不可用回 503。
+	// 不在 topology 的名稱，以及 controller，回 404。store 不可用回 503。
 	// API 不刪這個 key。
 	//
 	// Corresponds with POST /instances/{name}/retire (the `RetireInstance` operationId).
@@ -243,10 +244,10 @@ type ClientInterface interface {
 
 	// ListScopes 列出交易範圍
 	//
-	// 從每個 region 的 mirror 讀 `/td/{inst}/scope/{api_id}/{uid}`（E21-D009、E21-D010、E21-D068）。
+	// 從副本讀 `/td/{inst}/scope/{api_id}/{uid}`（E21-D009、E21-D010、E21-D068）。
 	// 不帶 `api_id` 列出全部。同一個 `(api_id, uid)` 在多個 instance 上時合併成一筆，`since` 取最早的。
-	// 有 region 不可用時，它的 key 不在這次結果裡，並列在 `freshness.unavailable_regions`。
-	// 這次結果是不完整的：不能當成沒有 scope，也不能把看到的 `since` 當成最早。全部 region 不可用仍回 200。
+	// store 不可用時，結果是空的，`freshness.unavailable_regions` 列出每個 region。
+	// 這時仍回 200，不能當成沒有 scope。
 	// 商品是 SYM 的 UID。
 	//
 	// Corresponds with GET /scopes (the `ListScopes` operationId).
@@ -254,7 +255,7 @@ type ClientInterface interface {
 
 	// ListSessionRecords 列出 session 的歷史紀錄
 	//
-	// 來自 Postgres，包含 etcd 已刪除的 session（E10-D031）。依 `created_at` 由新到舊。`api_id` 只留 spec 引用了這個帳號的紀錄（E21-D072）。.
+	// 來自 Postgres，包含 store 已刪除的 session（E10-D031）。依 `created_at` 由新到舊。`api_id` 只留 spec 引用了這個帳號的紀錄（E21-D072）。.
 	//
 	// Corresponds with GET /session-records (the `ListSessionRecords` operationId).
 	ListSessionRecords(ctx context.Context, params *ListSessionRecordsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -273,10 +274,10 @@ type ClientInterface interface {
 
 	// CreateSessionWithBody 部署 session
 	//
-	// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 etcd 的 spec，最後標成 `created`（E10-D031）。
+	// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 	// `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-	// Postgres 或該 STS instance 的 region 不可用時回 503，不寫 etcd。
-	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+	// Postgres 不可用時回 503。
+	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -285,10 +286,10 @@ type ClientInterface interface {
 
 	// CreateSession 部署 session
 	//
-	// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 etcd 的 spec，最後標成 `created`（E10-D031）。
+	// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 	// `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-	// Postgres 或該 STS instance 的 region 不可用時回 503，不寫 etcd。
-	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+	// Postgres 不可用時回 503。
+	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -297,7 +298,7 @@ type ClientInterface interface {
 
 	// DeleteSession 刪除 terminal 的 session
 	//
-	// 相當於 `docker rm`（E10-D017）。先把最後的 status 寫進 `session_records` 並關閉那一列，再以 txn 刪 etcd 的 spec 與 status（E10-D031）。
+	// 相當於 `docker rm`（E10-D017）。在同一個 transaction 裡把最後的 status 寫進 `session_records`、關閉那一列，並刪掉 store 的 spec 與 status（E10-D031、E25-D017）。
 	// 之後 STS 清掉主機上的 log 與目錄（E10-D016）。非 terminal 的回 409（`not_terminal`）：要結束 session 用 `POST /sessions/{session_id}/end`。
 	// 保留期到了 API 也會自己刪。
 	//
@@ -333,7 +334,7 @@ type ClientInterface interface {
 	// - 兩邊的起點都到了才送第一則事件。任一條 `removed` 就送 `end`，`reason` 是 `removed`。`follow` 時兩邊都 `final` 才送 `end`，`reason` 是 `terminal`。沒有 `follow` 時兩邊都 `eof` 才送 `end`，`reason` 是 `eof`。
 	// - 每 15 秒一行 `: keepalive`。agent 的空 frame 不轉成事件。
 	// - 認證是 cookie 或 `Authorization: Bearer`（E10-D009），不是 agent 的 log token。
-	// - session 不存在，或 agent 回 404，是 404 `not_found`。`log_addr` 是空的、連不上、agent 回 401 或 503，是 503 `logs_unavailable`（E14-D013、E14-D015）。該 STS 的 region 讀不到是 503 `region_unavailable`（E10-D014）。
+	// - session 不存在，或 agent 回 404，是 404 `not_found`。`log_addr` 是空的、連不上、agent 回 401 或 503，是 503 `logs_unavailable`（E14-D013、E14-D015）。store 讀不到是 503 `region_unavailable`（E10-D014）。
 	// - worker key 是 `sts/<session_id>`。同一個 session 的所有 incarnation 寫同一組檔，這裡不帶 incarnation。
 	//
 	// Corresponds with GET /sessions/{session_id}/logs (the `GetSessionLogs` operationId).
@@ -399,14 +400,14 @@ func (c *Client) ListAccounts(ctx context.Context, params *ListAccountsParams, r
 
 // CreateAccountWithBody 建立帳號
 //
-// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描 region 的副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 etcd。
+// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 store。
 // `credentials` 必填，缺少回 400（E10-D062）。明文以帳號金鑰做 AEAD 存進 Postgres（E21-D003、E21-D019）。`api_id` 與 `kind` 一起封進去。明文與 AEAD 都不進回應。sealbox 在建立 session 時才寫進該 instance 的副本（E21-D005）。
 // `key_type` 必須在該種類的 `key_types` 內，passphrase 依種類必須有或不能有，key 與 secret 不可為空；違反回 400，錯誤只說欄位，不向交易所驗證 key（E10-D064）。
 // 請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。
 // `exch_account_uid` 必填。去掉前後空白後不可為空，最長 64 字元（E21-D025）。`exchange` 由 kind 推出，不由呼叫端指定（E21-D008）。
 // `name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。軟刪除後的名稱可以再用。
 // `enabled` 不公開，API 一律寫 true（E10-D034）。
-// Postgres 不可用回 503 `storage_unavailable`。TD region 不可用不影響建立。
+// Postgres 不可用回 503 `storage_unavailable`。store 不可用不影響建立。
 //
 // Takes any type of body and a specified content type.
 //
@@ -425,14 +426,14 @@ func (c *Client) CreateAccountWithBody(ctx context.Context, contentType string, 
 
 // CreateAccount 建立帳號
 //
-// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描 region 的副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 etcd。
+// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 store。
 // `credentials` 必填，缺少回 400（E10-D062）。明文以帳號金鑰做 AEAD 存進 Postgres（E21-D003、E21-D019）。`api_id` 與 `kind` 一起封進去。明文與 AEAD 都不進回應。sealbox 在建立 session 時才寫進該 instance 的副本（E21-D005）。
 // `key_type` 必須在該種類的 `key_types` 內，passphrase 依種類必須有或不能有，key 與 secret 不可為空；違反回 400，錯誤只說欄位，不向交易所驗證 key（E10-D064）。
 // 請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。
 // `exch_account_uid` 必填。去掉前後空白後不可為空，最長 64 字元（E21-D025）。`exchange` 由 kind 推出，不由呼叫端指定（E21-D008）。
 // `name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。軟刪除後的名稱可以再用。
 // `enabled` 不公開，API 一律寫 true（E10-D034）。
-// Postgres 不可用回 503 `storage_unavailable`。TD region 不可用不影響建立。
+// Postgres 不可用回 503 `storage_unavailable`。store 不可用不影響建立。
 //
 // Takes a body of the `application/json` content type.
 //
@@ -451,7 +452,7 @@ func (c *Client) CreateAccount(ctx context.Context, body CreateAccountJSONReques
 
 // DeleteAccount 刪除帳號
 //
-// 軟刪除：Postgres 列留下並設 `deleted_at`，每個副本的 etcd 投影刪掉；副本列留下，由 reconcile 再試 etcd 刪除（E21-D012、E21-D024）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。任一副本所在的 region 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 region。.
+// 軟刪除：Postgres 列留下並設 `deleted_at`，它的副本與 store 裡的帳號一起刪掉（E21-D012、E21-D024、E25-D017）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。.
 //
 // Corresponds with DELETE /accounts/{api_id} (the `DeleteAccount` operationId).
 func (c *Client) DeleteAccount(ctx context.Context, apiId APIID, params *DeleteAccountParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -468,7 +469,7 @@ func (c *Client) DeleteAccount(ctx context.Context, apiId APIID, params *DeleteA
 
 // GetAccount 取得帳號
 //
-// 讀 Postgres（E21-D029）。不含憑證、密文或指紋（E10-D063）。已軟刪除的帳號省略 `include_deleted` 時回 404。region 不可用仍回 200。.
+// 讀 Postgres（E21-D029）。不含憑證、密文或指紋（E10-D063）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。.
 //
 // Corresponds with GET /accounts/{api_id} (the `GetAccount` operationId).
 func (c *Client) GetAccount(ctx context.Context, apiId APIID, params *GetAccountParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -485,10 +486,10 @@ func (c *Client) GetAccount(ctx context.Context, apiId APIID, params *GetAccount
 
 // UpdateAccountWithBody 更新帳號
 //
-// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 etcd 的 `mod_revision`。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。任一副本所在的 region 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 region。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
+// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 store 的 revision。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
 //
 // **換憑證或改 `settings` 會重啟這個帳號的 account worker**（E10-D034）：新連線與 recon 完成前，這個帳號的下單路徑是斷的。
-// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 etcd，不會重啟。
+// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 store，不會重啟。
 //
 // Takes any type of body and a specified content type.
 //
@@ -507,10 +508,10 @@ func (c *Client) UpdateAccountWithBody(ctx context.Context, apiId APIID, content
 
 // UpdateAccount 更新帳號
 //
-// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 etcd 的 `mod_revision`。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。任一副本所在的 region 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 region。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
+// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 store 的 revision。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
 //
 // **換憑證或改 `settings` 會重啟這個帳號的 account worker**（E10-D034）：新連線與 recon 完成前，這個帳號的下單路徑是斷的。
-// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 etcd，不會重啟。
+// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 store，不會重啟。
 //
 // Takes a body of the `application/json` content type.
 //
@@ -602,7 +603,8 @@ func (c *Client) GetMe(ctx context.Context, reqEditors ...RequestEditorFn) (*htt
 // | `instance` | `InstanceDetail` |
 // | `reset` | `ResetEvent`：重新 list 這些 topic |
 //
-// - `id` 是各 region 的 etcd revision：`<region>=<rev>[;<region>=<rev>…]`。重連時帶 `Last-Event-ID`，從各 region 的 revision 接著送，連到任何一個副本都接得上。某個 region 已經 compacted，就送 `reset`。
+// - `id` 是 store 的 revision，內容不透明。重連時帶 `Last-Event-ID`，連到任何一個副本都接得上：先送這之後刪掉的 session（`session_removed`），再送目前的狀態。接不上的 `id`（太舊，或不是這個 API 給的）先送 `reset`（E25-D010）。
+// - store 不可用時，連線留著，已送出的資源再送一次，`freshness` 列出每個 region。
 // - 連上時先送每個符合條件資源的目前狀態，再送後續的變化。
 // - 每 15 秒送一行註解（`: keepalive`）當心跳。
 // - 部署要求 HTTP/2。認證用 cookie：瀏覽器的 `EventSource` 不能帶 header。
@@ -657,9 +659,9 @@ func (c *Client) GetInstance(ctx context.Context, name InstanceName, reqEditors 
 
 // RetireInstance 永久退役一個 instance
 //
-// 在該 instance 的 region 寫 `/retired/{name}`，並在 Postgres `retired_instances` 記一列（E12-D033）。
+// 在 store 寫 `/retired/{name}`，並在 Postgres `retired_instances` 記一列（E12-D033）。
 // `AgentRecord` 還在時回 409 `conflict`，不寫。agent 不在時重複呼叫回 204。
-// 不在 topology 的名稱，以及 controller，回 404。region 不可用回 503。
+// 不在 topology 的名稱，以及 controller，回 404。store 不可用回 503。
 // API 不刪這個 key。
 //
 // Corresponds with POST /instances/{name}/retire (the `RetireInstance` operationId).
@@ -677,10 +679,10 @@ func (c *Client) RetireInstance(ctx context.Context, name InstanceName, reqEdito
 
 // ListScopes 列出交易範圍
 //
-// 從每個 region 的 mirror 讀 `/td/{inst}/scope/{api_id}/{uid}`（E21-D009、E21-D010、E21-D068）。
+// 從副本讀 `/td/{inst}/scope/{api_id}/{uid}`（E21-D009、E21-D010、E21-D068）。
 // 不帶 `api_id` 列出全部。同一個 `(api_id, uid)` 在多個 instance 上時合併成一筆，`since` 取最早的。
-// 有 region 不可用時，它的 key 不在這次結果裡，並列在 `freshness.unavailable_regions`。
-// 這次結果是不完整的：不能當成沒有 scope，也不能把看到的 `since` 當成最早。全部 region 不可用仍回 200。
+// store 不可用時，結果是空的，`freshness.unavailable_regions` 列出每個 region。
+// 這時仍回 200，不能當成沒有 scope。
 // 商品是 SYM 的 UID。
 //
 // Corresponds with GET /scopes (the `ListScopes` operationId).
@@ -698,7 +700,7 @@ func (c *Client) ListScopes(ctx context.Context, params *ListScopesParams, reqEd
 
 // ListSessionRecords 列出 session 的歷史紀錄
 //
-// 來自 Postgres，包含 etcd 已刪除的 session（E10-D031）。依 `created_at` 由新到舊。`api_id` 只留 spec 引用了這個帳號的紀錄（E21-D072）。.
+// 來自 Postgres，包含 store 已刪除的 session（E10-D031）。依 `created_at` 由新到舊。`api_id` 只留 spec 引用了這個帳號的紀錄（E21-D072）。.
 //
 // Corresponds with GET /session-records (the `ListSessionRecords` operationId).
 func (c *Client) ListSessionRecords(ctx context.Context, params *ListSessionRecordsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -747,10 +749,10 @@ func (c *Client) ListSessions(ctx context.Context, params *ListSessionsParams, r
 
 // CreateSessionWithBody 部署 session
 //
-// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 etcd 的 spec，最後標成 `created`（E10-D031）。
+// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 // `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-// Postgres 或該 STS instance 的 region 不可用時回 503，不寫 etcd。
-// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+// Postgres 不可用時回 503。
+// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 //
 // Takes any type of body and a specified content type.
 //
@@ -769,10 +771,10 @@ func (c *Client) CreateSessionWithBody(ctx context.Context, params *CreateSessio
 
 // CreateSession 部署 session
 //
-// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 etcd 的 spec，最後標成 `created`（E10-D031）。
+// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 // `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-// Postgres 或該 STS instance 的 region 不可用時回 503，不寫 etcd。
-// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+// Postgres 不可用時回 503。
+// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 //
 // Takes a body of the `application/json` content type.
 //
@@ -791,7 +793,7 @@ func (c *Client) CreateSession(ctx context.Context, params *CreateSessionParams,
 
 // DeleteSession 刪除 terminal 的 session
 //
-// 相當於 `docker rm`（E10-D017）。先把最後的 status 寫進 `session_records` 並關閉那一列，再以 txn 刪 etcd 的 spec 與 status（E10-D031）。
+// 相當於 `docker rm`（E10-D017）。在同一個 transaction 裡把最後的 status 寫進 `session_records`、關閉那一列，並刪掉 store 的 spec 與 status（E10-D031、E25-D017）。
 // 之後 STS 清掉主機上的 log 與目錄（E10-D016）。非 terminal 的回 409（`not_terminal`）：要結束 session 用 `POST /sessions/{session_id}/end`。
 // 保留期到了 API 也會自己刪。
 //
@@ -857,7 +859,7 @@ func (c *Client) EndSession(ctx context.Context, sessionId SessionID, reqEditors
 // - 兩邊的起點都到了才送第一則事件。任一條 `removed` 就送 `end`，`reason` 是 `removed`。`follow` 時兩邊都 `final` 才送 `end`，`reason` 是 `terminal`。沒有 `follow` 時兩邊都 `eof` 才送 `end`，`reason` 是 `eof`。
 // - 每 15 秒一行 `: keepalive`。agent 的空 frame 不轉成事件。
 // - 認證是 cookie 或 `Authorization: Bearer`（E10-D009），不是 agent 的 log token。
-// - session 不存在，或 agent 回 404，是 404 `not_found`。`log_addr` 是空的、連不上、agent 回 401 或 503，是 503 `logs_unavailable`（E14-D013、E14-D015）。該 STS 的 region 讀不到是 503 `region_unavailable`（E10-D014）。
+// - session 不存在，或 agent 回 404，是 404 `not_found`。`log_addr` 是空的、連不上、agent 回 401 或 503，是 503 `logs_unavailable`（E14-D013、E14-D015）。store 讀不到是 503 `region_unavailable`（E10-D014）。
 // - worker key 是 `sts/<session_id>`。同一個 session 的所有 incarnation 寫同一組檔，這裡不帶 incarnation。
 //
 // Corresponds with GET /sessions/{session_id}/logs (the `GetSessionLogs` operationId).
@@ -2292,14 +2294,14 @@ type ClientWithResponsesInterface interface {
 
 	// CreateAccountWithBodyWithResponse 建立帳號
 	//
-	// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描 region 的副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 etcd。
+	// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 store。
 	// `credentials` 必填，缺少回 400（E10-D062）。明文以帳號金鑰做 AEAD 存進 Postgres（E21-D003、E21-D019）。`api_id` 與 `kind` 一起封進去。明文與 AEAD 都不進回應。sealbox 在建立 session 時才寫進該 instance 的副本（E21-D005）。
 	// `key_type` 必須在該種類的 `key_types` 內，passphrase 依種類必須有或不能有，key 與 secret 不可為空；違反回 400，錯誤只說欄位，不向交易所驗證 key（E10-D064）。
 	// 請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。
 	// `exch_account_uid` 必填。去掉前後空白後不可為空，最長 64 字元（E21-D025）。`exchange` 由 kind 推出，不由呼叫端指定（E21-D008）。
 	// `name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。軟刪除後的名稱可以再用。
 	// `enabled` 不公開，API 一律寫 true（E10-D034）。
-	// Postgres 不可用回 503 `storage_unavailable`。TD region 不可用不影響建立。
+	// Postgres 不可用回 503 `storage_unavailable`。store 不可用不影響建立。
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2308,14 +2310,14 @@ type ClientWithResponsesInterface interface {
 
 	// CreateAccountWithResponse 建立帳號
 	//
-	// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描 region 的副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 etcd。
+	// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 store。
 	// `credentials` 必填，缺少回 400（E10-D062）。明文以帳號金鑰做 AEAD 存進 Postgres（E21-D003、E21-D019）。`api_id` 與 `kind` 一起封進去。明文與 AEAD 都不進回應。sealbox 在建立 session 時才寫進該 instance 的副本（E21-D005）。
 	// `key_type` 必須在該種類的 `key_types` 內，passphrase 依種類必須有或不能有，key 與 secret 不可為空；違反回 400，錯誤只說欄位，不向交易所驗證 key（E10-D064）。
 	// 請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。
 	// `exch_account_uid` 必填。去掉前後空白後不可為空，最長 64 字元（E21-D025）。`exchange` 由 kind 推出，不由呼叫端指定（E21-D008）。
 	// `name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。軟刪除後的名稱可以再用。
 	// `enabled` 不公開，API 一律寫 true（E10-D034）。
-	// Postgres 不可用回 503 `storage_unavailable`。TD region 不可用不影響建立。
+	// Postgres 不可用回 503 `storage_unavailable`。store 不可用不影響建立。
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2324,7 +2326,7 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteAccountWithResponse 刪除帳號
 	//
-	// 軟刪除：Postgres 列留下並設 `deleted_at`，每個副本的 etcd 投影刪掉；副本列留下，由 reconcile 再試 etcd 刪除（E21-D012、E21-D024）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。任一副本所在的 region 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 region。.
+	// 軟刪除：Postgres 列留下並設 `deleted_at`，它的副本與 store 裡的帳號一起刪掉（E21-D012、E21-D024、E25-D017）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -2333,7 +2335,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetAccountWithResponse 取得帳號
 	//
-	// 讀 Postgres（E21-D029）。不含憑證、密文或指紋（E10-D063）。已軟刪除的帳號省略 `include_deleted` 時回 404。region 不可用仍回 200。.
+	// 讀 Postgres（E21-D029）。不含憑證、密文或指紋（E10-D063）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -2342,10 +2344,10 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateAccountWithBodyWithResponse 更新帳號
 	//
-	// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 etcd 的 `mod_revision`。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。任一副本所在的 region 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 region。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
+	// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 store 的 revision。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
 	//
 	// **換憑證或改 `settings` 會重啟這個帳號的 account worker**（E10-D034）：新連線與 recon 完成前，這個帳號的下單路徑是斷的。
-	// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 etcd，不會重啟。
+	// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 store，不會重啟。
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2354,10 +2356,10 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateAccountWithResponse 更新帳號
 	//
-	// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 etcd 的 `mod_revision`。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。任一副本所在的 region 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 region。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
+	// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 store 的 revision。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
 	//
 	// **換憑證或改 `settings` 會重啟這個帳號的 account worker**（E10-D034）：新連線與 recon 完成前，這個帳號的下單路徑是斷的。
-	// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 etcd，不會重啟。
+	// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 store，不會重啟。
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2403,7 +2405,8 @@ type ClientWithResponsesInterface interface {
 	// | `instance` | `InstanceDetail` |
 	// | `reset` | `ResetEvent`：重新 list 這些 topic |
 	//
-	// - `id` 是各 region 的 etcd revision：`<region>=<rev>[;<region>=<rev>…]`。重連時帶 `Last-Event-ID`，從各 region 的 revision 接著送，連到任何一個副本都接得上。某個 region 已經 compacted，就送 `reset`。
+	// - `id` 是 store 的 revision，內容不透明。重連時帶 `Last-Event-ID`，連到任何一個副本都接得上：先送這之後刪掉的 session（`session_removed`），再送目前的狀態。接不上的 `id`（太舊，或不是這個 API 給的）先送 `reset`（E25-D010）。
+	// - store 不可用時，連線留著，已送出的資源再送一次，`freshness` 列出每個 region。
 	// - 連上時先送每個符合條件資源的目前狀態，再送後續的變化。
 	// - 每 15 秒送一行註解（`: keepalive`）當心跳。
 	// - 部署要求 HTTP/2。認證用 cookie：瀏覽器的 `EventSource` 不能帶 header。
@@ -2434,9 +2437,9 @@ type ClientWithResponsesInterface interface {
 
 	// RetireInstanceWithResponse 永久退役一個 instance
 	//
-	// 在該 instance 的 region 寫 `/retired/{name}`，並在 Postgres `retired_instances` 記一列（E12-D033）。
+	// 在 store 寫 `/retired/{name}`，並在 Postgres `retired_instances` 記一列（E12-D033）。
 	// `AgentRecord` 還在時回 409 `conflict`，不寫。agent 不在時重複呼叫回 204。
-	// 不在 topology 的名稱，以及 controller，回 404。region 不可用回 503。
+	// 不在 topology 的名稱，以及 controller，回 404。store 不可用回 503。
 	// API 不刪這個 key。
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -2446,10 +2449,10 @@ type ClientWithResponsesInterface interface {
 
 	// ListScopesWithResponse 列出交易範圍
 	//
-	// 從每個 region 的 mirror 讀 `/td/{inst}/scope/{api_id}/{uid}`（E21-D009、E21-D010、E21-D068）。
+	// 從副本讀 `/td/{inst}/scope/{api_id}/{uid}`（E21-D009、E21-D010、E21-D068）。
 	// 不帶 `api_id` 列出全部。同一個 `(api_id, uid)` 在多個 instance 上時合併成一筆，`since` 取最早的。
-	// 有 region 不可用時，它的 key 不在這次結果裡，並列在 `freshness.unavailable_regions`。
-	// 這次結果是不完整的：不能當成沒有 scope，也不能把看到的 `since` 當成最早。全部 region 不可用仍回 200。
+	// store 不可用時，結果是空的，`freshness.unavailable_regions` 列出每個 region。
+	// 這時仍回 200，不能當成沒有 scope。
 	// 商品是 SYM 的 UID。
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -2459,7 +2462,7 @@ type ClientWithResponsesInterface interface {
 
 	// ListSessionRecordsWithResponse 列出 session 的歷史紀錄
 	//
-	// 來自 Postgres，包含 etcd 已刪除的 session（E10-D031）。依 `created_at` 由新到舊。`api_id` 只留 spec 引用了這個帳號的紀錄（E21-D072）。.
+	// 來自 Postgres，包含 store 已刪除的 session（E10-D031）。依 `created_at` 由新到舊。`api_id` 只留 spec 引用了這個帳號的紀錄（E21-D072）。.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -2484,10 +2487,10 @@ type ClientWithResponsesInterface interface {
 
 	// CreateSessionWithBodyWithResponse 部署 session
 	//
-	// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 etcd 的 spec，最後標成 `created`（E10-D031）。
+	// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 	// `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-	// Postgres 或該 STS instance 的 region 不可用時回 503，不寫 etcd。
-	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+	// Postgres 不可用時回 503。
+	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2496,10 +2499,10 @@ type ClientWithResponsesInterface interface {
 
 	// CreateSessionWithResponse 部署 session
 	//
-	// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 etcd 的 spec，最後標成 `created`（E10-D031）。
+	// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 	// `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-	// Postgres 或該 STS instance 的 region 不可用時回 503，不寫 etcd。
-	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+	// Postgres 不可用時回 503。
+	// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2508,7 +2511,7 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteSessionWithResponse 刪除 terminal 的 session
 	//
-	// 相當於 `docker rm`（E10-D017）。先把最後的 status 寫進 `session_records` 並關閉那一列，再以 txn 刪 etcd 的 spec 與 status（E10-D031）。
+	// 相當於 `docker rm`（E10-D017）。在同一個 transaction 裡把最後的 status 寫進 `session_records`、關閉那一列，並刪掉 store 的 spec 與 status（E10-D031、E25-D017）。
 	// 之後 STS 清掉主機上的 log 與目錄（E10-D016）。非 terminal 的回 409（`not_terminal`）：要結束 session 用 `POST /sessions/{session_id}/end`。
 	// 保留期到了 API 也會自己刪。
 	//
@@ -2550,7 +2553,7 @@ type ClientWithResponsesInterface interface {
 	// - 兩邊的起點都到了才送第一則事件。任一條 `removed` 就送 `end`，`reason` 是 `removed`。`follow` 時兩邊都 `final` 才送 `end`，`reason` 是 `terminal`。沒有 `follow` 時兩邊都 `eof` 才送 `end`，`reason` 是 `eof`。
 	// - 每 15 秒一行 `: keepalive`。agent 的空 frame 不轉成事件。
 	// - 認證是 cookie 或 `Authorization: Bearer`（E10-D009），不是 agent 的 log token。
-	// - session 不存在，或 agent 回 404，是 404 `not_found`。`log_addr` 是空的、連不上、agent 回 401 或 503，是 503 `logs_unavailable`（E14-D013、E14-D015）。該 STS 的 region 讀不到是 503 `region_unavailable`（E10-D014）。
+	// - session 不存在，或 agent 回 404，是 404 `not_found`。`log_addr` 是空的、連不上、agent 回 401 或 503，是 503 `logs_unavailable`（E14-D013、E14-D015）。store 讀不到是 503 `region_unavailable`（E10-D014）。
 	// - worker key 是 `sts/<session_id>`。同一個 session 的所有 incarnation 寫同一組檔，這裡不帶 incarnation。
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -4064,14 +4067,14 @@ func (c *ClientWithResponses) ListAccountsWithResponse(ctx context.Context, para
 
 // CreateAccountWithBodyWithResponse 建立帳號
 //
-// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描 region 的副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 etcd。
+// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 store。
 // `credentials` 必填，缺少回 400（E10-D062）。明文以帳號金鑰做 AEAD 存進 Postgres（E21-D003、E21-D019）。`api_id` 與 `kind` 一起封進去。明文與 AEAD 都不進回應。sealbox 在建立 session 時才寫進該 instance 的副本（E21-D005）。
 // `key_type` 必須在該種類的 `key_types` 內，passphrase 依種類必須有或不能有，key 與 secret 不可為空；違反回 400，錯誤只說欄位，不向交易所驗證 key（E10-D064）。
 // 請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。
 // `exch_account_uid` 必填。去掉前後空白後不可為空，最長 64 字元（E21-D025）。`exchange` 由 kind 推出，不由呼叫端指定（E21-D008）。
 // `name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。軟刪除後的名稱可以再用。
 // `enabled` 不公開，API 一律寫 true（E10-D034）。
-// Postgres 不可用回 503 `storage_unavailable`。TD region 不可用不影響建立。
+// Postgres 不可用回 503 `storage_unavailable`。store 不可用不影響建立。
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -4086,14 +4089,14 @@ func (c *ClientWithResponses) CreateAccountWithBodyWithResponse(ctx context.Cont
 
 // CreateAccountWithResponse 建立帳號
 //
-// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描 region 的副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 etcd。
+// 帳號列只寫進 Postgres（E21-D048、E21-D052）。`api_id` 由 API 在 1 到 2⁵³−1 隨機配發，唯一性是主鍵，不掃描副本（E10-D008、E21-D002、E21-D030）。建立不指定 TD instance，也不寫 store。
 // `credentials` 必填，缺少回 400（E10-D062）。明文以帳號金鑰做 AEAD 存進 Postgres（E21-D003、E21-D019）。`api_id` 與 `kind` 一起封進去。明文與 AEAD 都不進回應。sealbox 在建立 session 時才寫進該 instance 的副本（E21-D005）。
 // `key_type` 必須在該種類的 `key_types` 內，passphrase 依種類必須有或不能有，key 與 secret 不可為空；違反回 400，錯誤只說欄位，不向交易所驗證 key（E10-D064）。
 // 請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。
 // `exch_account_uid` 必填。去掉前後空白後不可為空，最長 64 字元（E21-D025）。`exchange` 由 kind 推出，不由呼叫端指定（E21-D008）。
 // `name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。軟刪除後的名稱可以再用。
 // `enabled` 不公開，API 一律寫 true（E10-D034）。
-// Postgres 不可用回 503 `storage_unavailable`。TD region 不可用不影響建立。
+// Postgres 不可用回 503 `storage_unavailable`。store 不可用不影響建立。
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -4108,7 +4111,7 @@ func (c *ClientWithResponses) CreateAccountWithResponse(ctx context.Context, bod
 
 // DeleteAccountWithResponse 刪除帳號
 //
-// 軟刪除：Postgres 列留下並設 `deleted_at`，每個副本的 etcd 投影刪掉；副本列留下，由 reconcile 再試 etcd 刪除（E21-D012、E21-D024）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。任一副本所在的 region 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 region。.
+// 軟刪除：Postgres 列留下並設 `deleted_at`，它的副本與 store 裡的帳號一起刪掉（E21-D012、E21-D024、E25-D017）。仍被非 terminal 的 session 引用時回 409（`referenced`，E10-D011）。`revision` 不符回 409（`conflict`）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -4123,7 +4126,7 @@ func (c *ClientWithResponses) DeleteAccountWithResponse(ctx context.Context, api
 
 // GetAccountWithResponse 取得帳號
 //
-// 讀 Postgres（E21-D029）。不含憑證、密文或指紋（E10-D063）。已軟刪除的帳號省略 `include_deleted` 時回 404。region 不可用仍回 200。.
+// 讀 Postgres（E21-D029）。不含憑證、密文或指紋（E10-D063）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -4138,10 +4141,10 @@ func (c *ClientWithResponses) GetAccountWithResponse(ctx context.Context, apiId 
 
 // UpdateAccountWithBodyWithResponse 更新帳號
 //
-// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 etcd 的 `mod_revision`。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。任一副本所在的 region 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 region。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
+// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 store 的 revision。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
 //
 // **換憑證或改 `settings` 會重啟這個帳號的 account worker**（E10-D034）：新連線與 recon 完成前，這個帳號的下單路徑是斷的。
-// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 etcd，不會重啟。
+// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 store，不會重啟。
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -4156,10 +4159,10 @@ func (c *ClientWithResponses) UpdateAccountWithBodyWithResponse(ctx context.Cont
 
 // UpdateAccountWithResponse 更新帳號
 //
-// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 etcd 的 `mod_revision`。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。任一副本所在的 region 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 region。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
+// 以 Postgres 的 `revision` 做 CAS，不成立回 409（E10-D037、E21-D027）。這不是 store 的 revision。省略 `credentials` 沿用原本的密文（E10-D062）；有給就重新封裝，格式檢查與建立相同（E10-D064），並改寫每一個現存副本（E21-D047）。`kind` 與 `exch_account_uid` 不能改。請求帶 `td_instance` 回 400，不默默忽略（E21-D052）。`name` 在未軟刪除的列之中唯一，同名回 409（E21-D023）。已軟刪除的帳號回 404。有副本而 store 不可用時回 503，Postgres 不寫（E21-D029）。沒有副本時不看 store。要重封而該 instance 沒有可用公鑰時回 409 `td_pubkey_unavailable`，不寫 Postgres。
 //
 // **換憑證或改 `settings` 會重啟這個帳號的 account worker**（E10-D034）：新連線與 recon 完成前，這個帳號的下單路徑是斷的。
-// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 etcd，不會重啟。
+// 用它的 session 不會被結束，但期間的單會因沒有 responder 或逾時失敗（E08-D043）。內容沒變時不增加 `revision`、不寫 store，不會重啟。
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -4235,7 +4238,8 @@ func (c *ClientWithResponses) GetMeWithResponse(ctx context.Context, reqEditors 
 // | `instance` | `InstanceDetail` |
 // | `reset` | `ResetEvent`：重新 list 這些 topic |
 //
-// - `id` 是各 region 的 etcd revision：`<region>=<rev>[;<region>=<rev>…]`。重連時帶 `Last-Event-ID`，從各 region 的 revision 接著送，連到任何一個副本都接得上。某個 region 已經 compacted，就送 `reset`。
+// - `id` 是 store 的 revision，內容不透明。重連時帶 `Last-Event-ID`，連到任何一個副本都接得上：先送這之後刪掉的 session（`session_removed`），再送目前的狀態。接不上的 `id`（太舊，或不是這個 API 給的）先送 `reset`（E25-D010）。
+// - store 不可用時，連線留著，已送出的資源再送一次，`freshness` 列出每個 region。
 // - 連上時先送每個符合條件資源的目前狀態，再送後續的變化。
 // - 每 15 秒送一行註解（`: keepalive`）當心跳。
 // - 部署要求 HTTP/2。認證用 cookie：瀏覽器的 `EventSource` 不能帶 header。
@@ -4284,9 +4288,9 @@ func (c *ClientWithResponses) GetInstanceWithResponse(ctx context.Context, name 
 
 // RetireInstanceWithResponse 永久退役一個 instance
 //
-// 在該 instance 的 region 寫 `/retired/{name}`，並在 Postgres `retired_instances` 記一列（E12-D033）。
+// 在 store 寫 `/retired/{name}`，並在 Postgres `retired_instances` 記一列（E12-D033）。
 // `AgentRecord` 還在時回 409 `conflict`，不寫。agent 不在時重複呼叫回 204。
-// 不在 topology 的名稱，以及 controller，回 404。region 不可用回 503。
+// 不在 topology 的名稱，以及 controller，回 404。store 不可用回 503。
 // API 不刪這個 key。
 //
 // Returns a wrapper object for the known response body format(s).
@@ -4302,10 +4306,10 @@ func (c *ClientWithResponses) RetireInstanceWithResponse(ctx context.Context, na
 
 // ListScopesWithResponse 列出交易範圍
 //
-// 從每個 region 的 mirror 讀 `/td/{inst}/scope/{api_id}/{uid}`（E21-D009、E21-D010、E21-D068）。
+// 從副本讀 `/td/{inst}/scope/{api_id}/{uid}`（E21-D009、E21-D010、E21-D068）。
 // 不帶 `api_id` 列出全部。同一個 `(api_id, uid)` 在多個 instance 上時合併成一筆，`since` 取最早的。
-// 有 region 不可用時，它的 key 不在這次結果裡，並列在 `freshness.unavailable_regions`。
-// 這次結果是不完整的：不能當成沒有 scope，也不能把看到的 `since` 當成最早。全部 region 不可用仍回 200。
+// store 不可用時，結果是空的，`freshness.unavailable_regions` 列出每個 region。
+// 這時仍回 200，不能當成沒有 scope。
 // 商品是 SYM 的 UID。
 //
 // Returns a wrapper object for the known response body format(s).
@@ -4321,7 +4325,7 @@ func (c *ClientWithResponses) ListScopesWithResponse(ctx context.Context, params
 
 // ListSessionRecordsWithResponse 列出 session 的歷史紀錄
 //
-// 來自 Postgres，包含 etcd 已刪除的 session（E10-D031）。依 `created_at` 由新到舊。`api_id` 只留 spec 引用了這個帳號的紀錄（E21-D072）。.
+// 來自 Postgres，包含 store 已刪除的 session（E10-D031）。依 `created_at` 由新到舊。`api_id` 只留 spec 引用了這個帳號的紀錄（E21-D072）。.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -4364,10 +4368,10 @@ func (c *ClientWithResponses) ListSessionsWithResponse(ctx context.Context, para
 
 // CreateSessionWithBodyWithResponse 部署 session
 //
-// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 etcd 的 spec，最後標成 `created`（E10-D031）。
+// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 // `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-// Postgres 或該 STS instance 的 region 不可用時回 503，不寫 etcd。
-// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+// Postgres 不可用時回 503。
+// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -4382,10 +4386,10 @@ func (c *ClientWithResponses) CreateSessionWithBodyWithResponse(ctx context.Cont
 
 // CreateSessionWithResponse 部署 session
 //
-// 驗證之後先寫 Postgres 的 `session_records`（`pending`），再以 create-only 寫 etcd 的 spec，最後標成 `created`（E10-D031）。
+// 驗證之後，`session_records` 的一列、帳號副本與 store 的 spec 在同一個 transaction 建立（E10-D031、E25-D017）。失敗就什麼都沒有。
 // `session_id` 由 API 隨機配發（E10-D007）。驗證範圍見 E10-D012；不查 SYM，ticker 錯誤由 MD、TD 以 `rejected` 回報（E02-D002）。
-// Postgres 或該 STS instance 的 region 不可用時回 503，不寫 etcd。
-// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。
+// Postgres 不可用時回 503。
+// 可帶 `Idempotency-Key`：24 小時內同 key、同 body 回同一個 session，同 key、不同 body 回 409（E10-D068）。建立失敗不占用這個 key。
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -4400,7 +4404,7 @@ func (c *ClientWithResponses) CreateSessionWithResponse(ctx context.Context, par
 
 // DeleteSessionWithResponse 刪除 terminal 的 session
 //
-// 相當於 `docker rm`（E10-D017）。先把最後的 status 寫進 `session_records` 並關閉那一列，再以 txn 刪 etcd 的 spec 與 status（E10-D031）。
+// 相當於 `docker rm`（E10-D017）。在同一個 transaction 裡把最後的 status 寫進 `session_records`、關閉那一列，並刪掉 store 的 spec 與 status（E10-D031、E25-D017）。
 // 之後 STS 清掉主機上的 log 與目錄（E10-D016）。非 terminal 的回 409（`not_terminal`）：要結束 session 用 `POST /sessions/{session_id}/end`。
 // 保留期到了 API 也會自己刪。
 //
@@ -4460,7 +4464,7 @@ func (c *ClientWithResponses) EndSessionWithResponse(ctx context.Context, sessio
 // - 兩邊的起點都到了才送第一則事件。任一條 `removed` 就送 `end`，`reason` 是 `removed`。`follow` 時兩邊都 `final` 才送 `end`，`reason` 是 `terminal`。沒有 `follow` 時兩邊都 `eof` 才送 `end`，`reason` 是 `eof`。
 // - 每 15 秒一行 `: keepalive`。agent 的空 frame 不轉成事件。
 // - 認證是 cookie 或 `Authorization: Bearer`（E10-D009），不是 agent 的 log token。
-// - session 不存在，或 agent 回 404，是 404 `not_found`。`log_addr` 是空的、連不上、agent 回 401 或 503，是 503 `logs_unavailable`（E14-D013、E14-D015）。該 STS 的 region 讀不到是 503 `region_unavailable`（E10-D014）。
+// - session 不存在，或 agent 回 404，是 404 `not_found`。`log_addr` 是空的、連不上、agent 回 401 或 503，是 503 `logs_unavailable`（E14-D013、E14-D015）。store 讀不到是 503 `region_unavailable`（E10-D014）。
 // - worker key 是 `sts/<session_id>`。同一個 session 的所有 incarnation 寫同一組檔，這裡不帶 incarnation。
 //
 // Returns a wrapper object for the known response body format(s).

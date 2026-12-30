@@ -15,16 +15,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
-	"github.com/BullionBear/mftiko/internal/platform/pgtest"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/migrations"
 )
 
 func testKinds() []Kind {
@@ -37,17 +35,6 @@ func testKinds() []Kind {
 	}
 }
 
-func startAccountsDB(t *testing.T) string {
-	t.Helper()
-	srv := pgtest.Start(t)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	t.Cleanup(cancel)
-	if _, err := migrations.Up(ctx, srv.DSN()); err != nil {
-		t.Fatal(err)
-	}
-	return srv.DSN()
-}
-
 type accountFix struct {
 	env    *writeEnv
 	srv    *Server
@@ -57,9 +44,9 @@ type accountFix struct {
 	log    *lockedBuf
 }
 
-func newAccountFix(t *testing.T, dsn string) *accountFix {
+func newAccountFix(t *testing.T) *accountFix {
 	t.Helper()
-	return startAccountFix(t, dsn, newWriteEnv(t))
+	return startAccountFix(t, newWriteEnv(t))
 }
 
 // publishTDPubkeys writes a fresh public key for every TD instance that does not already
@@ -72,18 +59,14 @@ func publishTDPubkeys(t *testing.T, env *writeEnv) map[string]*sealbox.PrivateKe
 		if plane != state.PlaneTD {
 			continue
 		}
-		region, err := env.cfg.Topology.RegionOf(inst)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if kv := env.get(t, region, state.PubkeyKey(inst)); kv != nil && len(kv.Value) > 0 {
+		if kv := env.get(t, state.PubkeyKey(inst)); kv != nil && len(kv.Value) > 0 {
 			continue
 		}
 		k, err := sealbox.GenerateKey()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := env.servers[region].Client(t).Put(t.Context(), state.PubkeyKey(inst), k.Public().String()); err != nil {
+		if _, err := env.server.Client(t).Put(t.Context(), state.PubkeyKey(inst), k.Public().String()); err != nil {
 			t.Fatal(err)
 		}
 		keys[inst] = k
@@ -91,7 +74,7 @@ func publishTDPubkeys(t *testing.T, env *writeEnv) map[string]*sealbox.PrivateKe
 	return keys
 }
 
-func startAccountFix(t *testing.T, dsn string, env *writeEnv) *accountFix {
+func startAccountFix(t *testing.T, env *writeEnv) *accountFix {
 	t.Helper()
 	keys := publishTDPubkeys(t, env)
 	cfg := env.cfg
@@ -103,12 +86,9 @@ func startAccountFix(t *testing.T, dsn string, env *writeEnv) *accountFix {
 	if cfg.TDReplicaGrace <= 0 {
 		cfg.TDReplicaGrace = time.Hour
 	}
-	if dsn != "" {
-		cfg.PostgresDSN = dsn
-	}
 	buf := env.log
 	r := startRunning(t, cfg, buf)
-	until(t, 30*time.Second, "both regions available", func() error {
+	until(t, 30*time.Second, "the store is available", func() error {
 		if r.stopped() {
 			return errors.New("server exited")
 		}
@@ -127,9 +107,6 @@ func startAccountFix(t *testing.T, dsn string, env *writeEnv) *accountFix {
 			r.s.pubMu.Unlock()
 			if !cached {
 				return errors.New("not cached")
-			}
-			if dsn == "" {
-				return nil
 			}
 			if err := r.s.recordFingerprint(t.Context(), inst, k.Public()); err != nil {
 				return err
@@ -182,7 +159,7 @@ func (f *accountFix) waitAccount(t *testing.T, id int64) apiv1.Account {
 func (f *accountFix) stored(t *testing.T, inst string, id int64) *statev1.Account {
 	t.Helper()
 	key := state.AccountKey(inst, id)
-	kv := f.env.get(t, f.env.region(t, key), key)
+	kv := f.env.get(t, key)
 	if kv == nil {
 		t.Fatalf("missing %s", key)
 	}
@@ -225,15 +202,29 @@ func withField(body, key string, value any) string {
 	return string(b)
 }
 
-// project seals the account onto inst the way session create does.
+// project puts the account on inst the way session create does.
 func (f *accountFix) project(t *testing.T, id int64, inst string) {
 	t.Helper()
-	spec := &sessionv1.SessionSpec{
-		Accounts: []*sessionv1.AccountDecl{{Name: "a", ApiId: id, TdInstance: inst}},
-	}
-	if err := f.srv.ensureSessionReplicas(t.Context(), spec); err != nil {
+	if err := f.place(t.Context(), id, inst); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (f *accountFix) place(ctx context.Context, id int64, inst string) error {
+	places, err := f.srv.accountPlaces(ctx, &sessionv1.SessionSpec{
+		Accounts: []*sessionv1.AccountDecl{{Name: "a", ApiId: id, TdInstance: inst}},
+	})
+	if err != nil {
+		return err
+	}
+	return f.srv.inTx(ctx, func(tx pgx.Tx, w txner) error {
+		ops, err := f.srv.placeAccounts(ctx, tx, places)
+		if err != nil || len(ops) == 0 {
+			return err
+		}
+		_, err = txn(ctx, w, nil, ops, nil)
+		return err
+	})
 }
 
 func fieldReason(t *testing.T, body []byte, path string) string {
@@ -267,15 +258,15 @@ func TestTDInstanceNeedsPublicKey(t *testing.T) {
 	s.pubs["td-tw-1"] = &pubkeySlot{state: pubBad}
 	_, err = s.pubkeyFor(context.Background(), "td-tw-1")
 	if !errors.As(err, &missing) {
-		t.Fatalf("unreadable etcd value was usable: %v", err)
+		t.Fatalf("unreadable value was usable: %v", err)
 	}
-	if _, _, fields := s.classifyInstance("/td_instance", "md-tw-1"); len(fields) != 1 || fields[0].Reason != "is not a td instance" {
+	if _, fields := s.classifyInstance("/td_instance", "md-tw-1"); len(fields) != 1 || fields[0].Reason != "is not a td instance" {
 		t.Fatalf("md: %+v", fields)
 	}
 }
 
 func TestAccounts(t *testing.T) {
-	f := newAccountFix(t, startAccountsDB(t))
+	f := newAccountFix(t)
 	secret := "acct-secret-9f3c1a7e-b04d"
 	key := "acct-key-6d2b8e01-77aa"
 
@@ -359,8 +350,8 @@ func TestAccounts(t *testing.T) {
 		!bytes.Contains(body, []byte(`"referenced_by":[]`)) || !bytes.Contains(body, []byte(`"cancel_on_disconnect_s":0`)) {
 		t.Fatalf("create body %s", body)
 	}
-	if f.env.get(t, "tw", state.AccountKey("td-tw-1", 2)) != nil {
-		t.Fatal("account create wrote etcd")
+	if f.env.get(t, state.AccountKey("td-tw-1", 2)) != nil {
+		t.Fatal("creating an account wrote to the store")
 	}
 	f.project(t, 2, "td-tw-1")
 	rec := f.stored(t, "td-tw-1", 2)
@@ -495,8 +486,8 @@ func TestAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	specKey := state.SessionSpecKey("sts-tw-1", "abc123")
-	putKey(t, t.Context(), f.env.servers["tw"], specKey, string(specRaw))
-	seen(t, f.srv, "tw", specKey)
+	putKey(t, t.Context(), f.env.server, specKey, string(specRaw))
+	seen(t, f.srv, specKey)
 	code, _, body = f.call(t, http.MethodDelete, fmt.Sprintf("/api/v1/accounts/%d?revision=%d", refAcct.ApiId, refAcct.Revision), "")
 	if code != http.StatusConflict {
 		t.Fatalf("delete referenced %d %s", code, body)
@@ -511,8 +502,8 @@ func TestAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	statusKey := state.SessionStatusKey("sts-tw-1", "abc123")
-	putKey(t, t.Context(), f.env.servers["tw"], statusKey, string(statusRaw))
-	seen(t, f.srv, "tw", statusKey)
+	putKey(t, t.Context(), f.env.server, statusKey, string(statusRaw))
+	seen(t, f.srv, statusKey)
 	current := f.waitAccount(t, refAcct.ApiId)
 	if len(current.ReferencedBy) != 0 {
 		t.Fatalf("terminal still referenced: %+v", current.ReferencedBy)
@@ -557,8 +548,8 @@ func TestAccounts(t *testing.T) {
 		t.Fatalf("reused %+v %v", reused, err)
 	}
 
-	putKey(t, t.Context(), f.env.servers["tw"], state.AgentKey(state.PlaneCtl, state.ControllerInstance), "agent")
-	seen(t, f.srv, "tw", state.AgentKey(state.PlaneCtl, state.ControllerInstance))
+	putKey(t, t.Context(), f.env.server, state.AgentKey(state.PlaneCtl, state.ControllerInstance), "agent")
+	seen(t, f.srv, state.AgentKey(state.PlaneCtl, state.ControllerInstance))
 	code, _, body = f.call(t, http.MethodGet, "/api/v1/accounts?limit=1", "")
 	if code != http.StatusOK || json.Unmarshal(body, &page) != nil || page.Freshness.ControllerAbsent {
 		t.Fatalf("controller present %+v %s", page.Freshness, body)
@@ -572,8 +563,8 @@ func TestAccounts(t *testing.T) {
 
 func mathMaxUint32() uint64 { return 4294967295 }
 
-func TestAccountRegionDown(t *testing.T) {
-	f := newAccountFix(t, startAccountsDB(t))
+func TestAccountStoreDown(t *testing.T) {
+	f := newAccountFix(t)
 	f.srv.ids = apiSeq(4, 5, 6)
 	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("jp", "Binance", "td-jp-1", "hmac", "k", "s", "", nil))
 	if code != http.StatusCreated {
@@ -585,14 +576,7 @@ func TestAccountRegionDown(t *testing.T) {
 	}
 	f.waitAccount(t, created.ApiId)
 	f.project(t, created.ApiId, "td-jp-1")
-	f.env.proxy.Cut()
-	until(t, 15*time.Second, "jp unavailable", func() error {
-		got, _ := f.srv.readiness(time.Now())
-		if len(got.UnavailableRegions) != 1 || got.UnavailableRegions[0] != "jp" {
-			return fmt.Errorf("%v", got.UnavailableRegions)
-		}
-		return nil
-	})
+	f.env.cut(t, f.srv)
 	code, _, body = f.call(t, http.MethodGet, fmt.Sprintf("/api/v1/accounts/%d", created.ApiId), "")
 	var got apiv1.Account
 	if code != http.StatusOK || json.Unmarshal(body, &got) != nil || got.ApiId != created.ApiId || got.Name != "jp" {
@@ -625,8 +609,8 @@ func TestAccountRegionDown(t *testing.T) {
 }
 
 func TestAccountLeak(t *testing.T) {
-	conn, dsn := applyAccountDB(t)
-	f := newAccountFix(t, dsn)
+	f := newAccountFix(t)
+	conn := f.env.server.Conn(t)
 	key := "acct-key-6d2b8e01-77aa"
 	secret := "acct-secret-9f3c1a7e-b04d"
 	pass := "acct-pass-c91e4f20-okx"
@@ -659,7 +643,7 @@ WHERE a.api_id = $1 AND r.td_instance = 'td-tw-1'`, created.ApiId).Scan(&aead, &
 	}
 	clear(plain)
 	if !bytes.Equal(sealedCol, rec.GetSealedCredentials()) {
-		t.Fatal("etcd sealbox is not the stored blob")
+		t.Fatal("the projected sealbox is not the stored blob")
 	}
 	opened, err := sealbox.OpenCredentials(f.keys["td-tw-1"], rec.GetSealedCredentials(), created.ApiId, "Okx")
 	if err != nil || opened.Key != key || opened.Secret != secret || opened.Passphrase != pass {
@@ -705,33 +689,18 @@ WHERE a.api_id = $1 AND r.td_instance = 'td-tw-1'`, created.ApiId).Scan(&aead, &
 		t.Fatalf("audit body %v", row.Body)
 	}
 	ctx := t.Context()
-	for region, srv := range f.env.servers {
-		resp, err := srv.Client(t).Get(ctx, state.Root+"/", clientv3.WithPrefix())
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, kv := range resp.Kvs {
-			blob := string(kv.Key) + "\n" + string(kv.Value)
-			for _, plain := range plains {
-				if strings.Contains(blob, plain) {
-					t.Fatalf("etcd %s %s contains credential plaintext", region, kv.Key)
-				}
-			}
-		}
-	}
-}
-
-func applyAccountDB(t *testing.T) (*pgx.Conn, string) {
-	t.Helper()
-	dsn := startAccountsDB(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	t.Cleanup(cancel)
-	conn, err := pgx.Connect(ctx, dsn)
+	resp, err := f.env.server.Client(t).Get(ctx, state.Root+"/", kv.WithPrefix())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	return conn, dsn
+	for _, kv := range resp.Kvs {
+		blob := string(kv.Key) + "\n" + string(kv.Value)
+		for _, plain := range plains {
+			if strings.Contains(blob, plain) {
+				t.Fatalf("%s contains credential plaintext", kv.Key)
+			}
+		}
+	}
 }
 
 func sealedEncodings(sealed []byte) []string {
@@ -756,124 +725,104 @@ func auditBlob(t *testing.T, conn *pgx.Conn) string {
 	return b.String()
 }
 
-func TestAccountProjection(t *testing.T) {
-	f := newAccountFix(t, startAccountsDB(t))
-	f.srv.ids = apiSeq(4)
-	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", "td-jp-1", "hmac", "k", "s", "", nil))
+// Every write of an account changes its rows and its keys together: one that does not commit changes neither, and a second
+// try does both (E25-D017).
+func TestAccountWritesAreWhole(t *testing.T) {
+	f := newAccountFix(t)
+	f.srv.ids = apiSeq(6)
+	const inst = "td-jp-1"
+	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", inst, "hmac", "k", "s", "", nil))
 	if code != http.StatusCreated {
 		t.Fatalf("create %d %s", code, body)
 	}
-	var created apiv1.Account
-	if err := json.Unmarshal(body, &created); err != nil {
+	var acct apiv1.Account
+	if err := json.Unmarshal(body, &acct); err != nil {
 		t.Fatal(err)
 	}
-	f.project(t, created.ApiId, "td-jp-1")
-	key := state.AccountKey("td-jp-1", created.ApiId)
-	before := f.env.get(t, "jp", key)
-	if before == nil {
-		t.Fatal("missing projection")
+	if f.hasKey(t, inst, acct.ApiId) {
+		t.Fatal("creating an account wrote to the store")
 	}
-	ctx := t.Context()
-	if _, err := f.env.servers["jp"].Client(t).Delete(ctx, key); err != nil {
-		t.Fatal(err)
+	f.srv.halt(true)
+	if err := f.place(t.Context(), acct.ApiId, inst); !errors.Is(err, errHalted) {
+		t.Fatalf("place: %v", err)
 	}
-	f.srv.reconcileOnce(context.Background())
-	got := f.env.get(t, "jp", key)
-	if got == nil || !bytes.Equal(got.Value, before.Value) {
-		t.Fatal("reconcile rewrote the sealed projection")
+	f.wantReplica(t, inst, acct.ApiId, false)
+	f.srv.halt(false)
+	f.project(t, acct.ApiId, inst)
+	f.wantReplica(t, inst, acct.ApiId, true)
+
+	path := fmt.Sprintf("/api/v1/accounts/%d", acct.ApiId)
+	rename := fmt.Sprintf(`{"revision":%d,"name":"renamed"}`, acct.Revision)
+	names := func() (row, key string) {
+		got, err := f.srv.getAccount(t.Context(), acct.ApiId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Name, f.stored(t, inst, acct.ApiId).GetName()
+	}
+	f.srv.halt(true)
+	if code, _, body := f.call(t, http.MethodPut, path, rename); code != http.StatusInternalServerError {
+		t.Fatalf("rename that does not commit: %d %s", code, body)
+	}
+	if row, key := names(); row != "desk" || key != "desk" {
+		t.Fatalf("after the lost rename: row %q, key %q", row, key)
+	}
+	f.srv.halt(false)
+	if code, _, body := f.call(t, http.MethodPut, path, rename); code != http.StatusOK {
+		t.Fatalf("rename %d %s", code, body)
+	}
+	if row, key := names(); row != "renamed" || key != "renamed" {
+		t.Fatalf("after the rename: row %q, key %q", row, key)
 	}
 
-	// Hold reconcile so a mirror kick cannot drop the replica row before the stale
-	// key is written. Once the row is gone, the key is an orphan and stays (E21-D055).
-	f.srv.reconcileMu.Lock()
-	code, _, body = f.call(t, http.MethodDelete, fmt.Sprintf("/api/v1/accounts/%d?revision=%d", created.ApiId, created.Revision), "")
-	left := f.env.get(t, "jp", key) != nil
-	if code == http.StatusNoContent && !left {
-		putKey(t, ctx, f.env.servers["jp"], key, "stale")
+	path += fmt.Sprintf("?revision=%d", acct.Revision+1)
+	f.srv.halt(true)
+	if code, _, body := f.call(t, http.MethodDelete, path, ""); code != http.StatusInternalServerError {
+		t.Fatalf("delete that does not commit: %d %s", code, body)
 	}
-	f.srv.reconcileMu.Unlock()
-	if code != http.StatusNoContent {
+	f.wantReplica(t, inst, acct.ApiId, true)
+	if got, err := f.srv.getAccount(t.Context(), acct.ApiId); err != nil || got.Deleted != nil {
+		t.Fatalf("after the lost delete: %+v %v", got.Deleted, err)
+	}
+	f.srv.halt(false)
+	if code, _, body := f.call(t, http.MethodDelete, path, ""); code != http.StatusNoContent {
 		t.Fatalf("delete %d %s", code, body)
 	}
-	if left {
-		t.Fatal("soft delete left the etcd account")
-	}
-	f.srv.reconcileOnce(context.Background())
-	if f.env.get(t, "jp", key) != nil {
-		t.Fatal("reconcile left a soft-deleted account in etcd")
-	}
+	f.wantReplica(t, inst, acct.ApiId, false)
 }
 
-func TestAccountOrphanStays(t *testing.T) {
-	f := newAccountFix(t, startAccountsDB(t))
-	ctx := t.Context()
-	orphan := state.AccountKey("td-jp-1", 99)
-	putKey(t, ctx, f.env.servers["jp"], orphan, "leftover")
-	seen(t, f.srv, "jp", orphan)
-	f.srv.reconcileOnce(context.Background())
-	if f.env.get(t, "jp", orphan) == nil {
-		t.Fatal("reconcile deleted an etcd account that has no postgres row")
-	}
-	log := f.log.String()
-	if !strings.Contains(log, "etcd account has no replica") || !strings.Contains(log, `"api_id":99`) {
-		t.Fatalf("orphan log = %s", log)
-	}
-	if strings.Contains(log, "leftover") {
-		t.Fatal("orphan log included the value")
-	}
-}
-
-func TestAccountEtcdFailureThenReconcile(t *testing.T) {
-	f := newAccountFix(t, startAccountsDB(t))
+// A key that does not say what the code makes of its row, as after a release that writes accounts differently, is written
+// again; one that does is left alone.
+func TestAccountKeyFollowsItsRow(t *testing.T) {
+	f := newAccountFix(t)
 	f.srv.ids = apiSeq(6)
-	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", "td-jp-1", "hmac", "k", "s", "", nil))
+	const inst = "td-jp-1"
+	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", inst, "hmac", "k", "s", "", nil))
 	if code != http.StatusCreated {
 		t.Fatalf("create %d %s", code, body)
 	}
-	var created apiv1.Account
-	if err := json.Unmarshal(body, &created); err != nil {
-		t.Fatal(err)
+	f.project(t, 6, inst)
+	key := state.AccountKey(inst, 6)
+	want := f.env.get(t, key)
+	seen(t, f.srv, key)
+	f.srv.reconcileOnce(t.Context())
+	if got := f.env.get(t, key); got.ModRevision != want.ModRevision {
+		t.Fatal("a key that was right was written again")
 	}
-	key := state.AccountKey("td-jp-1", created.ApiId)
-	if f.env.get(t, "jp", key) != nil {
-		t.Fatal("account create wrote etcd")
-	}
-	f.srv.hook = func(step string) error {
-		if step == "account-before-etcd" {
-			return errRegionUnavailable
+	putKey(t, t.Context(), f.env.server, key, "as an older release wrote it")
+	until(t, 10*time.Second, "the key is written again", func() error {
+		f.srv.reconcileOnce(t.Context())
+		if got := f.env.get(t, key); !bytes.Equal(got.Value, want.Value) {
+			return errors.New("not yet")
 		}
 		return nil
-	}
-	spec := &sessionv1.SessionSpec{
-		Accounts: []*sessionv1.AccountDecl{{Name: "a", ApiId: created.ApiId, TdInstance: "td-jp-1"}},
-	}
-	if err := f.srv.ensureSessionReplicas(t.Context(), spec); !errors.Is(err, errRegionUnavailable) {
-		t.Fatalf("publish: %v", err)
-	}
-	if f.env.get(t, "jp", key) != nil {
-		t.Fatal("failed publish still wrote etcd")
-	}
-	f.srv.hook = nil
-	f.srv.reconcileOnce(context.Background())
-	got := f.env.get(t, "jp", key)
-	if got == nil {
-		t.Fatal("reconcile did not restore the projection")
-	}
-	rec := &statev1.Account{}
-	if err := proto.Unmarshal(got.Value, rec); err != nil || rec.GetName() != "desk" {
-		t.Fatalf("restored %v %v", rec, err)
-	}
+	})
 }
 
 func TestAccountIDCollisionRetries(t *testing.T) {
-	dsn := startAccountsDB(t)
-	f := newAccountFix(t, dsn)
+	f := newAccountFix(t)
 	ctx := t.Context()
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	conn := f.env.server.Conn(t)
 	if _, err := conn.Exec(ctx, `
 		INSERT INTO accounts (
 			api_id, kind, name, credentials, key_version, settings, enabled,
@@ -883,7 +832,7 @@ func TestAccountIDCollisionRetries(t *testing.T) {
 			'{"cancel_on_disconnect_s":0}', true, 'uid-9', now(), now(), 1)`); err != nil {
 		t.Fatal(err)
 	}
-	putKey(t, ctx, f.env.servers["jp"], state.AccountKey("td-jp-1", 8), "garbage")
+	putKey(t, ctx, f.env.server, state.AccountKey("td-jp-1", 8), "garbage")
 	f.srv.ids = apiSeq(6, 8)
 	code, _, body := f.call(t, http.MethodPost, "/api/v1/accounts", accountBody("desk", "Binance", "td-jp-1", "hmac", "k", "s", "", nil))
 	if code != http.StatusCreated {
@@ -893,22 +842,22 @@ func TestAccountIDCollisionRetries(t *testing.T) {
 	if err := json.Unmarshal(body, &created); err != nil || created.ApiId != 8 {
 		t.Fatalf("created %+v %v", created, err)
 	}
-	if got := f.env.get(t, "jp", state.AccountKey("td-jp-1", 8)); got == nil || string(got.Value) != "garbage" {
-		t.Fatal("account create replaced the colliding etcd key")
+	if got := f.env.get(t, state.AccountKey("td-jp-1", 8)); got == nil || string(got.Value) != "garbage" {
+		t.Fatal("account create replaced the colliding key")
 	}
 	f.project(t, created.ApiId, "td-jp-1")
-	got := f.env.get(t, "jp", state.AccountKey("td-jp-1", 8))
+	got := f.env.get(t, state.AccountKey("td-jp-1", 8))
 	if got == nil {
 		t.Fatal("missing projection")
 	}
 	rec := &statev1.Account{}
 	if err := proto.Unmarshal(got.Value, rec); err != nil || rec.GetName() != "desk" {
-		t.Fatal("colliding etcd key was not replaced")
+		t.Fatal("colliding key was not replaced")
 	}
 }
 
 func TestAccountCursorRejectsTag(t *testing.T) {
-	f := newAccountFix(t, "")
+	f := newAccountFix(t)
 	cursor := base64.RawURLEncoding.EncodeToString([]byte("latest"))
 	code, _, body := f.call(t, http.MethodGet, "/api/v1/accounts?cursor="+cursor, "")
 	if code != http.StatusBadRequest || fieldReason(t, body, "/cursor") != "is not a cursor from this API" {

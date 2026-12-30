@@ -20,10 +20,8 @@ import (
 )
 
 // Environment variables for secrets. The command's flags override them.
-// The etcd password, cookie key and Postgres DSN are E10-D023. Account keys are E21-D020.
+// The cookie key and Postgres DSN are E10-D023. Account keys are E21-D020.
 const (
-	// EnvEtcdPassword is the password of the etcd user "api".
-	EnvEtcdPassword = "MFTIKO_ETCD_PASSWORD"
 	// EnvCookieKey is the HMAC-SHA256 key every replica uses to sign the console cookie (E10-D009).
 	EnvCookieKey = "MFTIKO_COOKIE_KEY"
 	// EnvAccountKeys is the AEAD key ring for account credentials, shared by every replica (E21-D020).
@@ -48,7 +46,7 @@ const (
 	DefaultTDReplicaGrace = 2 * tdDefaultLinger
 )
 
-// keyPrefix is the whole mftiko keyspace. The api role can read all of it, so one mirror per cluster watches
+// keyPrefix is the whole mftiko keyspace. The api role can read all of it, so one mirror watches
 // this prefix and nothing narrower (E10-D025, PROTOCOL §3.1).
 const keyPrefix = state.Root + "/"
 
@@ -61,8 +59,7 @@ type User struct {
 // Input is everything that is not the two JSON files: secrets, the web directory, TLS, and test knobs.
 // A flag overrides the environment variable of the same secret (E10-D023).
 type Input struct {
-	EtcdPassword string
-	CookieKey    string
+	CookieKey string
 	// AccountKeys is MFTIKO_ACCOUNT_KEYS (E21-D020). Empty or malformed fails Load.
 	AccountKeys string
 	PostgresDSN string
@@ -111,11 +108,11 @@ type Config struct {
 	TDReplicaGrace time.Duration
 	Registry       artifact.Registry // no address: each repository names its host (E10-D122)
 	Catalog        *artifact.Catalog // set by Load; nil does not dial
-	EtcdPassword   string
 	CookieKey      string
 	// AccountKeys encrypts credentials at rest. The first key is current (E21-D020). Do not log a Config.
 	AccountKeys accountkey.Box
-	PostgresDSN string
+	PostgresDSN string // the business tables and the control plane's store
+	storeDSN    string // the store alone, for tests that cut it off; empty is PostgresDSN
 	WebDir      string
 	TLSCert     string
 	TLSKey      string
@@ -130,7 +127,7 @@ type Config struct {
 	ReconcileEvery time.Duration
 }
 
-// deployment is the mftiko-etcd-roles input (E13-D012). Planes names every instance except the controller.
+// deployment is the mftiko-store roles input (E13-D012). Planes names every instance except the controller.
 type deployment struct {
 	state.Topology
 	Planes map[string]state.Plane `json:"planes"`
@@ -161,7 +158,7 @@ type configUser struct {
 }
 
 // Load reads the deployment JSON and the API JSON, applies in, and checks the whole configuration (E10-D024).
-// It does not dial etcd, Postgres or a registry. deployment and config are each one JSON value; an unknown
+// It does not dial Postgres or a registry. deployment and config are each one JSON value; an unknown
 // field is an error.
 func Load(deployment, config io.Reader, in Input) (Config, error) {
 	dep, err := decodeDeployment(deployment)
@@ -176,7 +173,6 @@ func Load(deployment, config io.Reader, in Input) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	cfg.EtcdPassword = in.EtcdPassword
 	cfg.CookieKey = in.CookieKey
 	keys, err := accountkey.Parse(in.AccountKeys)
 	if err != nil {
@@ -427,7 +423,7 @@ func allowMatches(allow []string, repository string) bool {
 }
 
 func (c Config) validate() error {
-	if _, err := state.AuthTables(c.Topology, c.Planes); err != nil {
+	if _, err := state.StoreRoles(c.Topology, c.Planes); err != nil {
 		return err
 	}
 	if err := validateUsers(c.Users); err != nil {
@@ -442,11 +438,8 @@ func (c Config) validate() error {
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	if c.Mirror.PageSize < 0 || c.Mirror.MinBackoff < 0 || c.Mirror.MaxBackoff < 0 || c.Mirror.ProbeInterval < 0 {
+	if c.Mirror.Poll < 0 || c.Mirror.MinBackoff < 0 || c.Mirror.MaxBackoff < 0 {
 		return errors.New("negative mirror option")
-	}
-	if c.EtcdPassword == "" {
-		return errors.New("etcd password is required")
 	}
 	if c.CookieKey == "" {
 		return errors.New("cookie key is required")

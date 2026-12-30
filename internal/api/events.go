@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -13,12 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
-
-	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
-	clientv3 "go.etcd.io/etcd/client/v3"
-	"google.golang.org/grpc/metadata"
 
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
 	"github.com/BullionBear/mftiko/internal/platform/state"
@@ -35,12 +29,15 @@ const sseHeartbeatDefault = 15 * time.Second
 
 var sseHeartbeat = sseHeartbeatDefault
 
-const sseListPage int64 = 500
-
 var (
-	errSSECompact = errors.New("sse compacted")
-	errSSEFuture  = errors.New("sse future revision")
-	sseWatchSeq   atomic.Uint64
+	// sseSendWait is how long a full send buffer may stay full before the connection is dropped (E10-D095). The state
+	// of every session goes out at once when a client connects, and can be more than the buffer holds.
+	sseSendWait = 10 * time.Second
+	// ssePoll is how often a stream looks whether the store went away. The mirror signals changes, not silence.
+	ssePoll = time.Second
+	// sseCatchUp bounds the wait for a mirror that is behind the revision a client resumes from, which it saw at
+	// another replica. A store that was replaced may never get there.
+	sseCatchUp = 2 * time.Second
 )
 
 func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, params apiv1.StreamEventsParams) {
@@ -68,21 +65,6 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, params api
 			Path: "topics", Reason: "is not a topic",
 		}})
 		return
-	}
-	known := map[string]bool{}
-	for _, c := range s.clusters {
-		known[c.name] = true
-	}
-	var resume map[string]int64
-	if params.LastEventID != nil && *params.LastEventID != "" {
-		parsed, err := parseLastEventID(*params.LastEventID, known)
-		if err != nil {
-			writeProblem(w, http.StatusBadRequest, apiv1.ErrorCodeValidationFailed, http.StatusText(http.StatusBadRequest), "invalid request", []apiv1.FieldError{{
-				Path: "Last-Event-ID", Reason: "is not a resume id from this API",
-			}})
-			return
-		}
-		resume = parsed
 	}
 	sessionID := ""
 	if params.SessionId != nil {
@@ -122,50 +104,12 @@ func (s *Server) StreamEvents(w http.ResponseWriter, r *http.Request, params api
 		<-done
 	}()
 
-	conn := &sseConn{
-		s: s, hub: hub, ctx: ctx, topics: topics, sessionID: sessionID, world: newSSEWorld(s),
+	conn := &sseConn{s: s, hub: hub, topics: topics, topicList: topicList, sessionID: sessionID, sent: map[string][]byte{}}
+	resume := ""
+	if params.LastEventID != nil {
+		resume = *params.LastEventID
 	}
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		if !conn.run(ctx, resume) {
-			return
-		}
-		resume = nil
-		body, err := json.Marshal(apiv1.ResetEvent{Topics: topicList})
-		if err != nil {
-			return
-		}
-		if !hub.send(sseMsg{event: "reset", data: body}) {
-			return
-		}
-		conn.world = newSSEWorld(s)
-	}
-}
-
-func parseLastEventID(raw string, known map[string]bool) (map[string]int64, error) {
-	out := map[string]int64{}
-	seen := map[string]bool{}
-	for _, part := range strings.Split(raw, ";") {
-		name, revStr, ok := strings.Cut(part, "=")
-		if !ok || name == "" || revStr == "" || seen[name] {
-			return nil, errSSEFuture
-		}
-		seen[name] = true
-		rev, err := strconv.ParseInt(revStr, 10, 64)
-		if err != nil || rev < 1 {
-			return nil, errSSEFuture
-		}
-		if !known[name] {
-			continue
-		}
-		out[name] = rev
-	}
-	if len(seen) == 0 {
-		return nil, errSSEFuture
-	}
-	return out, nil
+	conn.run(ctx, resume)
 }
 
 type sseMsg struct {
@@ -193,6 +137,26 @@ func (h *sseHub) send(m sseMsg) bool {
 	case h.ch <- m:
 		return true
 	default:
+		h.fail()
+		return false
+	}
+}
+
+// sendWait is send for a caller that can wait: it drops the connection only when the buffer stays full for sseSendWait.
+func (h *sseHub) sendWait(ctx context.Context, m sseMsg) bool {
+	select {
+	case h.ch <- m:
+		return true
+	default:
+	}
+	t := time.NewTimer(sseSendWait)
+	defer t.Stop()
+	select {
+	case h.ch <- m:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-t.C:
 		h.fail()
 		return false
 	}
@@ -278,375 +242,138 @@ func flushSSE(w io.Writer) {
 	}
 }
 
-type sseKV struct {
-	val         []byte
-	mod, create int64
-}
-
-type sseRegionState struct {
-	rev  int64
-	down bool
-	have bool
-	keys map[string]sseKV
-}
-
-type sseWorld struct {
-	mu   sync.Mutex
-	gen  uint64
-	reg  map[string]*sseRegionState
-	sent map[string][]byte
-}
-
-func newSSEWorld(s *Server) *sseWorld {
-	w := &sseWorld{reg: map[string]*sseRegionState{}, sent: map[string][]byte{}}
-	for _, c := range s.clusters {
-		w.reg[c.name] = &sseRegionState{down: true, keys: map[string]sseKV{}}
-	}
-	return w
-}
-
-func (w *sseWorld) eventID() string {
-	parts := make([]string, 0, len(w.reg))
-	for name, st := range w.reg {
-		if st == nil || !st.have || st.down || st.rev < 1 {
-			continue
-		}
-		parts = append(parts, name+"="+strconv.FormatInt(st.rev, 10))
-	}
-	slices.Sort(parts)
-	return strings.Join(parts, ";")
-}
-
-func (w *sseWorld) copyViews() (map[string]state.View, []string) {
-	views := make(map[string]state.View, len(w.reg))
-	var unavail []string
-	for name, st := range w.reg {
-		if st == nil || !st.have || st.down {
-			unavail = append(unavail, name)
-			continue
-		}
-		entries := make(map[string]state.Entry, len(st.keys))
-		for k, kv := range st.keys {
-			entries[k] = state.Entry{Key: k, Value: kv.val, ModRevision: kv.mod, CreateRevision: kv.create}
-		}
-		views[name] = state.View{Rev: st.rev, Entries: entries}
-	}
-	slices.Sort(unavail)
-	return views, unavail
-}
-
-func (w *sseWorld) replace(region string, rev int64, keys map[string]sseKV) {
-	st := w.reg[region]
-	if st == nil {
-		st = &sseRegionState{}
-		w.reg[region] = st
-	}
-	st.rev = rev
-	st.down = false
-	st.have = true
-	if keys == nil {
-		keys = map[string]sseKV{}
-	}
-	st.keys = keys
-}
-
+// sseConn is one client of /events. It sends what the mirror holds each time that changes: an event is the whole state
+// of one resource, so changes that arrive while the client is being served are one event (E25-D010).
 type sseConn struct {
 	s         *Server
 	hub       *sseHub
-	ctx       context.Context
 	topics    map[apiv1.EventTopic]bool
+	topicList []apiv1.EventTopic
 	sessionID string
-	world     *sseWorld
 
-	recMu sync.Mutex
-	recs  map[string]*sessionRecord
+	sent map[string][]byte // the last body sent, by resource
+	recs map[string]*sessionRecord
 }
 
-func (c *sseConn) run(ctx context.Context, resume map[string]int64) bool {
-	rctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	resetCh := make(chan struct{}, 1)
-	var wg sync.WaitGroup
-	signal := func() {
-		select {
-		case resetCh <- struct{}{}:
-		default:
-		}
-		cancel()
-	}
-	for _, cl := range c.s.clusters {
-		region := cl.name
-		rev := int64(0)
-		resumed := false
-		if resume != nil {
-			if got, ok := resume[region]; ok {
-				rev = got
-				resumed = true
-			}
-		}
-		wg.Add(1)
-		go func(region string, rev int64, resumed bool) {
-			defer wg.Done()
-			c.follow(rctx, region, rev, resumed, signal)
-		}(region, rev, resumed)
-	}
-	select {
-	case <-ctx.Done():
-		cancel()
-		wg.Wait()
-		return false
-	case <-resetCh:
-		cancel()
-		wg.Wait()
-		return ctx.Err() == nil
-	}
-}
-
-func (c *sseConn) follow(ctx context.Context, region string, rev int64, resumed bool, signal func()) {
-	bo := c.s.minBackoff
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		if resumed {
-			keys, got, err := c.s.listAt(ctx, region, rev)
-			if ctx.Err() != nil {
-				return
-			}
-			if isCompact(err) {
-				signal()
-				return
-			}
-			if isFuture(err) {
-				resumed = false
-				continue
-			}
-			if err != nil {
-				c.markDown(region)
-				if !sleepCtx(ctx, bo) {
-					return
-				}
-				bo = min(bo*2, c.s.maxBackoff)
-				continue
-			}
-			c.install(ctx, region, got, keys, false)
-			rev = got
-			resumed = false
-			bo = c.s.minBackoff
-		} else {
-			keys, got, err := c.s.listAt(ctx, region, 0)
-			if ctx.Err() != nil {
-				return
-			}
-			if isCompact(err) {
-				signal()
-				return
-			}
-			if err != nil {
-				c.markDown(region)
-				if !sleepCtx(ctx, bo) {
-					return
-				}
-				bo = min(bo*2, c.s.maxBackoff)
-				continue
-			}
-			c.install(ctx, region, got, keys, true)
-			rev = got
-			bo = c.s.minBackoff
-		}
-		err := c.watch(ctx, region, rev+1)
-		if ctx.Err() != nil {
-			return
-		}
-		if isCompact(err) {
-			signal()
-			return
-		}
-		if isFuture(err) {
-			continue
-		}
-		c.markDown(region)
-		if !sleepCtx(ctx, bo) {
-			return
-		}
-		bo = min(bo*2, c.s.maxBackoff)
-	}
-}
-
-func (c *sseConn) install(ctx context.Context, region string, rev int64, keys map[string]sseKV, emit bool) {
-	for k, kv := range keys {
-		c.s.noteAgentValue(k, kv.val)
-	}
-	c.world.mu.Lock()
-	c.world.replace(region, rev, keys)
-	c.world.gen++
-	gen := c.world.gen
-	views, unavail := c.world.copyViews()
-	c.world.mu.Unlock()
-	items := c.build(ctx, views, unavail)
-	c.world.mu.Lock()
-	defer c.world.mu.Unlock()
-	if c.world.gen != gen {
+// run serves the stream until ctx ends or the client is dropped. resume is the Last-Event-ID, or "".
+//
+// The id is the revision of the state that was sent. A client that comes back with one gets the current state, as any
+// client does, and session_removed for the sessions deleted since: nothing else can be told from the state alone. An id
+// this API cannot resume from gets reset first, whether the store has forgotten that revision or the id is of another
+// form: a browser that stays open over an upgrade sends one, and gives up for good on an error status.
+func (c *sseConn) run(ctx context.Context, resume string) {
+	if resume != "" && !c.resume(ctx, resume) {
 		return
 	}
-	if !emit {
-		c.prime(region, items)
-		return
-	}
-	c.emit(items)
-}
-
-func (c *sseConn) markDown(region string) {
-	c.world.mu.Lock()
-	st := c.world.reg[region]
-	if st == nil || st.down {
-		c.world.mu.Unlock()
-		return
-	}
-	st.down = true
-	st.keys = map[string]sseKV{}
-	c.world.gen++
-	gen := c.world.gen
-	views, unavail := c.world.copyViews()
-	c.world.mu.Unlock()
-	items := c.build(c.ctx, views, unavail)
-	c.world.mu.Lock()
-	defer c.world.mu.Unlock()
-	if c.world.gen != gen {
-		return
-	}
-	c.emit(items)
-}
-
-func (c *sseConn) watch(ctx context.Context, region string, from int64) error {
-	if from < 1 {
-		from = 1
-	}
-	r, err := c.s.dialRequest(ctx, region)
-	if err != nil {
-		return err
-	}
-	id := sseWatchSeq.Add(1)
-	wctx := metadata.AppendToOutgoingContext(ctx, "mftiko-watch", fmt.Sprintf("sse.%d", id))
-	wctx = clientv3.WithRequireLeader(wctx)
-	wch := r.Watch(wctx, keyPrefix, clientv3.WithPrefix(), clientv3.WithRev(from), clientv3.WithCreatedNotify())
-	for {
+	tick := time.NewTicker(ssePoll)
+	defer tick.Stop()
+	var shown reading
+	for first := true; ; first = false {
+		changed := c.s.changed() // before the read: a change after the read is seen
+		rd := c.s.read()
+		if !rd.ok {
+			// What was sent last stands. It is sent again, marked as not fresh.
+			rd.view = shown.view
+		}
+		if first || rd.ok != shown.ok || rd.view.Rev != shown.view.Rev {
+			if !c.emit(ctx, c.build(ctx, rd), rd) {
+				return
+			}
+			shown = rd
+		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		case <-r.Done():
-			return errors.New("etcd client closed")
-		case resp, ok := <-wch:
-			if !ok {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				return errors.New("watch closed")
-			}
-			if resp.CompactRevision != 0 {
-				return errSSECompact
-			}
-			if err := resp.Err(); err != nil {
-				if isCompact(err) {
-					return errSSECompact
-				}
-				if isFuture(err) {
-					return errSSEFuture
-				}
-				return err
-			}
-			if resp.Created || resp.IsProgressNotify() || len(resp.Events) == 0 {
-				continue
-			}
-			if err := c.applyWatch(ctx, region, resp); err != nil {
-				return err
-			}
+			return
+		case <-changed:
+		case <-tick.C:
 		}
 	}
 }
 
-func (c *sseConn) applyWatch(ctx context.Context, region string, resp clientv3.WatchResponse) error {
-	c.world.mu.Lock()
-	st := c.world.reg[region]
-	if st == nil || st.down {
-		c.world.mu.Unlock()
-		return nil
+// resume tells the client what the current state does not: the sessions deleted since the revision in id.
+func (c *sseConn) resume(ctx context.Context, id string) bool {
+	rev, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || rev < 1 {
+		return c.reset(ctx)
 	}
-	next := make(map[string]sseKV, len(st.keys)+len(resp.Events))
-	for k, kv := range st.keys {
-		next[k] = kv
+	if m := c.s.mirror.Load(); m != nil {
+		wctx, cancel := context.WithTimeout(ctx, sseCatchUp)
+		_ = m.WaitRev(wctx, rev)
+		cancel()
 	}
-	for _, ev := range resp.Events {
-		if ev == nil || ev.Kv == nil {
+	gone, err := c.s.sessionsDeletedSince(ctx, rev)
+	if ctx.Err() != nil {
+		return false
+	}
+	if err != nil {
+		return c.reset(ctx)
+	}
+	if !c.topics[apiv1.Sessions] {
+		return true
+	}
+	for _, sid := range gone {
+		if c.sessionID != "" && sid != c.sessionID {
 			continue
 		}
-		key := string(ev.Kv.Key)
-		if ev.Type == clientv3.EventTypeDelete {
-			delete(next, key)
-			continue
+		if !c.removed(ctx, sid) {
+			return false
 		}
-		val := append([]byte(nil), ev.Kv.Value...)
-		next[key] = sseKV{val: val, mod: ev.Kv.ModRevision, create: ev.Kv.CreateRevision}
-		c.s.noteAgentValue(key, val)
 	}
-	st.keys = next
-	if resp.Header != nil && resp.Header.Revision > st.rev {
-		st.rev = resp.Header.Revision
+	return true
+}
+
+func (c *sseConn) reset(ctx context.Context) bool {
+	return c.send(ctx, "", "reset", apiv1.ResetEvent{Topics: c.topicList})
+}
+
+func (c *sseConn) removed(ctx context.Context, sid string) bool {
+	return c.send(ctx, "", "session_removed", apiv1.SessionRemovedEvent{SessionId: sid})
+}
+
+func (c *sseConn) send(ctx context.Context, id, event string, body any) bool {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return false
 	}
-	c.world.gen++
-	gen := c.world.gen
-	views, unavail := c.world.copyViews()
-	c.world.mu.Unlock()
-	items := c.build(ctx, views, unavail)
-	c.world.mu.Lock()
-	defer c.world.mu.Unlock()
-	if c.world.gen != gen {
-		return nil
-	}
-	c.emit(items)
-	return nil
+	return c.hub.sendWait(ctx, sseMsg{id: id, event: event, data: data})
 }
 
 type sseItem struct {
-	key, region, event string
-	body               []byte
+	key, event string
+	body       []byte
 }
 
-func (c *sseConn) build(ctx context.Context, views map[string]state.View, unavail []string) []sseItem {
-	fresh := freshnessOf(c.s.cfg.Topology, views, unavail)
+// build is every resource the client asked for, sessions first, each in the order of its name.
+func (c *sseConn) build(ctx context.Context, rd reading) []sseItem {
+	fresh := c.s.freshness(rd)
 	var items []sseItem
 	if c.topics[apiv1.Sessions] {
-		for region, view := range views {
-			for key, e := range view.Entries {
-				plane, inst, err := state.Owner(key)
-				if err != nil || plane != state.PlaneSTS {
-					continue
-				}
-				home, err := c.s.cfg.Topology.RegionOf(inst)
-				if err != nil || home != region {
-					continue
-				}
-				id := sessionIDOfSpec(key, inst)
-				if id == "" || (c.sessionID != "" && id != c.sessionID) {
-					continue
-				}
-				spec := append([]byte(nil), e.Value...)
-				rec := c.recordFor(ctx, id, e.CreateRevision, spec)
-				sess, err := c.s.sessionIn(views, inst, id, spec, e.ModRevision, rec)
-				if err != nil {
-					continue
-				}
-				body, err := json.Marshal(detailFrom(sess, fresh))
-				if err != nil {
-					continue
-				}
-				items = append(items, sseItem{key: "session/" + id, region: region, event: "session", body: body})
+		for key, e := range rd.view.Entries {
+			plane, inst, err := state.Owner(key)
+			if err != nil || plane != state.PlaneSTS {
+				continue
 			}
+			id := sessionIDOfSpec(key, inst)
+			if id == "" || (c.sessionID != "" && id != c.sessionID) {
+				continue
+			}
+			spec := append([]byte(nil), e.Value...)
+			rec := c.recordFor(ctx, id, e.CreateRevision)
+			sess, err := c.s.sessionIn(rd, inst, id, spec, e.ModRevision, rec)
+			if err != nil {
+				continue
+			}
+			body, err := json.Marshal(detailFrom(sess, fresh))
+			if err != nil {
+				continue
+			}
+			items = append(items, sseItem{key: "session/" + id, event: "session", body: body})
 		}
+		slices.SortFunc(items, func(a, b sseItem) int { return strings.Compare(a.key, b.key) })
 	}
 	if c.topics[apiv1.Instances] {
 		for _, name := range slices.Sorted(maps.Keys(c.s.cfg.Planes)) {
-			detail, ok := c.s.instanceDetail(views, name, c.s.cfg.Planes[name], fresh)
+			detail, ok := c.s.instanceDetail(rd, name, c.s.cfg.Planes[name], fresh)
 			if !ok {
 				continue
 			}
@@ -654,181 +381,63 @@ func (c *sseConn) build(ctx context.Context, views map[string]state.View, unavai
 			if err != nil {
 				continue
 			}
-			items = append(items, sseItem{key: "instance/" + name, region: detail.Region, event: "instance", body: body})
+			items = append(items, sseItem{key: "instance/" + name, event: "instance", body: body})
 		}
 	}
-	slices.SortFunc(items, func(a, b sseItem) int {
-		if c := rankEvent(a.event) - rankEvent(b.event); c != 0 {
-			return c
-		}
-		return strings.Compare(a.key, b.key)
-	})
 	return items
 }
 
-func rankEvent(event string) int {
-	if event == "session" {
-		return 0
-	}
-	return 1
-}
-
-func (c *sseConn) recordFor(ctx context.Context, id string, createRev int64, spec []byte) *sessionRecord {
+func (c *sseConn) recordFor(ctx context.Context, id string, createRev int64) *sessionRecord {
 	key := id + "\x00" + strconv.FormatInt(createRev, 10)
-	c.recMu.Lock()
 	if rec, ok := c.recs[key]; ok {
-		c.recMu.Unlock()
 		return rec
 	}
-	c.recMu.Unlock()
-	rec, err := c.s.rowForView(ctx, id, createRev, spec)
+	rec, err := c.s.recordOf(ctx, id, createRev)
 	if err != nil || rec == nil {
 		return nil
 	}
-	c.recMu.Lock()
 	if c.recs == nil {
 		c.recs = map[string]*sessionRecord{}
 	}
-	if prev, ok := c.recs[key]; ok {
-		c.recMu.Unlock()
-		return prev
-	}
 	c.recs[key] = rec
-	c.recMu.Unlock()
 	return rec
 }
 
-func (c *sseConn) prime(region string, items []sseItem) {
-	if c.world.sent == nil {
-		c.world.sent = map[string][]byte{}
-	}
+// emit sends what differs from what this client has. The last event carries the id: a client that got only some of them
+// resumes from before.
+func (c *sseConn) emit(ctx context.Context, items []sseItem, rd reading) bool {
+	want := make(map[string]struct{}, len(items))
 	for _, it := range items {
-		if it.region != region {
-			continue
-		}
-		c.world.sent[it.key] = append([]byte(nil), it.body...)
+		want[it.key] = struct{}{}
 	}
-}
-
-func (c *sseConn) emit(items []sseItem) {
-	if c.world.sent == nil {
-		c.world.sent = map[string][]byte{}
-	}
-	want := map[string]sseItem{}
-	for _, it := range items {
-		want[it.key] = it
-	}
-	var removed []string
-	for key := range c.world.sent {
+	var msgs []sseMsg
+	for _, key := range slices.Sorted(maps.Keys(c.sent)) {
 		if _, ok := want[key]; ok {
 			continue
 		}
+		delete(c.sent, key)
 		if id, ok := strings.CutPrefix(key, "session/"); ok {
-			removed = append(removed, id)
+			body, err := json.Marshal(apiv1.SessionRemovedEvent{SessionId: id})
+			if err != nil {
+				return false
+			}
+			msgs = append(msgs, sseMsg{event: "session_removed", data: body})
 		}
-		delete(c.world.sent, key)
-	}
-	slices.Sort(removed)
-	var msgs []sseMsg
-	for _, id := range removed {
-		body, err := json.Marshal(apiv1.SessionRemovedEvent{SessionId: id})
-		if err != nil {
-			continue
-		}
-		msgs = append(msgs, sseMsg{event: "session_removed", data: body})
 	}
 	for _, it := range items {
-		if bytes.Equal(c.world.sent[it.key], it.body) {
+		if bytes.Equal(c.sent[it.key], it.body) {
 			continue
 		}
-		c.world.sent[it.key] = append([]byte(nil), it.body...)
+		c.sent[it.key] = it.body
 		msgs = append(msgs, sseMsg{event: it.event, data: it.body})
 	}
-	if len(msgs) == 0 {
-		return
+	if len(msgs) > 0 && rd.view.Rev > 0 {
+		msgs[len(msgs)-1].id = strconv.FormatInt(rd.view.Rev, 10)
 	}
-	id := c.world.eventID()
-	for i := range msgs {
-		if i == len(msgs)-1 {
-			msgs[i].id = id
-		}
-		if !c.hub.send(msgs[i]) {
-			return
+	for _, m := range msgs {
+		if !c.hub.sendWait(ctx, m) {
+			return false
 		}
 	}
-}
-
-func (s *Server) listAt(ctx context.Context, region string, rev int64) (map[string]sseKV, int64, error) {
-	r, err := s.dialRequest(ctx, region)
-	if err != nil {
-		return nil, 0, err
-	}
-	end := clientv3.GetPrefixRangeEnd(keyPrefix)
-	out := map[string]sseKV{}
-	var pinned int64
-	key := keyPrefix
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, 0, err
-		}
-		opts := []clientv3.OpOption{clientv3.WithRange(end), clientv3.WithLimit(sseListPage)}
-		switch {
-		case pinned != 0:
-			opts = append(opts, clientv3.WithRev(pinned))
-		case rev > 0:
-			opts = append(opts, clientv3.WithRev(rev))
-		}
-		resp, err := r.Get(ctx, key, opts...)
-		if err != nil {
-			return nil, 0, err
-		}
-		if pinned == 0 {
-			// A historical read's header revision is the store's current revision, not the
-			// revision the keys were read at. Watching past that header would skip every
-			// event between the requested revision and now (E10-D094 starts at revision+1).
-			if rev > 0 {
-				pinned = rev
-			} else {
-				if resp.Header == nil {
-					return nil, 0, errors.New("sse list: no header")
-				}
-				pinned = resp.Header.Revision
-			}
-		}
-		for _, kv := range resp.Kvs {
-			if kv == nil {
-				continue
-			}
-			out[string(kv.Key)] = sseKV{
-				val: append([]byte(nil), kv.Value...), mod: kv.ModRevision, create: kv.CreateRevision,
-			}
-		}
-		if !resp.More || len(resp.Kvs) == 0 {
-			break
-		}
-		key = string(resp.Kvs[len(resp.Kvs)-1].Key) + "\x00"
-	}
-	return out, pinned, nil
-}
-
-func isCompact(err error) bool {
-	return errors.Is(err, rpctypes.ErrCompacted) || errors.Is(err, errSSECompact)
-}
-
-func isFuture(err error) bool {
-	return errors.Is(err, rpctypes.ErrFutureRev) || errors.Is(err, errSSEFuture)
-}
-
-func sleepCtx(ctx context.Context, d time.Duration) bool {
-	if d < 0 {
-		d = 0
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
+	return true
 }

@@ -23,7 +23,7 @@ func baseArgs(extra ...string) []string {
 	args := []string{
 		"-instance", "sts-tw-1",
 		"-topology", "topo.json",
-		"-etcd-password", "user",
+		"-postgres-dsn", "postgres://sts-tw-1@127.0.0.1/mftiko",
 		"-work-dir", "/tmp/sts",
 		"-shim", "/usr/bin/mftiko-shim",
 		"-data", "/var/lib/mftiko",
@@ -40,7 +40,7 @@ func TestParseArgsDefaults(t *testing.T) {
 	if err != nil || version {
 		t.Fatalf("version=%v err=%v", version, err)
 	}
-	if o.instance != "sts-tw-1" || o.dataDir != "/var/lib/mftiko" || o.password != "user" {
+	if o.instance != "sts-tw-1" || o.dataDir != "/var/lib/mftiko" || o.dsn != "postgres://sts-tw-1@127.0.0.1/mftiko" {
 		t.Fatalf("options %+v", o)
 	}
 	if o.natsURL != "nats://127.0.0.1:4222" || o.natsAccount != "Aexample" {

@@ -53,11 +53,9 @@ func (a *agentMemory) last(key string) *statev1.AgentRecord {
 	return cloned
 }
 
-func (s *Server) rememberAgents(views map[string]state.View) {
-	for _, view := range views {
-		for key, e := range view.Entries {
-			s.noteAgentValue(key, e.Value)
-		}
+func (s *Server) rememberAgents(view state.View) {
+	for key, e := range view.Entries {
+		s.noteAgentValue(key, e.Value)
 	}
 }
 
@@ -74,7 +72,7 @@ func (s *Server) noteAgentValue(key string, val []byte) {
 }
 
 // agentOf is the AgentRecord readers return. available is false when the
-// instance's region is not in this response: the object is omitted, and memory
+// store is not: the object is omitted, and memory
 // is not consulted. A live key is the current value. A missing key with memory
 // is that copy, marked last known. Neither is an absent agent.
 func (s *Server) agentOf(view state.View, available bool, plane state.Plane, inst string) *apiv1.AgentStatus {
@@ -96,19 +94,14 @@ func (s *Server) agentOf(view state.View, available bool, plane state.Plane, ins
 	return nil
 }
 
-// agentMissing reports that the provider's region is available and its agent
-// key is not. An unknown instance or an unavailable region is not "missing":
-// the caller keeps the ack it has (E10-D036).
-func (s *Server) agentMissing(views map[string]state.View, plane state.Plane, inst string) bool {
-	region, err := s.cfg.Topology.RegionOf(inst)
-	if err != nil {
+// agentMissing reports that the store is available and holds no agent record
+// of the provider. An unknown instance or an unavailable store is not
+// "missing": the caller keeps the ack it has (E10-D036).
+func (s *Server) agentMissing(rd reading, plane state.Plane, inst string) bool {
+	if _, err := s.cfg.Topology.RegionOf(inst); err != nil || !rd.ok {
 		return false
 	}
-	view, ok := views[region]
-	if !ok {
-		return false
-	}
-	_, present := view.Entries[state.AgentKey(plane, inst)]
+	_, present := rd.view.Entries[state.AgentKey(plane, inst)]
 	return !present
 }
 

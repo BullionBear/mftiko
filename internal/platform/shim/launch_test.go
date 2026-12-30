@@ -120,7 +120,7 @@ func TestCheckIdentity(t *testing.T) {
 	}
 }
 
-// The socket is ${WORK_DIR}/run/{plane}/{h}.sock, with the h etcd keys use (PROTOCOL §2, §4.1).
+// The socket is ${WORK_DIR}/run/{plane}/{h}.sock, with the h the store's keys use (PROTOCOL §2, §4.1).
 func TestSocketPath(t *testing.T) {
 	for _, key := range []string{"td/42", "sts/0a1b2c", "md/BinanceUM/default/1", ""} {
 		want := "/var/lib/mftiko/run/td/" + state.WorkerHash(key) + ".sock"

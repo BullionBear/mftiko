@@ -287,11 +287,10 @@ func (f *flow) waitAbsent(want bool) error {
 	})
 }
 
-// regionFlow is run around a stopped etcd2 (region accept2, where sts2 lives). before: a session
-// runs on sts2. down: both replicas stay ready and name accept2 unavailable; its session and
-// writes to it are 503 region_unavailable; region accept still takes a session that runs. up:
-// accept2 is back, its session still runs, and is ended and deleted.
-func regionFlow() error {
+// storeFlow is run around a stopped store. before: a session runs on sts2. down: both replicas answer 503 on /readyz and
+// name every region unavailable; the session and writes are 503 region_unavailable. up: the store is back, the session
+// still runs, and is ended and deleted.
+func storeFlow() error {
 	step := popStep()
 	f, cancel, err := flowFromFlags()
 	if err != nil {
@@ -303,46 +302,37 @@ func regionFlow() error {
 		if err := f.waitUnavailable(nil); err != nil {
 			return err
 		}
-		s, err := f.create(f.a, idleSession("accept-region2", sts2Inst), "")
+		s, err := f.create(f.a, idleSession("accept-store", sts2Inst), "")
 		if err != nil {
 			return err
 		}
 		if _, err := f.waitPhase(f.a, s.Id, 2*time.Minute, apiv1.PhaseRunning); err != nil {
 			return err
 		}
-		if err := remember("region2", s.Id); err != nil {
+		if err := remember("store", s.Id); err != nil {
 			return err
 		}
 	case "down":
-		id, err := recall("region2")
+		id, err := recall("store")
 		if err != nil {
 			return err
 		}
-		if err := f.waitUnavailable([]string{region2}); err != nil {
+		if err := f.waitUnavailable([]string{region, region2}); err != nil {
 			return err
 		}
 		for name, c := range map[string]*apiv1.ClientWithResponses{"a": f.a, "b": f.b} {
 			if _, code, err := f.get(c, id); code != http.StatusServiceUnavailable || !strings.Contains(fmt.Sprint(err), "region_unavailable") {
-				return fmt.Errorf("replica %s: session in %s answers %d %v", name, region2, code, err)
+				return fmt.Errorf("replica %s: session answers %d %v", name, code, err)
 			}
 		}
-		say("session %s in %s: 503 region_unavailable on both replicas", id, region2)
-		if _, err := f.create(f.b, idleSession("accept-region2-down", sts2Inst), ""); err == nil || !strings.Contains(err.Error(), "region_unavailable") {
-			return fmt.Errorf("create on %s while its region is down: %v", sts2Inst, err)
+		say("session %s: 503 region_unavailable on both replicas", id)
+		if _, err := f.create(f.b, idleSession("accept-store-down", sts2Inst), ""); err == nil || !strings.Contains(err.Error(), "region_unavailable") {
+			return fmt.Errorf("create while the store is down: %v", err)
 		}
-		say("create on %s: 503 region_unavailable", sts2Inst)
-		s, err := f.create(f.b, idleSession("accept-region1", stsInst), "")
-		if err != nil {
-			return fmt.Errorf("create on %s while %s is down: %w", stsInst, region2, err)
-		}
-		if _, err := f.waitPhase(f.a, s.Id, 2*time.Minute, apiv1.PhaseRunning); err != nil {
-			return err
-		}
-		if err := f.endAndClear(f.a, s.Id); err != nil {
-			return err
-		}
+		say("create: 503 region_unavailable")
+		return nil // these requests have no audit entry: the audit table is in the same Postgres
 	case "up":
-		id, err := recall("region2")
+		id, err := recall("store")
 		if err != nil {
 			return err
 		}
@@ -356,12 +346,13 @@ func regionFlow() error {
 			return err
 		}
 	default:
-		return errors.New("region before|down|up")
+		return errors.New("store before|down|up")
 	}
 	return f.audited()
 }
 
-// waitUnavailable waits until both replicas' /readyz and session list name exactly want.
+// waitUnavailable waits until both replicas' /readyz and session list name exactly want; /readyz is 200
+// only when that is none.
 func (f *flow) waitUnavailable(want []string) error {
 	return until(f.ctx, time.Minute, fmt.Sprintf("unavailable_regions %v on both replicas", want), func() error {
 		for name, base := range map[string]string{"a": *apiA, "b": *apiB} {
@@ -369,7 +360,7 @@ func (f *flow) waitUnavailable(want []string) error {
 			if err != nil {
 				return err
 			}
-			if code != http.StatusOK {
+			if ready := code == http.StatusOK; ready != (len(want) == 0) {
 				return fmt.Errorf("replica %s /readyz %d", name, code)
 			}
 			if !sameSet(got, want) {
@@ -385,7 +376,7 @@ func (f *flow) waitUnavailable(want []string) error {
 				return fmt.Errorf("replica %s sessions unavailable_regions %v", name, fresh.UnavailableRegions)
 			}
 		}
-		say("both replicas ready; unavailable_regions %v", want)
+		say("both replicas: unavailable_regions %v", want)
 		return nil
 	})
 }

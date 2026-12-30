@@ -19,9 +19,6 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-env:
-  ETCD_VERSION: v3.7.2
-
 jobs:
   lint:
     runs-on: ubuntu-24.04
@@ -87,20 +84,15 @@ jobs:
       - name: build
         run: make build
       # E12-D021: the unit files type-check. ExecStart paths have to exist; User=
-      # and EnvironmentFile= do not. etcd is not installed here (the test job
-      # does that). The path is an executable so systemd-analyze can resolve it.
+      # and EnvironmentFile= do not.
       # The adoption run is the systemd job, not this one.
       - name: systemd-analyze verify
         run: |
           set -euo pipefail
           sudo install -d -m 0755 /opt/mftiko/current/bin
-          for b in mftiko-md-agent mftiko-td-agent mftiko-sts-agent mftiko-shim mftiko-controller mftiko-api mftiko-sym mftiko-etcd-backup mftiko-latency-exporter; do
+          for b in mftiko-md-agent mftiko-td-agent mftiko-sts-agent mftiko-shim mftiko-controller mftiko-api mftiko-sym mftiko-latency-exporter; do
             sudo install -m 0755 "bin/$b" "/opt/mftiko/current/bin/$b"
           done
-          stub=$(mktemp)
-          printf '#!/bin/sh\nexit 0\n' >"$stub"
-          sudo install -m 0755 "$stub" /usr/bin/etcd
-          rm -f "$stub"
           dir="$RUNNER_TEMP/nats"
           mkdir -p "$dir"
           ver=v2.15.0
@@ -114,7 +106,7 @@ jobs:
             tar xzf "$tarball"
           )
           sudo install -m 0755 "$dir/nats-server-${ver}-linux-amd64/nats-server" /usr/bin/nats-server
-          systemd-analyze verify deploy/systemd/*.service deploy/systemd/*.timer
+          systemd-analyze verify deploy/systemd/*.service
       # The CLI release tarballs, by the release workflow's script (E11-D035).
       - name: CLI release build
         run: make cli-dist
@@ -187,20 +179,6 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
-      - name: Install etcd ${{ env.ETCD_VERSION }}
-        run: |
-          dir="$RUNNER_TEMP/etcd"
-          mkdir -p "$dir" && cd "$dir"
-          base="https://github.com/etcd-io/etcd/releases/download/${ETCD_VERSION}"
-          tarball="etcd-${ETCD_VERSION}-linux-amd64.tar.gz"
-          curl -fsSLO "$base/$tarball"
-          curl -fsSLO "$base/SHA256SUMS"
-          grep " ${tarball}\$" SHA256SUMS | sha256sum -c -
-          tar xzf "$tarball"
-          bin="$dir/etcd-${ETCD_VERSION}-linux-amd64/etcd"
-          "$bin" --version
-          echo "MFTIKO_ETCD_BIN=$bin" >> "$GITHUB_ENV"
-
       - name: Install PostgreSQL
         run: |
           sudo apt-get update
@@ -221,9 +199,8 @@ jobs:
       # Includes the conformance fakeworker violation checks (E08-D034, PROTOCOL §9.8).
       - name: go test -race
         env:
-          MFTIKO_REQUIRE_ETCD: "1" # a missing etcd fails the etcd tests instead of skipping them
           MFTIKO_REQUIRE_PYTHON: "1" # a missing interpreter fails the MD example's test instead of skipping it
-          MFTIKO_REQUIRE_PG: "1" # a missing postgres fails the symbol migration tests instead of skipping them
+          MFTIKO_REQUIRE_PG: "1" # a missing postgres fails the tests that need one instead of skipping them
           MFTIKO_REQUIRE_REGISTRY: "1" # a missing registry:2 fails the strategy catalog test instead of skipping it (E10-D061)
           SHARD: ${{ matrix.shard }}
         run: |
@@ -248,7 +225,7 @@ jobs:
         if: matrix.shard == 'md-conformance'
         run: make example-md-sbe
 
-  # E12-D021: real systemd on the Ubuntu runner. etcd, NATS, and the registry come
+  # E12-D021: real systemd on the Ubuntu runner. PostgreSQL, NATS, and the registry come
   # from deploy/accept; the three agents run on the host and adopt across restart,
   # stop/start, and SIGKILL of MainPID. Not part of make check.
   systemd:

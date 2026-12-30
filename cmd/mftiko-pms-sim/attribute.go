@@ -26,7 +26,7 @@ func (iv interval) contains(t time.Time) bool {
 }
 
 // sessionFacts is what the API said about one session record. Status is the record's final, or,
-// while the spec is still in etcd, the live status from /sessions/{id}.
+// while the spec is still there, the live status from /sessions/{id}.
 type sessionFacts struct {
 	State     string // pending, created, abandoned, closed
 	CreatedAt time.Time
@@ -39,7 +39,7 @@ type sessionFacts struct {
 // sessionInterval applies E21-D011 and E21-D083:
 //   - start is created_at;
 //   - a terminal status ends it at last_exit.at; terminal with no last_exit never spawned (empty);
-//   - an abandoned record never reached etcd (empty);
+//   - an abandoned record never got a spec (empty);
 //   - a retired STS ends it at sts_retired_at, or earlier at last_exit.at;
 //   - anything else is still open.
 func sessionInterval(f sessionFacts) interval {

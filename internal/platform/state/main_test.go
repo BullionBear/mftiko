@@ -4,13 +4,11 @@ import (
 	"os"
 	"testing"
 
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 )
 
-// shared is the etcd the tests of this package take in turn: singleRegion and proxied. A test that restarts or
-// rebuilds etcd, runs at a non-default token or session TTL, or needs more than one region (twoServers, E13-D016)
-// starts its own.
-var shared etcdtest.Shared
+// shared is the Postgres the tests of this package take databases of (onShared). A test that restarts it starts its own.
+var shared kvtest.Shared
 
 func TestMain(m *testing.M) {
 	code := m.Run()

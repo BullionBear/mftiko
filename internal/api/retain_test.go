@@ -39,15 +39,20 @@ func TestRetentionKeepsLiveAndFresh(t *testing.T) {
 	}
 }
 
-func TestRetentionExpiresAndReplaysDelete(t *testing.T) {
+func TestRetentionCloses(t *testing.T) {
 	se := newRetentionEnv(t)
 	sess := se.mustCreate(t)
 	before := append([]byte(nil), se.spec(t, "sts-tw-1", sess.Id)...)
-	se.s.haltBeforeDelete.Store(true)
+	se.s.halt(true)
 	se.putStatus(t, sess.Id, doneStatus(se.oldNS(), dataDig))
 	se.s.reconcileOnce(t.Context())
-	if se.spec(t, "sts-tw-1", sess.Id) == nil || se.status(t, sess.Id) == nil {
-		t.Fatal("delete ran before the row was durable")
+	if se.spec(t, "sts-tw-1", sess.Id) == nil || se.status(t, sess.Id) == nil || se.row(t, sess.Id).State != recCreated {
+		t.Fatal("a pass that did not commit changed the session")
+	}
+	se.s.halt(false)
+	se.s.reconcileOnce(t.Context())
+	if se.spec(t, "sts-tw-1", sess.Id) != nil || se.status(t, sess.Id) != nil {
+		t.Fatal("retention left the keys")
 	}
 	row := se.row(t, sess.Id)
 	if row.State != recClosed || row.ClosedAt == nil || row.EndedAt == nil || row.EndReason == nil || *row.EndReason != "ended_by_spec" {
@@ -60,11 +65,6 @@ func TestRetentionExpiresAndReplaysDelete(t *testing.T) {
 		t.Fatal("closing the row replaced the spec")
 	}
 	mustFinal(t, row, dataDig)
-	se.s.haltBeforeDelete.Store(false)
-	se.s.reconcileOnce(t.Context())
-	if se.spec(t, "sts-tw-1", sess.Id) != nil || se.status(t, sess.Id) != nil {
-		t.Fatal("reconcile did not finish the etcd delete")
-	}
 	// The spec key is what E10-02 waits on: phase 2 runs only once the spec is absent (E10-D016, E10-D019).
 	se.s.reconcileOnce(t.Context())
 	if se.row(t, sess.Id).State != recClosed {
@@ -72,10 +72,10 @@ func TestRetentionExpiresAndReplaysDelete(t *testing.T) {
 	}
 
 	// STS pushes state_out after the spec is gone (E10-D082). The closed row stays; the status goes.
-	// Hold deletes until the mirror has shown the key, or the pass removes it before seen returns.
-	se.s.haltBeforeDelete.Store(true)
+	// Nothing commits until the mirror has shown the key, or the pass removes it before seen returns.
+	se.s.halt(true)
 	se.putStatus(t, sess.Id, doneStatus(se.oldNS(), dataDig))
-	se.s.haltBeforeDelete.Store(false)
+	se.s.halt(false)
 	se.s.reconcileOnce(t.Context())
 	if se.status(t, sess.Id) != nil || se.spec(t, "sts-tw-1", sess.Id) != nil {
 		t.Fatal("status without a spec survived retention")
@@ -85,9 +85,9 @@ func TestRetentionExpiresAndReplaysDelete(t *testing.T) {
 	// A later spec that reuses the id is a different generation (E10-D042, E10-D007).
 	se.putSpec(t, "sts-tw-1", sess.Id, &sessionv1.SessionSpec{Name: "again"})
 	miss := se.s.missingRecord.Load()
-	se.s.haltBeforeDelete.Store(true)
+	se.s.halt(true)
 	se.putStatus(t, sess.Id, doneStatus(se.oldNS(), ""))
-	se.s.haltBeforeDelete.Store(false)
+	se.s.halt(false)
 	se.s.reconcileOnce(t.Context())
 	if se.spec(t, "sts-tw-1", sess.Id) == nil {
 		t.Fatal("reused id was deleted with the previous generation")
@@ -105,9 +105,9 @@ func TestRetentionStatusOnlyClosesTheRow(t *testing.T) {
 	if se.row(t, sess.Id).State == recClosed {
 		t.Fatal("dropping the spec closed the row")
 	}
-	se.s.haltBeforeDelete.Store(true)
+	se.s.halt(true)
 	se.putStatus(t, sess.Id, doneStatus(se.oldNS(), dataDig))
-	se.s.haltBeforeDelete.Store(false)
+	se.s.halt(false)
 	se.s.reconcileOnce(t.Context())
 	if se.status(t, sess.Id) != nil {
 		t.Fatal("orphan status was not deleted")
@@ -144,7 +144,7 @@ func TestRetentionMissingRow(t *testing.T) {
 func TestRetentionPostgresDown(t *testing.T) {
 	se := newRetentionEnv(t)
 	sess := se.mustCreate(t)
-	se.s.haltBeforeDelete.Store(true)
+	se.s.halt(true)
 	se.putStatus(t, sess.Id, doneStatus(se.oldNS(), ""))
 	se.s.audit.pool.Close()
 	se.s.retain(t.Context())
@@ -166,12 +166,12 @@ func TestRetentionTwoReplicas(t *testing.T) {
 	other := se.e.replica(t)
 	other.catalog = se.cat
 	sess := se.mustCreate(t)
-	se.s.haltBeforeDelete.Store(true)
-	other.haltBeforeDelete.Store(true)
+	se.s.halt(true)
+	other.halt(true)
 	se.putStatus(t, sess.Id, doneStatus(se.oldNS(), dataDig))
-	seen(t, other, "tw", state.SessionStatusKey("sts-tw-1", sess.Id))
-	se.s.haltBeforeDelete.Store(false)
-	other.haltBeforeDelete.Store(false)
+	seen(t, other, state.SessionStatusKey("sts-tw-1", sess.Id))
+	se.s.halt(false)
+	other.halt(false)
 
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -189,7 +189,7 @@ func TestRetentionTwoReplicas(t *testing.T) {
 	close(start)
 	wg.Wait()
 	if se.spec(t, "sts-tw-1", sess.Id) != nil || se.status(t, sess.Id) != nil {
-		t.Fatal("concurrent retention left the session in etcd")
+		t.Fatal("concurrent retention left the session in the store")
 	}
 	closed := 0
 	for _, row := range se.rows(t) {
@@ -243,7 +243,7 @@ func TestDeleteSession(t *testing.T) {
 		t.Fatalf("body %s", body)
 	}
 	if se.spec(t, "sts-tw-1", term.Id) != nil || se.status(t, term.Id) != nil {
-		t.Fatal("DELETE left etcd keys")
+		t.Fatal("DELETE left keys")
 	}
 	row := se.row(t, term.Id)
 	if row.State != recClosed || row.StateOut == nil || *row.StateOut != dataDig || row.ClosedAt == nil {
@@ -352,13 +352,13 @@ func (se *retentionEnv) putStatus(t *testing.T, id string, st *statev1.SessionSt
 		t.Fatal(err)
 	}
 	key := state.SessionStatusKey("sts-tw-1", id)
-	putKey(t, t.Context(), se.e.servers["tw"], key, string(raw))
-	seen(t, se.s, "tw", key)
+	putKey(t, t.Context(), se.e.server, key, string(raw))
+	se.waitValue(t, key, raw)
 }
 
 func (se *retentionEnv) status(t *testing.T, id string) []byte {
 	t.Helper()
-	kv := se.e.get(t, "tw", state.SessionStatusKey("sts-tw-1", id))
+	kv := se.e.get(t, state.SessionStatusKey("sts-tw-1", id))
 	if kv == nil {
 		return nil
 	}

@@ -7,24 +7,24 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 
 	"github.com/BullionBear/mftiko/internal/platform/agent"
 	"github.com/BullionBear/mftiko/internal/platform/agent/fleet"
 	"github.com/BullionBear/mftiko/internal/platform/agent/latest"
 	"github.com/BullionBear/mftiko/internal/platform/agent/runner"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
-// writeTimeout bounds one etcd read or write of the acks.
+// writeTimeout bounds one read or write of the acks.
 const writeTimeout = 5 * time.Second
 
 // Config is one TD agent.
 type Config struct {
 	Topology state.Topology
 	Instance string
-	Dial     state.DialFunc
+	DSN      string // the store, as this instance\'s own role
 	Term     state.TermOptions
 
 	WorkDir string
@@ -45,7 +45,7 @@ type Config struct {
 	// Pubkey is this instance's public key, from -seal-key.
 	// Publish writes it to /td/{inst}/pubkey after the election when the stored value parses
 	// to a different key (E21-D004, E21-D035). A zero key is a real curve point, so Publish
-	// is the signal. Tests leave it false. The agent writes etcd only; it does not touch Postgres.
+	// is the signal. Tests leave it false. The agent writes the store only; it touches no other table.
 	Pubkey  sealbox.PublicKey
 	Publish bool
 	User    NATSUser // signs the worker's NATS user, at spawn
@@ -87,24 +87,17 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.Linger <= 0 {
 		cfg.Linger = DefaultLinger
 	}
-	cl, term, err := runner.Connect(ctx, cfg.Topology, state.PlaneTD, cfg.Instance, cfg.Dial, cfg.Term)
+	store, term, err := runner.Connect(ctx, cfg.Topology, state.PlaneTD, cfg.Instance, cfg.DSN, cfg.Term, &cfg.Log)
 	if err != nil {
 		return err
 	}
-	defer cl.Close()
+	defer store.Close()
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		term.Close(cctx) //nolint:errcheck // the record goes with the session either way
 		cancel()
 	}()
-	home, err := runner.Home(cl, cfg.Instance)
-	if err != nil {
-		return err
-	}
-	reader, err := cl.Reader(home)
-	if err != nil {
-		return err
-	}
+	reader := store.Reader()
 	if cfg.Publish {
 		pctx, cancel := context.WithTimeout(ctx, writeTimeout)
 		err := publishPubkey(pctx, reader, term, cfg.Instance, cfg.Pubkey)
@@ -177,13 +170,13 @@ func Run(ctx context.Context, cfg Config) error {
 }
 
 type writer interface {
-	Put(ctx context.Context, key, val string, opts ...clientv3.OpOption) error
-	Delete(ctx context.Context, key string, opts ...clientv3.OpOption) error
-	Txn(ctx context.Context, cmps []clientv3.Cmp, then, els []clientv3.Op) (*clientv3.TxnResponse, error)
+	Put(ctx context.Context, key, val string) error
+	Delete(ctx context.Context, key string, opts ...kv.OpOption) error
+	Txn(ctx context.Context, cmps []kv.Cmp, then, els []kv.Op) (*kv.TxnResponse, error)
 }
 
 type reader interface {
-	Get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error)
+	Get(ctx context.Context, key string, opts ...kv.OpOption) (*kv.GetResponse, error)
 }
 
 // plane is one term's planning and acks.
@@ -264,7 +257,7 @@ func (p *plane) load(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	p.acks = map[string]string{}
-	resp, err := p.get.Get(ctx, state.TDAckPrefix(p.inst), clientv3.WithPrefix())
+	resp, err := p.get.Get(ctx, state.TDAckPrefix(p.inst), kv.WithPrefix())
 	if err != nil {
 		return fmt.Errorf("td: acks: %w", err)
 	}

@@ -23,9 +23,7 @@ func TestClassify(t *testing.T) {
 		demandKey:                            ent(demandKey, mustMarshal(t, demand), 9),
 		badKey:                               ent(badKey, []byte{0xff}, 4),
 		shapeKey:                             ent(shapeKey, mustMarshal(t, spec), 5),
-		state.EpochKey(state.PlaneSTS, inst): ent(state.EpochKey(state.PlaneSTS, inst), []byte("1"), 1),
-		state.ElectionPrefix(state.PlaneSTS, inst) + "/xyz": ent(state.ElectionPrefix(state.PlaneSTS, inst)+"/xyz", []byte("e"), 2),
-		state.AgentKey(state.PlaneSTS, inst):                ent(state.AgentKey(state.PlaneSTS, inst), mustMarshal(t, &statev1.AgentRecord{Epoch: 3}), 6),
+		state.AgentKey(state.PlaneSTS, inst): ent(state.AgentKey(state.PlaneSTS, inst), mustMarshal(t, &statev1.AgentRecord{Epoch: 3}), 6),
 	}
 	snap, fails := classify(state.PlaneSTS, inst, entries)
 	if len(snap.Specs) != 1 || snap.Specs[0].Session != "abc123" || snap.Specs[0].Rev != 8 || snap.Specs[0].Value.GetName() != "s" {

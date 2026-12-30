@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 )
 
 func loadIncarnations(t *testing.T, ctx context.Context, term *Term) *Incarnations {
@@ -33,23 +33,17 @@ func next(t *testing.T, ctx context.Context, inc *Incarnations, workerKey string
 }
 
 // stored is the raw value of workerKey's counter, or "" if absent.
-func stored(t *testing.T, ctx context.Context, raw *clientv3.Client, p Plane, inst, workerKey string) string {
+func stored(t *testing.T, ctx context.Context, raw *kv.Client, p Plane, inst, workerKey string) string {
 	t.Helper()
-	kvs := mustGet(t, ctx, raw, IncarnationKey(p, inst, WorkerHash(workerKey))).Kvs
-	if len(kvs) == 0 {
-		return ""
-	}
-	if kvs[0].Lease != 0 {
-		t.Fatalf("incarnation of %s bound to lease %x", workerKey, kvs[0].Lease)
-	}
-	return string(kvs[0].Value)
+	v, _ := valueOf(t, ctx, raw, IncarnationKey(p, inst, WorkerHash(workerKey)))
+	return v
 }
 
 func TestIncarnationCounts(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{})
+	term := campaign(t, ctx, newStore(t, s, topo, "td-tw-1"), PlaneTD, "td-tw-1", TermOptions{})
 	inc := loadIncarnations(t, ctx, term)
 
 	if _, ok := inc.Current("td/42"); ok {
@@ -66,15 +60,13 @@ func TestIncarnationCounts(t *testing.T) {
 
 func TestIncarnationSuperseded(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{})
+	term := campaign(t, ctx, newStore(t, s, topo, "td-tw-1"), PlaneTD, "td-tw-1", TermOptions{})
 	inc := loadIncarnations(t, ctx, term)
 	next(t, ctx, inc, "td/42", 1)
 
-	if _, err := raw.Put(ctx, WriterKey(PlaneTD, "td-tw-1"), formatEpoch(term.Epoch()+1)); err != nil {
-		t.Fatal(err)
-	}
+	s.TakeOver(t, "td-tw-1")
 	if n, err := inc.Next(ctx, "td/42"); !errors.Is(err, ErrSuperseded) {
 		t.Fatalf("superseded agent got number %d, err %v", n, err)
 	}
@@ -91,9 +83,9 @@ func TestIncarnationSuperseded(t *testing.T) {
 
 func TestIncarnationContinuesAcrossAgents(t *testing.T) {
 	ctx := testCtx(t)
-	_, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 
-	a := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{ID: "a"})
+	a := campaign(t, ctx, newStore(t, s, topo, "td-tw-1"), PlaneTD, "td-tw-1", TermOptions{ID: "a"})
 	incA := loadIncarnations(t, ctx, a)
 	for want := uint32(1); want <= 3; want++ {
 		next(t, ctx, incA, "td/42", want)
@@ -102,7 +94,7 @@ func TestIncarnationContinuesAcrossAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{ID: "b"})
+	b := campaign(t, ctx, newStore(t, s, topo, "td-tw-1"), PlaneTD, "td-tw-1", TermOptions{ID: "b"})
 	incB := loadIncarnations(t, ctx, b)
 	if cur, ok := incB.Current("td/42"); !ok || cur != 3 {
 		t.Fatalf("loaded %d, %v; want 3", cur, ok)
@@ -112,9 +104,9 @@ func TestIncarnationContinuesAcrossAgents(t *testing.T) {
 
 func TestIncarnationWorkerComesBack(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "md-tw-1")
+	s, topo := onShared(t, "md-tw-1")
 	raw := s.Client(t)
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "md-tw-1")), PlaneMD, "md-tw-1", TermOptions{})
+	term := campaign(t, ctx, newStore(t, s, topo, "md-tw-1"), PlaneMD, "md-tw-1", TermOptions{})
 	inc := loadIncarnations(t, ctx, term)
 	const conn = "md/BinanceUM/default/1"
 
@@ -132,9 +124,9 @@ func TestIncarnationWorkerComesBack(t *testing.T) {
 
 func TestIncarnationForgetSTS(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "sts-tw-1")
+	s, topo := onShared(t, "sts-tw-1")
 	raw := s.Client(t)
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "sts-tw-1")), PlaneSTS, "sts-tw-1", TermOptions{})
+	term := campaign(t, ctx, newStore(t, s, topo, "sts-tw-1"), PlaneSTS, "sts-tw-1", TermOptions{})
 	inc := loadIncarnations(t, ctx, term)
 
 	next(t, ctx, inc, "sts/a1b2c3", 1)
@@ -157,8 +149,8 @@ func TestIncarnationForgetSTS(t *testing.T) {
 // The controller campaigns like an agent but has no workers, so no incarnations either.
 func TestIncarnationControllerHasNone(t *testing.T) {
 	ctx := testCtx(t)
-	_, topo := singleRegion(t, ControllerInstance)
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, ControllerInstance)), PlaneCtl, ControllerInstance, TermOptions{})
+	s, topo := onShared(t, ControllerInstance)
+	term := campaign(t, ctx, newStore(t, s, topo, ControllerInstance), PlaneCtl, ControllerInstance, TermOptions{})
 	if _, err := LoadIncarnations(ctx, term); !errors.Is(err, ErrNoWorkers) {
 		t.Fatalf("LoadIncarnations for the controller: %v", err)
 	}
@@ -171,9 +163,9 @@ func TestIncarnationControllerHasNone(t *testing.T) {
 // handed out twice.
 func TestIncarnationStaleCache(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{})
+	term := campaign(t, ctx, newStore(t, s, topo, "td-tw-1"), PlaneTD, "td-tw-1", TermOptions{})
 	first := loadIncarnations(t, ctx, term)
 	second := loadIncarnations(t, ctx, term)
 
@@ -190,9 +182,9 @@ func TestIncarnationStaleCache(t *testing.T) {
 
 func TestIncarnationBadValues(t *testing.T) {
 	ctx := testCtx(t)
-	s, topo := singleRegion(t, "td-tw-1")
+	s, topo := onShared(t, "td-tw-1")
 	raw := s.Client(t)
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{})
+	term := campaign(t, ctx, newStore(t, s, topo, "td-tw-1"), PlaneTD, "td-tw-1", TermOptions{})
 	put := func(workerKey, v string) {
 		t.Helper()
 		if _, err := raw.Put(ctx, IncarnationKey(PlaneTD, "td-tw-1", WorkerHash(workerKey)), v); err != nil {
@@ -235,8 +227,8 @@ func TestIncarnationBadValues(t *testing.T) {
 
 func TestIncarnationConcurrent(t *testing.T) {
 	ctx := testCtx(t)
-	_, topo := singleRegion(t, "td-tw-1")
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{})
+	s, topo := onShared(t, "td-tw-1")
+	term := campaign(t, ctx, newStore(t, s, topo, "td-tw-1"), PlaneTD, "td-tw-1", TermOptions{})
 	inc := loadIncarnations(t, ctx, term)
 
 	const workers, each = 8, 5
@@ -273,12 +265,12 @@ func TestIncarnationConcurrent(t *testing.T) {
 	}
 }
 
-// Next waits for another Next (here: a held slot, as if one were stuck in etcd) only as long as its ctx and the
+// Next waits for another Next (here: a held slot, as if one were stuck in the store) only as long as its ctx and the
 // term allow.
 func TestIncarnationWaitHonoursCtx(t *testing.T) {
 	ctx := testCtx(t)
-	_, topo := singleRegion(t, "td-tw-1")
-	term := campaign(t, ctx, newClusters(t, topo, nil, as(t, topo, "td-tw-1")), PlaneTD, "td-tw-1", TermOptions{})
+	s, topo := onShared(t, "td-tw-1")
+	term := campaign(t, ctx, newStore(t, s, topo, "td-tw-1"), PlaneTD, "td-tw-1", TermOptions{})
 	inc := loadIncarnations(t, ctx, term)
 
 	inc.sem <- struct{}{}

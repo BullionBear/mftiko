@@ -13,9 +13,9 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
-// ListScopes is GET /scopes (E21-D010, E21-D068). Rows come from the mirrors.
-// One (api_id, uid) across instances keeps the earliest since. An unavailable
-// region is named in freshness and its keys are absent from this response.
+// ListScopes is GET /scopes (E21-D010, E21-D068). Rows come from the mirror.
+// One (api_id, uid) across instances keeps the earliest since. While the store
+// is unavailable, freshness names every region and the list is empty.
 func (s *Server) ListScopes(w http.ResponseWriter, _ *http.Request, params apiv1.ListScopesParams) {
 	limit, after, fields := bindPage(params.Limit, params.Cursor)
 	if after != "" && len(fields) == 0 && !canonicalScopeCursor(after) {
@@ -34,8 +34,8 @@ func (s *Server) ListScopes(w http.ResponseWriter, _ *http.Request, params apiv1
 		writeFields(w, fields)
 		return
 	}
-	views, unavail := s.regionViews()
-	rows := scopesIn(s.cfg.Topology, views, only)
+	rd := s.read()
+	rows := scopesIn(s.cfg.Topology, rd.view, only)
 	keys := make([]string, len(rows))
 	for i, row := range rows {
 		keys[i] = scopePageKey(row.apiID, row.uid)
@@ -51,7 +51,7 @@ func (s *Server) ListScopes(w http.ResponseWriter, _ *http.Request, params apiv1
 		})
 	}
 	writeJSON(w, http.StatusOK, apiv1.ScopeList{
-		Items: items, NextCursor: next, Freshness: s.freshness(views, unavail),
+		Items: items, NextCursor: next, Freshness: s.freshness(rd),
 	})
 }
 
@@ -61,35 +61,31 @@ type scopeRow struct {
 	since int64
 }
 
-// scopesIn merges scope keys from the available region views. A key is taken only from
-// its instance's home region. since is the earliest value (E21-D010).
-func scopesIn(topo state.Topology, views map[string]state.View, only *int64) []scopeRow {
+// scopesIn merges the scope keys of the instances in the deployment. since is the earliest value (E21-D010).
+func scopesIn(topo state.Topology, view state.View, only *int64) []scopeRow {
 	type id struct {
 		api int64
 		uid uint32
 	}
 	best := map[id]int64{}
-	for region, view := range views {
-		for key, e := range view.Entries {
-			inst, apiID, uid, ok := scopeOf(key)
-			if !ok {
-				continue
-			}
-			if only != nil && apiID != *only {
-				continue
-			}
-			home, err := topo.RegionOf(inst)
-			if err != nil || home != region {
-				continue
-			}
-			since, ok := state.ParseSince(e.Value)
-			if !ok {
-				continue
-			}
-			k := id{apiID, uid}
-			if cur, seen := best[k]; !seen || since < cur {
-				best[k] = since
-			}
+	for key, e := range view.Entries {
+		inst, apiID, uid, ok := scopeOf(key)
+		if !ok {
+			continue
+		}
+		if only != nil && apiID != *only {
+			continue
+		}
+		if _, err := topo.RegionOf(inst); err != nil {
+			continue
+		}
+		since, ok := state.ParseSince(e.Value)
+		if !ok {
+			continue
+		}
+		k := id{apiID, uid}
+		if cur, seen := best[k]; !seen || since < cur {
+			best[k] = since
 		}
 	}
 	rows := make([]scopeRow, 0, len(best))

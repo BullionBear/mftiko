@@ -4,9 +4,12 @@
 // A test without either is skipped, unless $MFTIKO_REQUIRE_PG is set (CI sets it), in which case
 // it fails: a run that skipped every Postgres test must not look green.
 //
-// Each Start is a new cluster on 127.0.0.1 and a free port, with trust authentication and a
-// superuser named mftiko. Its database is mftiko. Tests do not use the compose service in
+// Each Start is a new cluster on 127.0.0.1 and a free port. Its superuser mftiko needs no password;
+// every other role logs in with one. Its database is mftiko. Tests do not use the compose service in
 // deploy/dev.
+//
+// fsync is off, so a crash of the machine loses data and commits cost less than in production: do
+// not measure latency or durability with it. Killing the server loses nothing that was committed.
 package pgtest
 
 import (
@@ -76,6 +79,22 @@ func Start(t testing.TB) *Server {
 	return nil
 }
 
+// Database is the URL of another database of the server, as DSN.
+func (s *Server) Database(name string) string {
+	return strings.Replace(s.dsn, "/mftiko?", "/"+name+"?", 1)
+}
+
+// Restart kills the server if it runs and starts it again on the same data and port.
+func (s *Server) Restart(t testing.TB) {
+	t.Helper()
+	s.Stop()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.launch(); err != nil {
+		t.Fatalf("pgtest: restart: %v", err)
+	}
+}
+
 // DSN is the URL of the mftiko database. The user is the superuser mftiko and there is no password.
 func (s *Server) DSN() string { return s.dsn }
 
@@ -139,6 +158,12 @@ func start(t testing.TB, bin, initdb string) (*Server, error) {
 		return nil, fmt.Errorf("pgtest: initdb: %w\n%s", err, out.String())
 	}
 
+	// The first line that matches decides.
+	hba := "local all all trust\nhost all mftiko 127.0.0.1/32 trust\nhost all all 127.0.0.1/32 scram-sha-256\n"
+	if err := os.WriteFile(filepath.Join(data, "pg_hba.conf"), []byte(hba), 0o600); err != nil {
+		return nil, err
+	}
+
 	s := &Server{
 		dsn:   fmt.Sprintf("postgres://mftiko@127.0.0.1:%d/mftiko?sslmode=disable", port),
 		admin: fmt.Sprintf("postgres://mftiko@127.0.0.1:%d/postgres?sslmode=disable", port),
@@ -150,7 +175,6 @@ func start(t testing.TB, bin, initdb string) (*Server, error) {
 			"-c", "listen_addresses=127.0.0.1",
 			"-c", "unix_socket_directories=" + sock,
 			"-c", "fsync=off",
-			"-c", "synchronous_commit=off",
 			"-c", "full_page_writes=off",
 			"-c", "log_min_messages=error",
 		},
@@ -182,7 +206,7 @@ func (s *Server) Stop() {
 	}
 }
 
-// launch starts the process and waits until it accepts connections. Called before s is shared.
+// launch starts the process and waits until it accepts connections. Called before s is shared, or with s.mu held.
 func (s *Server) launch() error {
 	cmd := exec.Command(s.bin, s.args...)
 	cmd.Env = cleanEnv()

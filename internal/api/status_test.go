@@ -12,7 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,8 +25,8 @@ import (
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 func TestStatusReads(t *testing.T) {
@@ -35,8 +35,8 @@ func TestStatusReads(t *testing.T) {
 	first := mustSession(t, code, hdr, body)
 	code, hdr, body = se.post(t, minBody("sts-tw-1"), keyHeader("status-b"))
 	second := mustSession(t, code, hdr, body)
-	seen(t, se.s, "tw", state.SessionSpecKey("sts-tw-1", first.Id))
-	seen(t, se.s, "tw", state.SessionSpecKey("sts-tw-1", second.Id))
+	seen(t, se.s, state.SessionSpecKey("sts-tw-1", first.Id))
+	seen(t, se.s, state.SessionSpecKey("sts-tw-1", second.Id))
 
 	page := se.sessions(t, "/api/v1/sessions?limit=1")
 	if len(page.Items) != 1 || page.NextCursor == nil {
@@ -76,7 +76,7 @@ func TestStatusReads(t *testing.T) {
 	}
 	mustProblem(t, body, http.StatusNotFound, "not_found")
 
-	tw := se.e.servers["tw"]
+	tw := se.e.server
 	putProto(t, tw, state.AgentKey(state.PlaneMD, "md-tw-1"), &statev1.AgentRecord{
 		Plane: string(state.PlaneMD), Instance: "md-tw-1", Epoch: 3, Release: "rel",
 		StartedAtNs: 1_700_000_000_000_000_000, Host: "md-host", WorkDir: "/md",
@@ -391,14 +391,17 @@ func TestSSEResume(t *testing.T) {
 	code, hdr, body := se.post(t, minBody("sts-tw-1"), keyHeader("sse"))
 	sess := mustSession(t, code, hdr, body)
 
-	for _, id := range []string{"tw=0", "tw", "tw=1;tw=2", "tw=1;", "=1", "tw=x"} {
-		h := make(http.Header)
-		h.Set("Last-Event-ID", id)
-		code, _, body = se.call(t, http.MethodGet, "/api/v1/events?topics=sessions", "", h)
-		if code != http.StatusBadRequest {
-			t.Fatalf("id %q: %d %s", id, code, body)
-		}
-		hasPath(t, body, "Last-Event-ID")
+	// An id this API did not give, such as one from before an upgrade, gets reset and then the state.
+	for _, id := range []string{"tw=12;jp=4", "0", "-1", "x"} {
+		odd := openSSE(t, se.s.Addr(), "topics=sessions", id)
+		until(t, 15*time.Second, "reset for "+id, func() error {
+			frames := odd.copy()
+			if len(frames) == 0 || frames[0].Event != "reset" || !frameHasName(frames, sess.Id, "n") {
+				return fmt.Errorf("%+v", frames)
+			}
+			return nil
+		})
+		odd.close()
 	}
 
 	live := openSSE(t, se.s.Addr(), "topics=sessions", "")
@@ -415,77 +418,88 @@ func TestSSEResume(t *testing.T) {
 	})
 	live.close()
 
+	// Away: one session changes, another comes and goes.
 	renameSession(t, se, sess.Id, "renamed")
 	resumed := openSSE(t, se.s.Addr(), "topics=sessions", id)
-	var nextID string
-	until(t, 15*time.Second, "watch delivers the change made while disconnected", func() error {
+	until(t, 15*time.Second, "the change made while disconnected", func() error {
 		frames := resumed.copy()
-		for _, f := range frames {
-			if f.Event == "reset" {
-				return errors.New("reset")
-			}
+		if hasEvent(frames, "reset") || hasEvent(frames, "session_removed") {
+			t.Fatalf("%+v", frames)
 		}
 		if !frameHasName(frames, sess.Id, "renamed") {
 			return errors.New("renamed session not in")
 		}
-		nextID = resumeID(frames)
-		if nextID == "" {
-			return errors.New("change has no resume id")
+		return nil
+	})
+	code, hdr, body = se.post(t, minBody("sts-tw-1"), nil)
+	gone := mustSession(t, code, hdr, body)
+	var before string
+	until(t, 15*time.Second, "the second session", func() error {
+		if !frameHasName(resumed.copy(), gone.Id, "n") {
+			return errors.New("not in")
 		}
+		before = resumeID(resumed.copy())
 		return nil
 	})
 	resumed.close()
 
-	quiet := openSSE(t, se.s.Addr(), "topics=sessions", nextID)
-	until(t, 5*time.Second, "resume does not replay the current session", func() error {
-		for _, f := range quiet.copy() {
-			if f.Event == "session" || f.Event == "reset" {
-				t.Fatalf("resume emitted %s before a new change", f.Event)
-			}
+	se.dropSpec(t, "sts-tw-1", gone.Id)
+	again := openSSE(t, se.s.Addr(), "topics=sessions", before)
+	until(t, 15*time.Second, "the deletion made while disconnected", func() error {
+		frames := again.copy()
+		if hasEvent(frames, "reset") {
+			t.Fatalf("%+v", frames)
 		}
-		if !frameHasComment(quiet.copy(), "keepalive") {
-			return errors.New("no keepalive")
+		if !frameRemoved(frames, gone.Id) || !frameHasName(frames, sess.Id, "renamed") {
+			return fmt.Errorf("%+v", frames)
 		}
-		return nil
-	})
-	renameSession(t, se, sess.Id, "again")
-	until(t, 10*time.Second, "watch after resume", func() error {
-		if !frameHasName(quiet.copy(), sess.Id, "again") {
-			return errors.New("again not in")
+		if frameRemoved(frames, sess.Id) || frameHasName(frames, gone.Id, "n") {
+			t.Fatalf("%+v", frames)
 		}
 		return nil
 	})
-	caught := resumeID(quiet.copy())
-	quiet.close()
-	if caught == "" {
-		t.Fatal("no id after the second change")
+	again.close()
+	other := openSSE(t, se.s.Addr(), "topics=sessions&session_id="+sess.Id, before)
+	until(t, 15*time.Second, "a stream of one session", func() error {
+		if !frameHasName(other.copy(), sess.Id, "renamed") {
+			return errors.New("no snapshot")
+		}
+		if frameRemoved(other.copy(), gone.Id) {
+			t.Fatal("told of another session")
+		}
+		return nil
+	})
+	caught := resumeID(other.copy())
+	renameSession(t, se, sess.Id, "live")
+	until(t, 10*time.Second, "a change while connected", func() error {
+		if !frameHasName(other.copy(), sess.Id, "live") {
+			return errors.New("not in")
+		}
+		return nil
+	})
+	if next := resumeID(other.copy()); next == caught {
+		t.Fatalf("the change has the id of the snapshot, %s", next)
 	}
+	other.close()
 
-	twRev := revOf(caught, "tw")
-	if twRev < 1 {
-		t.Fatalf("id %q", caught)
-	}
-	advanced := putKey(t, t.Context(), se.e.servers["tw"], state.Root+"/compact-marker", "1")
-	if advanced <= twRev {
-		t.Fatalf("compact point %d not after %d", advanced, twRev)
-	}
-	if _, err := se.e.servers["tw"].Client(t).Compact(t.Context(), advanced); err != nil {
-		t.Fatal(err)
-	}
+	// Something is deleted after that id, and then too long ago to be remembered.
+	marker := state.RetiredKey("md-jp-1")
+	putKey(t, t.Context(), se.e.server, marker, "x")
+	delKey(t, se.e.server, marker)
+	se.e.server.Exec(t, `UPDATE cp.kv SET deleted_at = deleted_at - interval '2 hours' WHERE deleted_at IS NOT NULL`)
+	se.e.server.Exec(t, `SELECT cp.expire()`)
 	reset := openSSE(t, se.s.Addr(), "topics=sessions", caught)
-	until(t, 10*time.Second, "compacted resume resets", func() error {
-		for _, f := range reset.copy() {
-			if f.Event == "reset" {
-				return nil
-			}
+	until(t, 10*time.Second, "an id older than what is remembered resets", func() error {
+		if frames := reset.copy(); !hasEvent(frames, "reset") || !frameHasName(frames, sess.Id, "live") {
+			return fmt.Errorf("%+v", frames)
 		}
-		return errors.New("no reset")
+		return nil
 	})
 	reset.close()
 
-	future := openSSE(t, se.s.Addr(), "topics=sessions", "tw=9000000000000000000")
-	until(t, 10*time.Second, "future revision snapshots", func() error {
-		if !frameHasName(future.copy(), sess.Id, "again") {
+	future := openSSE(t, se.s.Addr(), "topics=sessions", "9000000000000000000")
+	until(t, 10*time.Second, "a future revision gets the state", func() error {
+		if !frameHasName(future.copy(), sess.Id, "live") {
 			return errors.New("no snapshot")
 		}
 		return nil
@@ -493,17 +507,65 @@ func TestSSEResume(t *testing.T) {
 	future.close()
 }
 
+// While the store is unavailable a client keeps the state it has, marked as not fresh: nothing was removed.
+func TestSSEStoreUnavailable(t *testing.T) {
+	se := newSessionEnv(t, sessionOpt{})
+	code, hdr, body := se.post(t, minBody("sts-tw-1"), nil)
+	sess := mustSession(t, code, hdr, body)
+	live := openSSE(t, se.s.Addr(), "topics=sessions&topics=instances", "")
+	fresh := func(what string, unavailable int) {
+		t.Helper()
+		until(t, 20*time.Second, what, func() error {
+			var session, instance bool
+			for _, f := range live.copy() {
+				if f.Event == "session_removed" || f.Event == "reset" {
+					t.Fatalf("got %+v", f)
+				}
+				var got struct {
+					ID        string          `json:"id"`
+					Name      string          `json:"name"`
+					Freshness apiv1.Freshness `json:"freshness"`
+				}
+				if f.Data == "" {
+					continue
+				}
+				if err := json.Unmarshal([]byte(f.Data), &got); err != nil {
+					t.Fatal(err)
+				}
+				// The last event of each counts.
+				if got.ID == sess.Id {
+					session = len(got.Freshness.UnavailableRegions) == unavailable
+				}
+				if got.Name == "sts-tw-1" {
+					instance = len(got.Freshness.UnavailableRegions) == unavailable
+				}
+			}
+			if !session || !instance {
+				return fmt.Errorf("session %v instance %v", session, instance)
+			}
+			return nil
+		})
+	}
+	fresh("the state", 0)
+	se.e.cut(t, se.s)
+	fresh("the same state, not fresh", 2)
+	se.e.restore(t, se.s)
+	fresh("fresh again", 0)
+}
+
 func TestSSEBufferDisconnects(t *testing.T) {
-	prevCap, prevHB := sseQueueCap, sseHeartbeat
+	prevCap, prevHB, prevWait := sseQueueCap, sseHeartbeat, sseSendWait
 	t.Cleanup(func() {
 		sseQueueCap = prevCap
 		sseHeartbeat = prevHB
+		sseSendWait = prevWait
 	})
 	sseQueueCap = 1
 	sseHeartbeat = time.Hour
+	sseSendWait = 500 * time.Millisecond
 
 	se := newSessionEnv(t, sessionOpt{})
-	db, err := pgx.Connect(t.Context(), se.pg.DSN())
+	db, err := pgx.Connect(t.Context(), se.e.server.DSN())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -646,7 +708,7 @@ func callServer(t *testing.T, s *Server, method, path string) (int, http.Header,
 	return c.do(t, &http.Client{Timeout: 20 * time.Second}, "http://"+s.Addr())
 }
 
-func putProto(t *testing.T, srv *etcdtest.Server, key string, msg proto.Message) {
+func putProto(t *testing.T, srv *kvtest.Server, key string, msg proto.Message) {
 	t.Helper()
 	b, err := proto.Marshal(msg)
 	if err != nil {
@@ -655,7 +717,7 @@ func putProto(t *testing.T, srv *etcdtest.Server, key string, msg proto.Message)
 	putKey(t, t.Context(), srv, key, string(b))
 }
 
-func delKey(t *testing.T, srv *etcdtest.Server, key string) {
+func delKey(t *testing.T, srv *kvtest.Server, key string) {
 	t.Helper()
 	if _, err := srv.Client(t).Delete(t.Context(), key); err != nil {
 		t.Fatalf("delete %s: %v", key, err)
@@ -674,7 +736,7 @@ func depByFeed(deps []apiv1.Dependency, feed string) *apiv1.Dependency {
 func renameSession(t *testing.T, se *sessionEnv, id, name string) {
 	t.Helper()
 	key := state.SessionSpecKey("sts-tw-1", id)
-	kv := se.e.get(t, "tw", key)
+	kv := se.e.get(t, key)
 	if kv == nil {
 		t.Fatal("spec missing")
 	}
@@ -683,7 +745,7 @@ func renameSession(t *testing.T, se *sessionEnv, id, name string) {
 		t.Fatal(err)
 	}
 	spec.Name = name
-	putProto(t, se.e.servers["tw"], key, spec)
+	putProto(t, se.e.server, key, spec)
 }
 
 func countEventAudits(t *testing.T, conn *pgx.Conn) int {
@@ -802,11 +864,21 @@ func readFrame(r *bufio.Reader) (sseFrame, error) {
 func resumeID(frames []sseFrame) string {
 	id := ""
 	for _, f := range frames {
-		if strings.Contains(f.ID, "tw=") && strings.Contains(f.ID, "jp=") {
+		if f.ID != "" {
 			id = f.ID
 		}
 	}
 	return id
+}
+
+func hasEvent(frames []sseFrame, event string) bool {
+	return slices.ContainsFunc(frames, func(f sseFrame) bool { return f.Event == event })
+}
+
+func frameRemoved(frames []sseFrame, id string) bool {
+	return slices.ContainsFunc(frames, func(f sseFrame) bool {
+		return f.Event == "session_removed" && strings.Contains(f.Data, `"`+id+`"`)
+	})
 }
 
 func frameHasName(frames []sseFrame, id, name string) bool {
@@ -979,21 +1051,6 @@ func idsEqual(got, want []int64) bool {
 		}
 	}
 	return true
-}
-
-func revOf(id, region string) int64 {
-	for _, part := range strings.Split(id, ";") {
-		name, revStr, ok := strings.Cut(part, "=")
-		if !ok || name != region {
-			continue
-		}
-		n, err := strconv.ParseInt(revStr, 10, 64)
-		if err != nil {
-			return 0
-		}
-		return n
-	}
-	return 0
 }
 
 // TestSessionRecordStsRetiredAt is E21-D083: a record on a retired STS carries the retired_at of

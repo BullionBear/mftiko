@@ -15,10 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 
-	"github.com/BullionBear/mftiko/internal/platform/pgtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
-	"github.com/BullionBear/mftiko/migrations"
 )
 
 func TestRedactedBodyAndQuery(t *testing.T) {
@@ -517,20 +514,17 @@ func TestAuditShutdownAbandonsHeldInsert(t *testing.T) {
 	})
 }
 
-func TestReadyIgnoresPostgres(t *testing.T) {
-	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw")
+// An audit entry that cannot be written fails neither the request nor readiness, and does not show the token.
+func TestReadyIgnoresAuditFailure(t *testing.T) {
+	server := shared.Take(t)
 	topo := state.Topology{
-		Regions: map[string]state.Region{
-			"tw": {Endpoints: servers["tw"].Endpoints()},
-		},
 		Instances: map[string]string{
 			state.ControllerInstance: "tw",
 			"md-tw-1":                "tw",
 		},
 	}
 	planes := map[string]state.Plane{"md-tw-1": state.PlaneMD}
-	applyAuth(t, ctx, topo, planes, servers)
+	applyAuth(t, topo, planes, server)
 	buf := &lockedBuf{}
 	dep, err := json.Marshal(deployment{Topology: topo, Planes: planes})
 	if err != nil {
@@ -546,20 +540,20 @@ func TestReadyIgnoresPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := Load(bytes.NewReader(dep), bytes.NewReader(conf), Input{
-		EtcdPassword: etcdtest.Password(state.UserAPI),
-		CookieKey:    testCookieKey,
-		AccountKeys:  testAccountKeys,
-		PostgresDSN:  deadDSN,
+		CookieKey:   testCookieKey,
+		AccountKeys: testAccountKeys,
+		PostgresDSN: deadDSN,
 		Mirror: state.MirrorOptions{
-			ProbeInterval: 100 * time.Millisecond,
-			MinBackoff:    20 * time.Millisecond,
-			MaxBackoff:    200 * time.Millisecond,
+			Poll:       100 * time.Millisecond,
+			MinBackoff: 20 * time.Millisecond,
+			MaxBackoff: 200 * time.Millisecond,
 		},
 		Log: zerolog.New(buf).Level(zerolog.InfoLevel),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.storeDSN = server.DSN()
 	r := startRunning(t, cfg, buf)
 	base := "http://" + r.s.Addr()
 	until(t, 30*time.Second, "region ready", func() error {
@@ -599,22 +593,8 @@ func TestReadyIgnoresPostgres(t *testing.T) {
 
 func applyAuditDB(t *testing.T) (*pgx.Conn, string) {
 	t.Helper()
-	srv := pgtest.Start(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	t.Cleanup(cancel)
-	conn, err := pgx.Connect(ctx, srv.DSN())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	b, err := migrations.FS.ReadFile("0003_audit.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pgtest.ExecSQL(ctx, conn, string(b)); err != nil {
-		t.Fatal(err)
-	}
-	return conn, srv.DSN()
+	srv := shared.Take(t)
+	return srv.Conn(t), srv.DSN()
 }
 
 type auditRec struct {

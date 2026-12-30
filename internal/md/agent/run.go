@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
@@ -19,20 +18,21 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/agent/fleet"
 	"github.com/BullionBear/mftiko/internal/platform/agent/latest"
 	"github.com/BullionBear/mftiko/internal/platform/agent/runner"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
 // DefaultLinger is how long an atom with no owners stays subscribed (E09-D005).
 const DefaultLinger = 5 * time.Second
 
-// writeTimeout bounds one etcd read or write of placement and acks.
+// writeTimeout bounds one read or write of placement and acks.
 const writeTimeout = 5 * time.Second
 
 // Config is one MD agent.
 type Config struct {
 	Topology state.Topology
 	Instance string
-	Dial     state.DialFunc
+	DSN      string // the store, as this instance\'s own role
 	Term     state.TermOptions
 
 	WorkDir string
@@ -80,24 +80,17 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.Linger <= 0 {
 		cfg.Linger = DefaultLinger
 	}
-	cl, term, err := runner.Connect(ctx, cfg.Topology, state.PlaneMD, cfg.Instance, cfg.Dial, cfg.Term)
+	store, term, err := runner.Connect(ctx, cfg.Topology, state.PlaneMD, cfg.Instance, cfg.DSN, cfg.Term, &cfg.Log)
 	if err != nil {
 		return err
 	}
-	defer cl.Close()
+	defer store.Close()
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		term.Close(cctx) //nolint:errcheck // the record goes with the session either way
 		cancel()
 	}()
-	home, err := runner.Home(cl, cfg.Instance)
-	if err != nil {
-		return err
-	}
-	reader, err := cl.Reader(home)
-	if err != nil {
-		return err
-	}
+	reader := store.Reader()
 	mopt := cfg.Mirror
 	if mopt.Log == nil {
 		mopt.Log = &cfg.Log
@@ -187,12 +180,12 @@ func (m registryMarkets) Market(venue string) (exchange.Market, bool) {
 }
 
 type writer interface {
-	Put(ctx context.Context, key, val string, opts ...clientv3.OpOption) error
-	Delete(ctx context.Context, key string, opts ...clientv3.OpOption) error
+	Put(ctx context.Context, key, val string) error
+	Delete(ctx context.Context, key string, opts ...kv.OpOption) error
 }
 
 type reader interface {
-	Get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error)
+	Get(ctx context.Context, key string, opts ...kv.OpOption) (*kv.GetResponse, error)
 }
 
 // plane is the commit of one term: placements, the owner set, and the plan the reconciler pushes.
@@ -210,7 +203,7 @@ type plane struct {
 	gc        []func() error // disk GC once per reconcile, of each store that comes from a registry (E12-D015)
 
 	loaded   bool
-	placed   map[string]string // feed hash -> conn, as etcd holds it
+	placed   map[string]string // feed hash -> conn, as the store holds it
 	acks     map[string]string
 	snap     snapshot
 	outcomes map[string]outcome
@@ -233,7 +226,7 @@ func (p *plane) clock() time.Time {
 }
 
 // commit places the demand, writes placements, then publishes the plan. A failure leaves the
-// previous plan in place. The etcd write happens before that publish (E01-D010). Symbol status is
+// previous plan in place. The write to the store happens before that publish (E01-D010). Symbol status is
 // the conn worker's concern.
 func (p *plane) commit(ctx context.Context, d agent.Demand[Entry], observed map[agent.WorkerKey]agent.Observed) error {
 	if !p.loaded {
@@ -288,7 +281,7 @@ func (p *plane) load(ctx context.Context) error {
 	p.placed = map[string]string{}
 	p.snap.ByHash = map[string]string{}
 	prefix := state.PlacementPrefix(p.inst)
-	resp, err := p.get.Get(ctx, prefix, clientv3.WithPrefix())
+	resp, err := p.get.Get(ctx, prefix, kv.WithPrefix())
 	if err != nil {
 		return fmt.Errorf("md: placements: %w", err)
 	}
@@ -303,7 +296,7 @@ func (p *plane) load(ctx context.Context) error {
 	}
 	p.acks = map[string]string{}
 	ap := state.MDAckPrefix(p.inst)
-	aresp, err := p.get.Get(ctx, ap, clientv3.WithPrefix())
+	aresp, err := p.get.Get(ctx, ap, kv.WithPrefix())
 	if err != nil {
 		return fmt.Errorf("md: acks: %w", err)
 	}

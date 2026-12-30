@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
@@ -32,7 +31,7 @@ const writeTimeout = 5 * time.Second
 type Config struct {
 	Topology state.Topology
 	Instance string
-	Dial     state.DialFunc
+	DSN      string // the store, as this instance\'s own role
 	Term     state.TermOptions
 
 	WorkDir string
@@ -209,24 +208,17 @@ func Run(ctx context.Context, cfg Config) error {
 		Dur("backoff_max", cfg.BackoffMax).
 		Dur("artifact_poll", cfg.ArtifactPoll).
 		Msg("deployment config")
-	cl, term, err := runner.Connect(ctx, cfg.Topology, state.PlaneSTS, cfg.Instance, cfg.Dial, cfg.Term)
+	store, term, err := runner.Connect(ctx, cfg.Topology, state.PlaneSTS, cfg.Instance, cfg.DSN, cfg.Term, &cfg.Log)
 	if err != nil {
 		return err
 	}
-	defer cl.Close()
+	defer store.Close()
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		term.Close(cctx) //nolint:errcheck // the record goes with the session either way
 		cancel()
 	}()
-	home, err := runner.Home(cl, cfg.Instance)
-	if err != nil {
-		return err
-	}
-	reader, err := cl.Reader(home)
-	if err != nil {
-		return err
-	}
+	reader := store.Reader()
 	mopt := cfg.Mirror
 	if mopt.Log == nil {
 		mopt.Log = &cfg.Log
@@ -321,7 +313,7 @@ func Run(ctx context.Context, cfg Config) error {
 }
 
 type writer interface {
-	Put(ctx context.Context, key, val string, opts ...clientv3.OpOption) error
+	Put(ctx context.Context, key, val string) error
 }
 
 // plane is one term's planning and session status.
@@ -525,7 +517,7 @@ func (p *plane) sync(ctx context.Context, _ agent.Demand[Entry], observed map[ag
 		phase, reason, write := phaseOf(in, obs, ev)
 		if write {
 			// same() below skips an already-published terminal phase. The log
-			// view still has to learn it, including a DONE loaded from etcd.
+			// view still has to learn it, including a DONE loaded from the store.
 			p.noteLogPhase(id, terminalPhase(phase))
 		}
 		if !write {
@@ -560,7 +552,7 @@ func (p *plane) sync(ctx context.Context, _ agent.Demand[Entry], observed map[ag
 		}
 		if terminal {
 			// The first terminal write is the only one same() does not skip. Conditions come from
-			// the demand that is still in etcd; a missing demand writes none (E10-D093).
+			// the demand that is still there; a missing demand writes none (E10-D093).
 			msg.Conditions = dependencyConditions(p.liveDemand(id), msg.UpdatedAtNs)
 		} else if len(p.pullConds[id]) > 0 {
 			msg.Conditions = p.pullConds[id]

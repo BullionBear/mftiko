@@ -1,9 +1,9 @@
 // Package testplane is the test plane of E1-19: an agent whose workers are fake workers (shim/fakeworker), run
-// through the whole skeleton (Intake, Planner, Policy, Fleet, Reconciler) against etcd and real shims, with no
+// through the whole skeleton (Intake, Planner, Policy, Fleet, Reconciler) against the store and real shims, with no
 // exchange and no strategy. Its demand is a list of fake workers a test writes under the instance's demand/
 // prefix itself, in place of the controller.
 //
-// The plane is one of the real ones (Config.Plane): etcd's roles and keys know no other.
+// The plane is one of the real ones (Config.Plane): the store's roles and keys know no other.
 package testplane
 
 import (
@@ -126,7 +126,7 @@ type Config struct {
 	Topology state.Topology
 	Plane    state.Plane
 	Instance string
-	Dial     state.DialFunc
+	DSN      string // the store, as this instance\'s own role
 	Term     state.TermOptions
 
 	WorkDir string
@@ -143,27 +143,20 @@ type Config struct {
 	Log        zerolog.Logger
 }
 
-// Run is the agent's main: connect to its own region and win the term, mirror its demand, and run the skeleton
+// Run is the agent's main: connect to the store and win the term, mirror its demand, and run the skeleton
 // until the term ends (runner.ErrTermEnded) or ctx is done. The shims and their workers outlive it (E01-D002).
 func Run(ctx context.Context, cfg Config) error {
-	cl, term, err := runner.Connect(ctx, cfg.Topology, cfg.Plane, cfg.Instance, cfg.Dial, cfg.Term)
+	store, term, err := runner.Connect(ctx, cfg.Topology, cfg.Plane, cfg.Instance, cfg.DSN, cfg.Term, &cfg.Log)
 	if err != nil {
 		return err
 	}
-	defer cl.Close()
+	defer store.Close()
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		term.Close(cctx) //nolint:errcheck // the record goes with the session either way
 		cancel()
 	}()
-	home, err := runner.Home(cl, cfg.Instance)
-	if err != nil {
-		return err
-	}
-	reader, err := cl.Reader(home)
-	if err != nil {
-		return err
-	}
+	reader := store.Reader()
 	mopt := cfg.Mirror
 	if mopt.Log == nil {
 		mopt.Log = &cfg.Log

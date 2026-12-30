@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
@@ -27,10 +26,11 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/agent"
 	"github.com/BullionBear/mftiko/internal/platform/agent/runner"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/shim"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 	"github.com/BullionBear/mftiko/internal/td/account"
 	"github.com/BullionBear/mftiko/pkg/logger"
 )
@@ -47,6 +47,9 @@ const (
 	apiKey      = "test-key"
 )
 
+// shared is the one Postgres of these tests, each of which takes a store of its own on it.
+var shared kvtest.Shared
+
 func TestMain(m *testing.M) {
 	if os.Getenv(envWorker) == "1" {
 		os.Exit(runWorker())
@@ -54,7 +57,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(envTestShim) == "1" {
 		os.Exit(shim.Run(logger.NewWithWriter("mftiko-shim", buildinfo.Version, buildinfo.CommitHash, os.Stderr)))
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	shared.Close()
+	os.Exit(code)
 }
 
 // runWorker is the real account worker against a fake venue in this process: its private stream is
@@ -112,7 +117,7 @@ func (anyInstrument) GetByUID(context.Context, uint32, bool) (*symbol.Info, erro
 
 type env struct {
 	t       *testing.T
-	root    *clientv3.Client
+	root    *kv.Client
 	cfg     Config
 	key     *sealbox.PrivateKey
 	journal string
@@ -121,21 +126,16 @@ type env struct {
 
 func setup(t *testing.T) *env {
 	t.Helper()
-	s := etcdtest.Start(t)
+	s := shared.Take(t)
 	topo := state.Topology{
-		Regions:   map[string]state.Region{"tw": {Endpoints: s.Endpoints()}},
 		Instances: map[string]string{testInst: "tw", state.ControllerInstance: "tw"},
 	}
-	tables, err := state.AuthTables(topo, map[string]state.Plane{testInst: state.PlaneTD})
+	roles, err := state.StoreRoles(topo, map[string]state.Plane{testInst: state.PlaneTD})
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := s.Client(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := state.EnsureAuth(ctx, root, tables["tw"], etcdtest.Password); err != nil {
-		t.Fatal(err)
-	}
+	s.Apply(t, roles)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +153,7 @@ func setup(t *testing.T) *env {
 	log := zerolog.New(buf).Level(zerolog.InfoLevel)
 	e := &env{t: t, root: root, key: key, journal: filepath.Join(t.TempDir(), "starts"), log: buf}
 	e.cfg = Config{
-		Topology: topo, Instance: testInst, Dial: state.AuthDial(testInst, etcdtest.Password(testInst)),
+		Topology: topo, Instance: testInst, DSN: s.DSNAs(testInst),
 		Term:      state.TermOptions{ID: t.Name()},
 		WorkDir:   wd,
 		Shim:      self,
@@ -174,7 +174,7 @@ func setup(t *testing.T) *env {
 		Linger:     500 * time.Millisecond,
 		Resync:     25 * time.Millisecond,
 		StaleAfter: 5 * time.Second,
-		Mirror:     state.MirrorOptions{ProbeInterval: 50 * time.Millisecond, Log: &log},
+		Mirror:     state.MirrorOptions{Poll: 50 * time.Millisecond, Log: &log},
 		Release:    "test",
 		Log:        log,
 	}
@@ -278,7 +278,7 @@ func (e *env) acks() int {
 	e.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	resp, err := e.root.Get(ctx, state.TDAckPrefix(testInst), clientv3.WithPrefix())
+	resp, err := e.root.Get(ctx, state.TDAckPrefix(testInst), kv.WithPrefix())
 	if err != nil {
 		e.t.Fatal(err)
 	}

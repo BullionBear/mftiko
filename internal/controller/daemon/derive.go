@@ -13,13 +13,11 @@ import (
 // apply derives N1, fills bindings and ends sessions (N2, N3), then deletes
 // what N4 and N5 remove. full is the election round or a resync tick (E13-D010).
 // It returns the earliest deps deadline still ahead, or the zero time when
-// none is (E13-D031). A region's puts are posted before its deletes, and its
-// queue runs them in that order: Derive and Gate skip a session whose status
-// is already terminal, and Lifecycle does not remove a session that is still
-// running, so one round does not put a key it deletes. Each region's keys run
-// on that region's queue, at the same time as the others, and the round does
-// not wait for them, so a region that cannot be written does not hold the
-// rest (E13-D006, E13-D025, E13-D037).
+// none is (E13-D031). Puts are posted before deletes, and the queue runs them in
+// that order: Derive and Gate skip a session whose status is already terminal,
+// and Lifecycle does not remove a session that is still running, so one round
+// does not put a key it deletes. The round does not wait for its writes
+// (E13-D037). v is fresh.
 func (c *Controller) apply(v controller.View, full bool) time.Time {
 	now := c.intake.now()
 	plan := controller.Derive(v, c.intake.planes, now)
@@ -28,9 +26,9 @@ func (c *Controller) apply(v controller.View, full bool) time.Time {
 	// does not start deps_timeout over (E13-D002). Gate then reads that value.
 	c.keepIssued(v, plan.Writes)
 	c.intake.noteDrifts(plan.Drifts)
-	gated, next := controller.Gate(v, plan, c.intake.planes, now)
+	gated, next := controller.Gate(v, plan, now)
 	c.putAll(v, gated.Writes)
-	c.deleteAll(v, controller.Lifecycle(v, c.intake.planes, full))
+	c.deleteAll(v, controller.Lifecycle(v, full))
 	return next
 }
 
@@ -84,30 +82,17 @@ func storedIssued(v controller.View, key string) int64 {
 	return 0
 }
 
-// putAll posts the round's puts on their regions' queues. It does not wait,
-// so a region whose write hangs holds neither this loop nor the other regions
-// (E13-D006, E13-D037). The queue logs a failed put. ErrUnsynced is a region that
-// has not finished its first list; it is not fenced (E13-D018). v tells the
-// queue how far the round has read each region.
+// putAll posts the round's puts. The queue logs a failed one.
 func (c *Controller) putAll(v controller.View, writes []controller.Write) {
 	for _, w := range writes {
 		c.keepUpdated(w)
-		c.writes.post(c.ctx, w.Key, controller.Encode(w.Value), false, c.seen(v, w.Key))
+		c.writes.post(c.ctx, w.Key, controller.Encode(w.Value), false, v.Rev)
 	}
 }
 
-// deleteAll posts removals the same way putAll posts puts (E13-D006, E13-D035).
+// deleteAll posts removals the same way (E13-D035).
 func (c *Controller) deleteAll(v controller.View, keys []controller.Delete) {
 	for _, d := range keys {
-		c.writes.post(c.ctx, d.Key, "", true, c.seen(v, d.Key))
+		c.writes.post(c.ctx, d.Key, "", true, v.Rev)
 	}
-}
-
-// seen is the revision v has read key's region up to, or 0.
-func (c *Controller) seen(v controller.View, key string) int64 {
-	region, err := c.cl.Topology().RegionOfKey(key)
-	if err != nil {
-		return 0
-	}
-	return v.Regions[region].Rev
 }

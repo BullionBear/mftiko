@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
@@ -27,10 +26,11 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/agent"
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/shim"
 	"github.com/BullionBear/mftiko/internal/platform/shim/fakeworker"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 	"github.com/BullionBear/mftiko/internal/sts"
 	"github.com/BullionBear/mftiko/pkg/logger"
 )
@@ -52,17 +52,15 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	sharedEtcd = startEtcdCluster()
 	code := m.Run()
-	sharedEtcd.close()
+	shared.Close()
 	os.Exit(code)
 }
 
-// agentArgs is what a second agent process needs. The password is passed in:
-// etcdtest derives it from a secret of each process.
+// agentArgs is what a second agent process needs.
 type agentArgs struct {
 	Topology       state.Topology
-	Password       string
+	DSN            string
 	Instance       string
 	WorkDir        string
 	DataDir        string
@@ -81,12 +79,12 @@ func runAgent(v string) int {
 	}
 	log := zerolog.New(os.Stderr).Level(zerolog.InfoLevel)
 	err := Run(context.Background(), Config{
-		Topology: a.Topology, Instance: a.Instance, Dial: state.AuthDial(a.Instance, a.Password),
+		Topology: a.Topology, Instance: a.Instance, DSN: a.DSN,
 		Term:    state.TermOptions{ID: "sts-subprocess"},
 		WorkDir: a.WorkDir, DataDir: a.DataDir, Shim: a.Shim, ShimEnv: a.ShimEnv,
 		PlainHTTPHosts: a.PlainHTTPHosts, DataRepository: a.DataRepository, Sign: testSigner,
 		Resync: a.Resync, Grace: DefaultGrace, Release: "test", Log: log,
-		Mirror: state.MirrorOptions{ProbeInterval: 50 * time.Millisecond, Log: &log},
+		Mirror: state.MirrorOptions{Poll: 50 * time.Millisecond, Log: &log},
 	})
 	fmt.Fprintln(os.Stderr, "agent:", err)
 	if errors.Is(err, context.Canceled) {
@@ -279,7 +277,7 @@ func TestOneWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	args, err := json.Marshal(agentArgs{
-		Topology: e.cfg.Topology, Password: etcdtest.Password(e.inst()), Instance: e.inst(),
+		Topology: e.cfg.Topology, DSN: kvtest.Named(e.cfg.DSN, "second"), Instance: e.inst(),
 		WorkDir: e.cfg.WorkDir, DataDir: e.cfg.DataDir, Shim: e.cfg.Shim, ShimEnv: e.cfg.ShimEnv,
 		PlainHTTPHosts: e.cfg.PlainHTTPHosts, DataRepository: e.cfg.DataRepository, Resync: e.cfg.Resync,
 	})
@@ -300,7 +298,7 @@ func TestOneWriter(t *testing.T) {
 			t.Logf("subprocess:\n%s", stderr.String())
 		}
 	})
-	e.waitElections(2)
+	e.waitSecond()
 	if strings.Contains(stderr.String(), "agent record written") {
 		t.Fatalf("the second process wrote an agent record:\n%s", stderr.String())
 	}
@@ -759,7 +757,9 @@ func (s *syncBuf) String() string {
 
 type env struct {
 	t       *testing.T
-	root    *clientv3.Client
+	s       *kvtest.Server
+	root    *kv.Client
+	history *kvtest.History
 	cfg     Config
 	log     *syncBuf
 	journal string
@@ -778,7 +778,7 @@ func testSigner(string, sts.Permissions) (string, string, error) {
 
 func setup(t *testing.T) *env {
 	t.Helper()
-	inst, topo, root := openCluster(t)
+	e, topo := openStore(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -804,9 +804,10 @@ func setup(t *testing.T) *env {
 	data := t.TempDir()
 	buf := &syncBuf{}
 	log := zerolog.New(buf).Level(zerolog.InfoLevel)
-	e := &env{t: t, root: root, log: buf, journal: t.TempDir(), scripts: map[string]fakeworker.Script{}, reg: reg, digest: img.Digest, repo: reg.repo()}
+	e.log, e.journal, e.scripts = buf, t.TempDir(), map[string]fakeworker.Script{}
+	e.reg, e.digest, e.repo = reg, img.Digest, reg.repo()
 	e.cfg = Config{
-		Topology: topo, Instance: inst, Dial: state.AuthDial(inst, etcdtest.Password(inst)),
+		Topology: topo, Instance: testInst, DSN: e.s.DSNAs(testInst),
 		Term:           state.TermOptions{ID: t.Name()},
 		WorkDir:        wd,
 		DataDir:        data,
@@ -818,7 +819,7 @@ func setup(t *testing.T) *env {
 		Grace:          DefaultGrace,
 		Resync:         50 * time.Millisecond,
 		StaleAfter:     5 * time.Second,
-		Mirror:         state.MirrorOptions{ProbeInterval: 50 * time.Millisecond, Log: &log},
+		Mirror:         state.MirrorOptions{Poll: 50 * time.Millisecond, Log: &log},
 		Release:        "test",
 		Log:            log,
 	}
@@ -854,7 +855,7 @@ func setup(t *testing.T) *env {
 	return e
 }
 
-// inst is this test's STS instance. Its keys are the prefix openCluster gave it.
+// inst is this test's STS instance.
 func (e *env) inst() string { return e.cfg.Instance }
 
 func (e *env) setScript(id string, s fakeworker.Script) {
@@ -961,11 +962,11 @@ func (e *env) rev() int64 {
 	e.t.Helper()
 	ctx, cancel := e.opCtx()
 	defer cancel()
-	resp, err := e.root.Get(ctx, state.SessionStatusPrefix(e.inst()), clientv3.WithPrefix(), clientv3.WithLimit(1))
+	resp, err := e.root.Get(ctx, state.AgentKey(state.PlaneSTS, e.inst()))
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return resp.Header.Revision
+	return resp.Revision
 }
 
 func (e *env) status(id string) *statev1.SessionStatus {
@@ -1004,26 +1005,12 @@ func (e *env) record() *statev1.AgentRecord {
 	return rec
 }
 
-func (e *env) waitElections(n int) {
+// waitSecond waits until the process of the second agentArgs has asked for the term, which it does as soon as it is
+// connected and has read that its name is not retired.
+func (e *env) waitSecond() {
 	e.t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	var got int
-	for {
-		ctx, cancel := e.opCtx()
-		resp, err := e.root.Get(ctx, state.ElectionPrefix(state.PlaneSTS, e.inst())+"/", clientv3.WithPrefix())
-		cancel()
-		if err != nil {
-			e.t.Fatal(err)
-		}
-		got = len(resp.Kvs)
-		if got == n {
-			return
-		}
-		if time.Now().After(deadline) {
-			e.t.Fatalf("election keys %d, want %d", got, n)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	pollUntil(e.t, "the second process at the store", func() bool { return e.s.Connected(e.t, "second") })
+	time.Sleep(200 * time.Millisecond)
 }
 
 func (e *env) waitLog(sub string) {
@@ -1162,7 +1149,7 @@ func (e *env) workerPID(id string) int {
 	}
 }
 
-// feed is the SessionStatus watch, so a phase that is written and then replaced
+// feed is the SessionStatus history, so a phase that is written and then replaced
 // is still visible.
 type feed struct {
 	t    *testing.T
@@ -1180,27 +1167,31 @@ func (e *env) collect(rev int64) *feed {
 		ch: make(chan struct{}, 1),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	e.t.Cleanup(cancel)
-	ch := e.root.Watch(ctx, state.SessionStatusPrefix(e.inst()), clientv3.WithPrefix(), clientv3.WithRev(rev+1))
+	done := make(chan struct{})
+	e.t.Cleanup(func() { cancel(); <-done })
 	go func() {
-		for resp := range ch {
-			if err := resp.Err(); err != nil {
+		defer close(done)
+		prefix := state.SessionStatusPrefix(e.inst())
+		for ctx.Err() == nil {
+			evs, err := e.history.Since(ctx, prefix, rev)
+			if err != nil {
 				f.mu.Lock()
 				f.err = err
 				f.mu.Unlock()
 				return
 			}
-			for _, ev := range resp.Events {
-				if ev.Type != clientv3.EventTypePut {
+			for _, ev := range evs {
+				rev = ev.ModRevision
+				if ev.Deleted {
 					continue
 				}
-				id := strings.TrimPrefix(string(ev.Kv.Key), state.SessionStatusPrefix(e.inst()))
 				st := &statev1.SessionStatus{}
-				if err := proto.Unmarshal(ev.Kv.Value, st); err != nil {
+				if err := proto.Unmarshal(ev.Value, st); err != nil {
 					continue
 				}
-				f.add(id, st)
+				f.add(strings.TrimPrefix(ev.Key, prefix), st)
 			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	}()
 	return f

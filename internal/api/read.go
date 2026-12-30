@@ -28,8 +28,8 @@ func (s *Server) ListSessions(w http.ResponseWriter, r *http.Request, params api
 		writeProblem(w, http.StatusBadRequest, apiv1.ErrorCodeValidationFailed, http.StatusText(http.StatusBadRequest), "invalid request", fields)
 		return
 	}
-	views, unavail := s.regionViews()
-	refs := s.sessionRefs(views, params.Phase, params.Active, params.StsInstance)
+	rd := s.read()
+	refs := s.sessionRefs(rd.view, params.Phase, params.Active, params.StsInstance)
 	keys := make([]string, len(refs))
 	for i, ref := range refs {
 		keys[i] = ref.pageKey
@@ -39,8 +39,8 @@ func (s *Server) ListSessions(w http.ResponseWriter, r *http.Request, params api
 	rows := s.recordsForPage(r.Context(), page)
 	items := make([]apiv1.Session, 0, len(page))
 	for _, ref := range page {
-		rec := pairRecord(rows[ref.id], ref.id, ref.createRev, ref.spec)
-		sess, err := s.sessionIn(views, ref.sts, ref.id, ref.spec, ref.rev, rec)
+		rec := recordAt(rows[ref.id], ref.id, ref.createRev)
+		sess, err := s.sessionIn(rd, ref.sts, ref.id, ref.spec, ref.rev, rec)
 		if err != nil {
 			s.writeSessionProblem(w, err)
 			return
@@ -48,7 +48,7 @@ func (s *Server) ListSessions(w http.ResponseWriter, r *http.Request, params api
 		items = append(items, sess)
 	}
 	writeJSON(w, http.StatusOK, apiv1.SessionList{
-		Freshness: s.freshness(views, unavail), Items: items, NextCursor: next,
+		Freshness: s.freshness(rd), Items: items, NextCursor: next,
 	})
 }
 
@@ -58,32 +58,26 @@ func (s *Server) GetSession(w http.ResponseWriter, r *http.Request, id apiv1.Ses
 		s.writeSessionProblem(w, err)
 		return
 	}
-	views, unavail := s.regionViews()
-	region, err := s.cfg.Topology.RegionOf(sts)
-	if err != nil {
-		s.writeSessionProblem(w, err)
-		return
-	}
-	view, ok := views[region]
-	if !ok {
+	rd := s.read()
+	if !rd.ok {
 		s.writeSessionProblem(w, errRegionUnavailable)
 		return
 	}
-	e, ok := view.Entries[state.SessionSpecKey(sts, string(id))]
+	e, ok := rd.view.Entries[state.SessionSpecKey(sts, string(id))]
 	if !ok {
 		s.notFound(w)
 		return
 	}
-	rec, err := s.rowForView(r.Context(), string(id), e.CreateRevision, e.Value)
+	rec, err := s.recordOf(r.Context(), string(id), e.CreateRevision)
 	if err != nil {
 		rec = nil
 	}
-	sess, err := s.sessionIn(views, sts, string(id), append([]byte(nil), e.Value...), e.ModRevision, rec)
+	sess, err := s.sessionIn(rd, sts, string(id), append([]byte(nil), e.Value...), e.ModRevision, rec)
 	if err != nil {
 		s.writeSessionProblem(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, detailFrom(sess, s.freshness(views, unavail)))
+	writeJSON(w, http.StatusOK, detailFrom(sess, s.freshness(rd)))
 }
 
 type sessionRef struct {
@@ -92,39 +86,36 @@ type sessionRef struct {
 	spec             []byte
 }
 
-func (s *Server) sessionRefs(views map[string]state.View, phases *[]apiv1.Phase, active *bool, stsInst *string) []sessionRef {
+func (s *Server) sessionRefs(view state.View, phases *[]apiv1.Phase, active *bool, stsInst *string) []sessionRef {
 	var wantPhase []apiv1.Phase
 	if phases != nil {
 		wantPhase = *phases
 	}
 	var out []sessionRef
-	for region, view := range views {
-		for key, e := range view.Entries {
-			plane, inst, err := state.Owner(key)
-			if err != nil || plane != state.PlaneSTS {
-				continue
-			}
-			home, err := s.cfg.Topology.RegionOf(inst)
-			if err != nil || home != region {
-				continue
-			}
-			id := sessionIDOfSpec(key, inst)
-			if id == "" {
-				continue
-			}
-			if stsInst != nil && *stsInst != "" && *stsInst != inst {
-				continue
-			}
-			st := statusOf(view, inst, id)
-			if !phaseOK(st, phases, wantPhase) || !activeOK(st, active) {
-				continue
-			}
-			out = append(out, sessionRef{
-				id: id, sts: inst, pageKey: id + "\x00" + inst,
-				rev: e.ModRevision, createRev: e.CreateRevision,
-				spec: append([]byte(nil), e.Value...),
-			})
+	for key, e := range view.Entries {
+		plane, inst, err := state.Owner(key)
+		if err != nil || plane != state.PlaneSTS {
+			continue
 		}
+		if _, err := s.cfg.Topology.RegionOf(inst); err != nil {
+			continue
+		}
+		id := sessionIDOfSpec(key, inst)
+		if id == "" {
+			continue
+		}
+		if stsInst != nil && *stsInst != "" && *stsInst != inst {
+			continue
+		}
+		st := statusOf(view, inst, id)
+		if !phaseOK(st, phases, wantPhase) || !activeOK(st, active) {
+			continue
+		}
+		out = append(out, sessionRef{
+			id: id, sts: inst, pageKey: id + "\x00" + inst,
+			rev: e.ModRevision, createRev: e.CreateRevision,
+			spec: append([]byte(nil), e.Value...),
+		})
 	}
 	slices.SortFunc(out, func(a, b sessionRef) int { return strings.Compare(a.pageKey, b.pageKey) })
 	return out
@@ -185,7 +176,7 @@ func (s *Server) ListInstances(w http.ResponseWriter, _ *http.Request, params ap
 		}})
 		return
 	}
-	views, unavail := s.regionViews()
+	rd := s.read()
 	names := slices.Sorted(maps.Keys(s.cfg.Planes))
 	items := make([]apiv1.Instance, 0, len(names))
 	for _, name := range names {
@@ -193,15 +184,15 @@ func (s *Server) ListInstances(w http.ResponseWriter, _ *http.Request, params ap
 		if params.Plane != nil && string(*params.Plane) != string(plane) {
 			continue
 		}
-		item, ok := s.instanceSummary(views, name, plane)
+		item, ok := s.instanceSummary(rd, name, plane)
 		if !ok {
 			continue
 		}
 		items = append(items, item)
 	}
 	writeJSON(w, http.StatusOK, apiv1.InstanceList{
-		Controller: s.controllerStatus(views),
-		Freshness:  s.freshness(views, unavail),
+		Controller: s.controllerStatus(rd),
+		Freshness:  s.freshness(rd),
 		Items:      items,
 	})
 }
@@ -212,17 +203,12 @@ func (s *Server) GetInstance(w http.ResponseWriter, _ *http.Request, name apiv1.
 		s.notFound(w)
 		return
 	}
-	views, unavail := s.regionViews()
-	region, err := s.cfg.Topology.RegionOf(string(name))
-	if err != nil {
-		s.notFound(w)
-		return
-	}
-	if _, avail := views[region]; !avail {
+	rd := s.read()
+	if !rd.ok {
 		writeProblem(w, http.StatusServiceUnavailable, apiv1.ErrorCodeRegionUnavailable, "Region Unavailable", "region is unavailable", nil)
 		return
 	}
-	detail, ok := s.instanceDetail(views, string(name), plane, s.freshness(views, unavail))
+	detail, ok := s.instanceDetail(rd, string(name), plane, s.freshness(rd))
 	if !ok {
 		s.notFound(w)
 		return
@@ -230,7 +216,7 @@ func (s *Server) GetInstance(w http.ResponseWriter, _ *http.Request, name apiv1.
 	writeJSON(w, http.StatusOK, detail)
 }
 
-func (s *Server) instanceSummary(views map[string]state.View, name string, plane state.Plane) (apiv1.Instance, bool) {
+func (s *Server) instanceSummary(rd reading, name string, plane state.Plane) (apiv1.Instance, bool) {
 	apiP, ok := apiPlane(plane)
 	if !ok {
 		return apiv1.Instance{}, false
@@ -239,30 +225,28 @@ func (s *Server) instanceSummary(views map[string]state.View, name string, plane
 	if err != nil {
 		return apiv1.Instance{}, false
 	}
-	view, avail := views[region]
 	return apiv1.Instance{
-		Name: name, Plane: apiP, Region: region, RegionAvailable: avail,
-		Agent: s.agentOf(view, avail, plane, name),
+		Name: name, Plane: apiP, Region: region, RegionAvailable: rd.ok,
+		Agent: s.agentOf(rd.view, rd.ok, plane, name),
 	}, true
 }
 
-func (s *Server) controllerStatus(views map[string]state.View) apiv1.ControllerStatus {
+func (s *Server) controllerStatus(rd reading) apiv1.ControllerStatus {
 	home, err := s.cfg.Topology.RegionOf(state.ControllerInstance)
 	out := apiv1.ControllerStatus{}
 	if err != nil {
 		return out
 	}
 	out.HomeRegion = home
-	view, avail := views[home]
-	if !avail {
+	if !rd.ok {
 		return out
 	}
-	_, out.Present = view.Entries[state.AgentKey(state.PlaneCtl, state.ControllerInstance)]
-	out.Agent = s.agentOf(view, true, state.PlaneCtl, state.ControllerInstance)
+	_, out.Present = rd.view.Entries[state.AgentKey(state.PlaneCtl, state.ControllerInstance)]
+	out.Agent = s.agentOf(rd.view, true, state.PlaneCtl, state.ControllerInstance)
 	return out
 }
 
-func (s *Server) instanceDetail(views map[string]state.View, name string, plane state.Plane, fresh apiv1.Freshness) (apiv1.InstanceDetail, bool) {
+func (s *Server) instanceDetail(rd reading, name string, plane state.Plane, fresh apiv1.Freshness) (apiv1.InstanceDetail, bool) {
 	apiP, ok := apiPlane(plane)
 	if !ok {
 		return apiv1.InstanceDetail{}, false
@@ -271,28 +255,27 @@ func (s *Server) instanceDetail(views map[string]state.View, name string, plane 
 	if err != nil {
 		return apiv1.InstanceDetail{}, false
 	}
-	view, avail := views[region]
 	out := apiv1.InstanceDetail{
-		Name: name, Plane: apiP, Region: region, RegionAvailable: avail,
+		Name: name, Plane: apiP, Region: region, RegionAvailable: rd.ok,
 		Freshness: fresh, Workers: []apiv1.Worker{},
-		Agent: s.agentOf(view, avail, plane, name),
+		Agent: s.agentOf(rd.view, rd.ok, plane, name),
 	}
 	switch plane {
 	case state.PlaneMD, state.PlaneTD:
 		demands := []apiv1.DemandStatus{}
-		if avail {
-			demands = s.instanceDemands(views, view, plane, name)
+		if rd.ok {
+			demands = s.instanceDemands(rd, plane, name)
 		}
 		out.Demands = &demands
 	case state.PlaneSTS:
 		sessions := []apiv1.InstanceSession{}
-		if avail {
-			sessions = instanceSessions(view, name)
+		if rd.ok {
+			sessions = instanceSessions(rd.view, name)
 		}
 		out.Sessions = &sessions
 	}
-	if avail {
-		out.Workers = workersOf(view, plane, name)
+	if rd.ok {
+		out.Workers = workersOf(rd.view, plane, name)
 	}
 	return out, true
 }
@@ -334,11 +317,11 @@ func instanceSessions(view state.View, inst string) []apiv1.InstanceSession {
 	return out
 }
 
-func (s *Server) instanceDemands(views map[string]state.View, view state.View, plane state.Plane, inst string) []apiv1.DemandStatus {
+func (s *Server) instanceDemands(rd reading, plane state.Plane, inst string) []apiv1.DemandStatus {
 	prefix := state.DemandPrefix(plane, inst)
-	silent := s.agentMissing(views, plane, inst)
+	silent := s.agentMissing(rd, plane, inst)
 	out := []apiv1.DemandStatus{}
-	for key, e := range view.Entries {
+	for key, e := range rd.view.Entries {
 		rest, ok := strings.CutPrefix(key, prefix)
 		if !ok {
 			continue
@@ -351,7 +334,7 @@ func (s *Server) instanceDemands(views map[string]state.View, view state.View, p
 		if proto.Unmarshal(e.Value, dem) != nil {
 			continue
 		}
-		item, ok := demandItem(plane, inst, sessionID, entry, view)
+		item, ok := demandItem(plane, inst, sessionID, entry, rd.view)
 		if !ok {
 			continue
 		}

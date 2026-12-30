@@ -290,7 +290,7 @@ func (x *WorkerRef) GetIncarnation() uint32 {
 }
 
 // agent 推給 worker 的指令版本，以 (epoch, seq) 的字典序比較。
-// epoch 是持久化的計數器，不是 etcd revision，所以換 cluster 之後仍然單調。
+// epoch 是持久化的計數器，不是 store 的 revision。
 type Version struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Epoch         int64                  `protobuf:"varint,1,opt,name=epoch,proto3" json:"epoch,omitempty"`

@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	commonv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/common/v1"
@@ -30,20 +29,24 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/agent"
 	"github.com/BullionBear/mftiko/internal/platform/agent/runner"
 	"github.com/BullionBear/mftiko/internal/platform/buildinfo"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/shim"
 	"github.com/BullionBear/mftiko/internal/platform/shim/fakeworker"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 	"github.com/BullionBear/mftiko/pkg/logger"
 )
 
-// The test plane end to end: etcd with auth and RBAC, the agent skeleton, real shims (this test binary
+// The test plane end to end: the store with its roles, the agent skeleton, real shims (this test binary
 // re-executed), fake workers under them (E1-15's done criteria).
 
 const (
 	envTestShim  = "MFTIKO_TEST_SHIM"
 	envTestAgent = "MFTIKO_TEST_AGENT" // the JSON of agentArgs: the re-executed test binary is an agent
 )
+
+// shared is the one Postgres of these tests, each of which takes a store of its own on it.
+var shared kvtest.Shared
 
 func TestMain(m *testing.M) {
 	fakeworker.MaybeMain()
@@ -53,14 +56,15 @@ func TestMain(m *testing.M) {
 	if v := os.Getenv(envTestAgent); v != "" {
 		os.Exit(runAgent(v))
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	shared.Close()
+	os.Exit(code)
 }
 
-// agentArgs are what an agent in a process of its own needs: what a Config holds, less what JSON cannot carry. The
-// password is passed in: etcdtest derives it from a secret of each process.
+// agentArgs are what an agent in a process of its own needs: what a Config holds, less what JSON cannot carry.
 type agentArgs struct {
 	Topology   state.Topology
-	Password   string
+	DSN        string
 	WorkDir    string
 	Shim       string
 	ShimEnv    []string
@@ -76,7 +80,7 @@ func runAgent(v string) int {
 		return 2
 	}
 	err := Run(context.Background(), Config{
-		Topology: a.Topology, Plane: plane, Instance: inst, Dial: state.AuthDial(inst, a.Password),
+		Topology: a.Topology, Plane: plane, Instance: inst, DSN: a.DSN,
 		Term: state.TermOptions{ID: "subprocess", SessionTTL: a.SessionTTL}, WorkDir: a.WorkDir, Shim: a.Shim,
 		ShimEnv: a.ShimEnv, Program: a.Program, Resync: a.Resync, Log: zerolog.New(os.Stderr),
 	})
@@ -109,7 +113,8 @@ func (s *syncBuf) String() string {
 
 type env struct {
 	t    *testing.T
-	root *clientv3.Client
+	s    *kvtest.Server
+	root *kv.Client
 	cfg  Config
 	log  *syncBuf
 
@@ -123,24 +128,18 @@ func testCtx(t *testing.T) context.Context {
 	return ctx
 }
 
-// setup starts etcd, applies the auth tables of a one-region topology with the agent td-tw-1, and configures the
-// agent to dial as its own user.
-func setup(t *testing.T, regions map[string]state.Region) *env {
+// setup takes a store, applies the roles of a topology with the agent td-tw-1, and configures the
+// agent to connect as its own role.
+func setup(t *testing.T) *env {
 	t.Helper()
-	s := etcdtest.Start(t)
-	if regions == nil {
-		regions = map[string]state.Region{}
-	}
-	regions["tw"] = state.Region{Endpoints: s.Endpoints()}
-	topo := state.Topology{Regions: regions, Instances: map[string]string{inst: "tw", state.ControllerInstance: "tw"}}
-	tables, err := state.AuthTables(topo, map[string]state.Plane{inst: plane})
+	s := shared.Take(t)
+	topo := state.Topology{Instances: map[string]string{inst: "tw", state.ControllerInstance: "tw"}}
+	roles, err := state.StoreRoles(topo, map[string]state.Plane{inst: plane})
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := s.Client(t)
-	if err := state.EnsureAuth(testCtx(t), root, tables["tw"], etcdtest.Password); err != nil {
-		t.Fatal(err)
-	}
+	s.Apply(t, roles)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -150,9 +149,9 @@ func setup(t *testing.T, regions map[string]state.Region) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(wd) })
-	e := &env{t: t, root: root, log: &syncBuf{}}
+	e := &env{t: t, s: s, root: root, log: &syncBuf{}}
 	e.cfg = Config{
-		Topology: topo, Plane: plane, Instance: inst, Dial: state.AuthDial(inst, etcdtest.Password(inst)),
+		Topology: topo, Plane: plane, Instance: inst, DSN: s.DSNAs(inst),
 		Term:    state.TermOptions{ID: t.Name()},
 		WorkDir: wd, Shim: self, ShimEnv: []string{envTestShim + "=1"},
 		Program: Program{Binary: self, JournalDir: t.TempDir()},
@@ -325,7 +324,7 @@ func (e *env) waitRecord() *statev1.AgentRecord {
 // initialized and started; a new live config is pushed; WorkerStatus is written as the phase changes and not on
 // every Beat; the entry's removal stops the worker, releases its shim and deletes its status.
 func TestStartsAndStops(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	e.run()
 	if rec := e.waitRecord(); rec.GetEpoch() != 1 || rec.GetInstance() != inst || rec.GetPlane() != string(plane) {
 		t.Fatalf("AgentRecord %v", rec)
@@ -365,7 +364,7 @@ func TestStartsAndStops(t *testing.T) {
 
 // A worker that ends on its own is spawned again, as a new incarnation; a held one is initialized and not started.
 func TestRestartsAndHolds(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	e.run()
 	e.want("crash", Worker{Script: fakeworker.Script{Exit: fakeworker.ExitCrashed, ExitAfterMS: 200}})
 	e.want("held", Worker{Hold: true})
@@ -386,26 +385,20 @@ func TestRestartsAndHolds(t *testing.T) {
 
 // When the term ends the agent stops and returns ErrTermEnded; the worker goes on under its shim (E01-D002).
 func TestTermEnds(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	done, ret := e.run()
 	e.waitRecord()
 	e.want("a", Worker{})
 	e.waitStatus("a", "RUNNING", phase(runner.PhaseRunning, 1))
 
-	resp, err := e.root.Get(testCtx(t), state.AgentKey(plane, inst))
-	if err != nil || len(resp.Kvs) == 0 {
-		t.Fatalf("record: %v", err)
-	}
-	if _, err := e.root.Revoke(testCtx(t), clientv3.LeaseID(resp.Kvs[0].Lease)); err != nil {
-		t.Fatal(err)
-	}
+	e.s.RunOut(t, inst)
 	select {
 	case <-done:
 		if err := *ret; !errors.Is(err, runner.ErrTermEnded) || !errors.Is(err, state.ErrSessionLost) {
 			t.Fatalf("Run returned %v, want ErrTermEnded with ErrSessionLost", err)
 		}
 	case <-time.After(20 * time.Second):
-		t.Fatal("the agent went on after its session was lost")
+		t.Fatal("the agent went on after its lease ran out")
 	}
 
 	sock := shim.SocketPath(e.cfg.WorkDir, string(plane), string(Key(plane, "a")))
@@ -418,23 +411,6 @@ func TestTermEnds(t *testing.T) {
 	}
 	if slices.ContainsFunc(e.downs("a"), func(m *workerv1.WorkerDown) bool { return m.GetStop() != nil }) {
 		t.Fatal("the worker was stopped")
-	}
-}
-
-// The agent connects to its own region only: the other cluster in the topology is never dialled.
-func TestOwnRegionOnly(t *testing.T) {
-	e := setup(t, map[string]state.Region{"jp": {Endpoints: []string{"127.0.0.1:1"}}})
-	cl, term, err := runner.Connect(testCtx(t), e.cfg.Topology, plane, inst, e.cfg.Dial, state.TermOptions{ID: t.Name()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cl.Close()
-	defer term.Close(context.Background())
-	if _, err := cl.Reader("jp"); !errors.Is(err, state.ErrRegionNotAllowed) {
-		t.Fatalf("Reader(jp): %v, want ErrRegionNotAllowed", err)
-	}
-	if _, err := cl.Reader("tw"); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -469,7 +445,7 @@ func (e *env) shimPids() []int {
 // ignores SIGTERM and EOF, which E01-D004 forbids, so that the case can be made) holds its next incarnation back until
 // it is gone; then the next one starts.
 func TestOneIncarnationAtATime(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	e.run()
 	e.want("a", Worker{Script: fakeworker.Script{IgnoreSIGTERM: true, IgnoreEOF: true}})
 	e.waitStatus("a", "RUNNING", phase(runner.PhaseRunning, 1))
@@ -529,7 +505,7 @@ func (e *env) count(name, event string) int {
 // hands the Policy the end of one that ended while no agent was there, keeps the WorkerStatus of a shim it cannot
 // attach, and controls what it adopted.
 func TestAdoptAfterKill9(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	b := make([]byte, 8)
 	rand.Read(b) //nolint:errcheck
 	marker := "MFTIKO_TEST_RUN=" + hex.EncodeToString(b)
@@ -537,7 +513,7 @@ func TestAdoptAfterKill9(t *testing.T) {
 	e.cfg.Term.SessionTTL = 2 * time.Second
 	t.Cleanup(func() { killMarked(marker) })
 
-	args, err := json.Marshal(agentArgs{Topology: e.cfg.Topology, Password: etcdtest.Password(inst), WorkDir: e.cfg.WorkDir,
+	args, err := json.Marshal(agentArgs{Topology: e.cfg.Topology, DSN: e.cfg.DSN, WorkDir: e.cfg.WorkDir,
 		Shim: e.cfg.Shim, ShimEnv: e.cfg.ShimEnv, Program: e.cfg.Program, SessionTTL: 2 * time.Second, Resync: e.cfg.Resync})
 	if err != nil {
 		t.Fatal(err)
@@ -637,7 +613,7 @@ func TestAdoptAfterKill9(t *testing.T) {
 // A worker that stops beating is reported to the Policy past its timeout (E1-18); this Policy has it stopped, and
 // it comes back as the next incarnation.
 func TestBeatTimeout(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	e.cfg.Policy = agent.Always{Backoff: agent.Backoff{Min: 100 * time.Millisecond, Max: time.Second},
 		Beat: 2 * time.Second, StopSilent: true}
 	e.run()
@@ -667,7 +643,7 @@ func (e *env) countDowns(name string, ok func(*workerv1.WorkerDown) bool) int {
 // A live config the worker does not apply is sent again after LiveRetry; once the worker applies one, none is sent
 // (E1-22, E01-D011).
 func TestLiveApplied(t *testing.T) {
-	e := setup(t, nil)
+	e := setup(t)
 	e.cfg.LiveRetry = 300 * time.Millisecond
 	e.run()
 	isLive := func(m *workerv1.WorkerDown) bool { return m.GetLive() != nil }

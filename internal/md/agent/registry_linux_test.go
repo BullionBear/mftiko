@@ -9,13 +9,13 @@ import (
 	"testing"
 	"time"
 
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/platform/agent/latest"
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
 	"github.com/BullionBear/mftiko/internal/platform/artifact/artifacttest"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
@@ -167,7 +167,7 @@ func ackReason(t *testing.T, e *env) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	resp, err := e.root.Get(ctx, state.MDAckPrefix(testInst), clientv3.WithPrefix())
+	resp, err := e.root.Get(ctx, state.MDAckPrefix(testInst), kv.WithPrefix())
 	if err != nil {
 		t.Fatal(err)
 	}

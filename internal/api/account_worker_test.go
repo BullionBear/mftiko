@@ -28,7 +28,7 @@ type workerFix struct {
 func newWorkerFix(t *testing.T) *workerFix {
 	t.Helper()
 	reg := artifacttest.New(t)
-	f := &workerFix{accountFix: newAccountFix(t, startAccountsDB(t)), repo: reg.Addr() + "/desk/td"}
+	f := &workerFix{accountFix: newAccountFix(t), repo: reg.Addr() + "/desk/td"}
 	f.v1 = reg.Push(t, "desk/td", "v1", artifact.KindTDAccount, tinyELF(), nil)
 	f.v2 = reg.Push(t, "desk/td", "v2", artifact.KindTDAccount, append(tinyELF(), 0), nil)
 	reg.Push(t, "desk/md", "v1", artifact.KindMDConn, tinyELF(), nil)
@@ -68,7 +68,7 @@ func (f *workerFix) patch(t *testing.T, a apiv1.Account, fields string) apiv1.Ac
 	return f.send(t, http.MethodPut, fmt.Sprintf("/api/v1/accounts/%d", a.ApiId), fmt.Sprintf(`{"revision":%d%s}`, a.Revision, fields), http.StatusOK)
 }
 
-// A declared worker is on the account and in every etcd value written for it, whichever way the value came about: one
+// A declared worker is on the account and in every value written to the store for it, whichever way the value came about: one
 // that lost it would put the account back on the built-in worker without a word.
 func TestAccountWorker(t *testing.T) {
 	f := newWorkerFix(t)
@@ -86,14 +86,14 @@ func TestAccountWorker(t *testing.T) {
 		t.Helper()
 		w := f.stored(t, inst, a.ApiId).GetWorker()
 		if w.GetCode() != code || w.GetRepository() != f.repo || string(w.GetParams()) != params {
-			t.Fatalf("%s: etcd has %v", how, w)
+			t.Fatalf("%s: the store has %v", how, w)
 		}
 	}
 	key := state.AccountKey(inst, a.ApiId)
 	f.project(t, a.ApiId, inst)
 	check("session create", f.v1, params)
 
-	if _, err := f.env.servers["jp"].Client(t).Delete(t.Context(), key); err != nil {
+	if _, err := f.env.server.Client(t).Delete(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
 	f.srv.reconcileOnce(t.Context())
@@ -104,7 +104,7 @@ func TestAccountWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := f.stored(t, inst, a.ApiId).GetSealedCredentials()
-	if _, err := f.env.servers["jp"].Client(t).Put(t.Context(), state.PubkeyKey(inst), k.Public().String()); err != nil {
+	if _, err := f.env.server.Client(t).Put(t.Context(), state.PubkeyKey(inst), k.Public().String()); err != nil {
 		t.Fatal(err)
 	}
 	until(t, 15*time.Second, "the credentials sealed to the new key", func() error {
@@ -142,7 +142,7 @@ func TestAccountWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := f.env.get(t, "jp", key); string(got.Value) != string(want) {
+	if got := f.env.get(t, key); string(got.Value) != string(want) {
 		t.Fatalf("an account without a worker is %x, want %x", got.Value, want)
 	}
 }

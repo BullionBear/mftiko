@@ -27,8 +27,8 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 	"github.com/BullionBear/mftiko/internal/platform/state"
-	"github.com/BullionBear/mftiko/internal/platform/state/etcdtest"
 )
 
 // pollInterval is how often a condition is sampled. It is not the bound.
@@ -145,74 +145,53 @@ func hasEntry(view state.View, key, val string) bool {
 	return ok && string(e.Value) == val
 }
 
-func closedEndpoint(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-	return "http://" + addr
-}
-
 func offlineConfig(t *testing.T, log zerolog.Logger, cert, key string) Config {
 	t.Helper()
 	deploy := deployDoc(
-		map[string][]string{"tw": {closedEndpoint(t)}},
 		map[string]string{"controller": "tw", "md-tw-1": "tw"},
 		map[string]string{"md-tw-1": "md"},
 	)
 	conf := `{"listen": "127.0.0.1:0", "allow": ["*"]}`
 	return loadWithin(t, deploy, conf, Input{
-		EtcdPassword: "pw",
-		CookieKey:    "cookie-key",
-		AccountKeys:  testAccountKeys,
-		PostgresDSN:  "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
-		TLSCert:      cert,
-		TLSKey:       key,
+		CookieKey:   "cookie-key",
+		AccountKeys: testAccountKeys,
+		PostgresDSN: "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
+		TLSCert:     cert,
+		TLSKey:      key,
 		Mirror: state.MirrorOptions{
-			ProbeInterval: 100 * time.Millisecond,
-			MinBackoff:    20 * time.Millisecond,
-			MaxBackoff:    200 * time.Millisecond,
+			Poll:       100 * time.Millisecond,
+			MinBackoff: 20 * time.Millisecond,
+			MaxBackoff: 200 * time.Millisecond,
 		},
 		Log: log,
 	})
 }
 
-func applyAuth(t *testing.T, ctx context.Context, topo state.Topology, planes map[string]state.Plane, servers map[string]*etcdtest.Server) {
+func applyAuth(t *testing.T, topo state.Topology, planes map[string]state.Plane, server *kvtest.Server) {
 	t.Helper()
-	tables, err := state.AuthTables(topo, planes)
+	roles, err := state.StoreRoles(topo, planes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for region, srv := range servers {
-		if err := state.EnsureAuth(ctx, srv.Client(t), tables[region], etcdtest.Password); err != nil {
-			t.Fatalf("auth %s: %v", region, err)
-		}
-	}
+	server.Apply(t, roles)
 }
 
-func putKey(t *testing.T, ctx context.Context, srv *etcdtest.Server, key, val string) int64 {
+func putKey(t *testing.T, ctx context.Context, srv *kvtest.Server, key, val string) int64 {
 	t.Helper()
 	resp, err := srv.Client(t).Put(ctx, key, val)
 	if err != nil {
 		t.Fatalf("put %s: %v", key, err)
 	}
-	return resp.Header.Revision
+	return resp.Revision
 }
 
-// One mirror per cluster watches the whole keyspace. Cutting one region marks it
-// unavailable and leaves the process up; the other region still follows writes.
+// One mirror watches the whole keyspace. Cutting the store marks every region unavailable, keeps the copy and leaves the
+// process up; once it is back the mirror catches up with what was written meanwhile.
 func TestMirrorFollowsCutAndDrain(t *testing.T) {
 	ctx := t.Context()
-	servers := etcdtest.StartRegions(t, "tw", "jp")
-	proxy := etcdtest.NewProxy(t, servers["jp"])
+	server := shared.Take(t)
+	proxy := kvtest.NewProxy(t, server)
 	topo := state.Topology{
-		Regions: map[string]state.Region{
-			"tw": {Endpoints: servers["tw"].Endpoints()},
-			"jp": {Endpoints: proxy.Endpoints()},
-		},
 		Instances: map[string]string{
 			state.ControllerInstance: "tw",
 			"sts-tw-1":               "tw",
@@ -225,7 +204,7 @@ func TestMirrorFollowsCutAndDrain(t *testing.T) {
 		"td-tw-1":  state.PlaneTD,
 		"td-jp-1":  state.PlaneTD,
 	}
-	applyAuth(t, ctx, topo, planes, servers)
+	applyAuth(t, topo, planes, server)
 
 	buf := &lockedBuf{}
 	dep, err := json.Marshal(deployment{Topology: topo, Planes: planes})
@@ -242,14 +221,13 @@ func TestMirrorFollowsCutAndDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := Load(bytes.NewReader(dep), bytes.NewReader(conf), Input{
-		EtcdPassword: etcdtest.Password(state.UserAPI),
-		CookieKey:    "cookie-key",
-		AccountKeys:  testAccountKeys,
-		PostgresDSN:  "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
+		CookieKey:   "cookie-key",
+		AccountKeys: testAccountKeys,
+		PostgresDSN: proxy.DSN(server),
 		Mirror: state.MirrorOptions{
-			ProbeInterval: 100 * time.Millisecond,
-			MinBackoff:    20 * time.Millisecond,
-			MaxBackoff:    200 * time.Millisecond,
+			Poll:       100 * time.Millisecond,
+			MinBackoff: 20 * time.Millisecond,
+			MaxBackoff: 200 * time.Millisecond,
 		},
 		Log: zerolog.New(buf).Level(zerolog.InfoLevel),
 	})
@@ -257,137 +235,76 @@ func TestMirrorFollowsCutAndDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := startRunning(t, cfg, buf)
-
-	until(t, 30*time.Second, "both regions available", func() error {
-		if r.stopped() {
-			return errors.New("server exited")
-		}
-		code, raw := getJSON(t, "http://"+r.s.Addr()+"/readyz", nil)
-		var body readyJSON
-		if err := json.Unmarshal(raw, &body); err != nil {
-			return err
-		}
-		if code != http.StatusOK || !body.Regions["tw"].Available || !body.Regions["jp"].Available ||
-			len(body.UnavailableRegions) != 0 || !bytes.Contains(raw, []byte(`"unavailable_regions":[]`)) {
-			return fmt.Errorf("status %d %s", code, raw)
-		}
-		return nil
-	})
-	if len(r.s.clusters) != 2 {
-		t.Fatalf("%d clusters", len(r.s.clusters))
+	// ready waits for /readyz to give code with every region in the same state. The process stays up throughout.
+	ready := func(what string, code int, available bool, unavailable string) {
+		t.Helper()
+		until(t, 30*time.Second, what, func() error {
+			if r.stopped() {
+				return errors.New("server exited")
+			}
+			if c, raw := getJSON(t, "http://"+r.s.Addr()+"/healthz", nil); c != http.StatusOK || !bytes.Contains(raw, []byte(`"ok":true`)) {
+				return fmt.Errorf("healthz %d %s", c, raw)
+			}
+			var body readyJSON
+			c, raw := getJSON(t, "http://"+r.s.Addr()+"/readyz", &body)
+			if c != code || body.Regions["tw"].Available != available || body.Regions["jp"].Available != available ||
+				!bytes.Contains(raw, []byte(`"unavailable_regions":`+unavailable)) {
+				return fmt.Errorf("status %d %s", c, raw)
+			}
+			return nil
+		})
+	}
+	ready("the store is available", http.StatusOK, true, `[]`)
+	if m := r.s.mirror.Load(); m.Prefix() != keyPrefix {
+		t.Fatalf("mirror of %q", m.Prefix())
 	}
 
 	spec := state.SessionSpecKey("sts-tw-1", "abc123")
 	acct := state.AccountKey("td-tw-1", 7)
 	jpKey := state.AccountKey("td-jp-1", 9)
-	putKey(t, ctx, servers["tw"], spec, "spec-a")
-	putKey(t, ctx, servers["tw"], acct, "acct-a")
-	putKey(t, ctx, servers["jp"], jpKey, "jp-old")
-	until(t, 10*time.Second, "one mirror sees both prefixes, and jp sees its key", func() error {
-		for _, c := range r.s.clusters {
-			m := c.mirror.Load()
-			if m == nil || m.Prefix() != keyPrefix {
-				return fmt.Errorf("%s prefix", c.name)
+	putKey(t, ctx, server, spec, "spec-a")
+	putKey(t, ctx, server, acct, "acct-a")
+	putKey(t, ctx, server, jpKey, "jp-old")
+	has := func(what string, want map[string]string, gone ...string) {
+		t.Helper()
+		until(t, 20*time.Second, what, func() error {
+			view, ok := r.s.snapshot()
+			if !ok {
+				return errors.New("not synced")
 			}
-		}
-		tw, ok := r.s.snapshot("tw")
-		if !ok || !hasEntry(tw, spec, "spec-a") || !hasEntry(tw, acct, "acct-a") {
-			return fmt.Errorf("tw synced %v entries %d", ok, len(tw.Entries))
-		}
-		jp, ok := r.s.snapshot("jp")
-		if !ok || !hasEntry(jp, jpKey, "jp-old") {
-			return fmt.Errorf("jp synced %v", ok)
-		}
-		return nil
-	})
-
-	if _, err := servers["tw"].Client(t).Delete(ctx, spec); err != nil {
+			for key, val := range want {
+				if !hasEntry(view, key, val) {
+					return fmt.Errorf("%s is not in the copy", key)
+				}
+			}
+			for _, key := range gone {
+				if hasKey(view, key) {
+					return fmt.Errorf("%s is still in the copy", key)
+				}
+			}
+			return nil
+		})
+	}
+	has("one mirror sees every prefix", map[string]string{spec: "spec-a", acct: "acct-a", jpKey: "jp-old"})
+	if _, err := server.Client(t).Delete(ctx, spec); err != nil {
 		t.Fatal(err)
 	}
-	until(t, 10*time.Second, "the delete leaves the other prefix", func() error {
-		tw, _ := r.s.snapshot("tw")
-		if _, ok := tw.Entries[spec]; ok {
-			return errors.New("deleted key still present")
-		}
-		if !hasEntry(tw, acct, "acct-a") {
-			return errors.New("account key disappeared")
-		}
-		return nil
-	})
+	has("the delete leaves the rest", map[string]string{acct: "acct-a", jpKey: "jp-old"}, spec)
 
 	proxy.Cut()
-	if jp, ok := r.s.snapshot("jp"); !ok || !hasEntry(jp, jpKey, "jp-old") {
-		t.Fatal("jp copy was dropped at the cut")
+	ready("every region is unavailable", http.StatusServiceUnavailable, false, `["jp","tw"]`)
+	if view, ok := r.s.snapshot(); !ok || !hasEntry(view, jpKey, "jp-old") {
+		t.Fatal("the copy was dropped at the cut")
 	}
-	until(t, 15*time.Second, "jp unavailable, tw still ready, process up", func() error {
-		if r.stopped() {
-			return errors.New("server exited")
-		}
-		code, raw := getJSON(t, "http://"+r.s.Addr()+"/healthz", nil)
-		if code != http.StatusOK || !bytes.Contains(raw, []byte(`"ok":true`)) {
-			return fmt.Errorf("healthz %d %s", code, raw)
-		}
-		var body readyJSON
-		code, raw = getJSON(t, "http://"+r.s.Addr()+"/readyz", &body)
-		if code != http.StatusOK || !body.Regions["tw"].Available || body.Regions["jp"].Available {
-			return fmt.Errorf("readyz %d %s", code, raw)
-		}
-		if !slices.Equal(body.UnavailableRegions, []string{"jp"}) {
-			return fmt.Errorf("unavailable %v", body.UnavailableRegions)
-		}
-		jp, ok := r.s.snapshot("jp")
-		if !ok || !hasEntry(jp, jpKey, "jp-old") {
-			return fmt.Errorf("jp copy lost synced %v", ok)
-		}
-		return nil
-	})
-
-	spec2 := state.SessionSpecKey("sts-tw-1", "def456")
-	putKey(t, ctx, servers["tw"], spec2, "spec-b")
-	until(t, 10*time.Second, "tw follows a write while jp is cut", func() error {
-		view, ok := r.s.snapshot("tw")
-		if !ok || !hasEntry(view, spec2, "spec-b") {
-			return errors.New("new tw key not in the copy")
-		}
-		return nil
-	})
 	jpNew := state.AccountKey("td-jp-1", 8)
-	putKey(t, ctx, servers["jp"], jpNew, "jp-new")
+	putKey(t, ctx, server, jpNew, "jp-new")
 
 	proxy.Restore()
-	until(t, 20*time.Second, "jp available again and caught up", func() error {
-		if r.stopped() {
-			return errors.New("server exited")
-		}
-		var body readyJSON
-		code, raw := getJSON(t, "http://"+r.s.Addr()+"/readyz", &body)
-		if code != http.StatusOK || !body.Regions["tw"].Available || !body.Regions["jp"].Available ||
-			len(body.UnavailableRegions) != 0 {
-			return fmt.Errorf("readyz %d %s", code, raw)
-		}
-		jp, ok := r.s.snapshot("jp")
-		if !ok || !hasEntry(jp, jpNew, "jp-new") || !hasEntry(jp, jpKey, "jp-old") {
-			return fmt.Errorf("jp synced %v", ok)
-		}
-		return nil
-	})
+	ready("the store is back", http.StatusOK, true, `[]`)
+	has("the mirror caught up", map[string]string{jpNew: "jp-new", jpKey: "jp-old"})
 
 	r.s.draining.Store(true)
-	until(t, 5*time.Second, "readiness 503 while the listener still serves", func() error {
-		if r.stopped() {
-			return errors.New("server exited")
-		}
-		code, raw := getJSON(t, "http://"+r.s.Addr()+"/healthz", nil)
-		if code != http.StatusOK || !bytes.Contains(raw, []byte(`"ok":true`)) {
-			return fmt.Errorf("healthz %d %s", code, raw)
-		}
-		var body readyJSON
-		code, raw = getJSON(t, "http://"+r.s.Addr()+"/readyz", &body)
-		if code != http.StatusServiceUnavailable || !body.Regions["tw"].Available || !body.Regions["jp"].Available {
-			return fmt.Errorf("readyz %d %s", code, raw)
-		}
-		return nil
-	})
+	ready("readiness is 503 while the listener still serves", http.StatusServiceUnavailable, true, `[]`)
 }
 
 func TestPlaintextStaysUp(t *testing.T) {
@@ -410,7 +327,7 @@ func TestPlaintextStaysUp(t *testing.T) {
 		if r.stopped() {
 			return errors.New("exited")
 		}
-		if strings.Count(buf.String(), "mirror dial") < 1 {
+		if strings.Count(buf.String(), "mirror") < 1 {
 			return errors.New("waiting for the dial to fail")
 		}
 		var ready readyJSON

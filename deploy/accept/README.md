@@ -22,7 +22,7 @@ E4 的驗收（#6；E4-09 BinanceUM、E4-10 Binance 現貨、E4-11 Bybit／OKX�
 make accept-up        # 等於 deploy/accept/accept.sh up
 ```
 
-`up` 會依序：建 Linux binary、`mftiko-nats-dev` 產生 NATS 憑證、起 etcd／NATS／PostgreSQL、套 migration（`mftiko-migrate up`，從空資料庫開始，紀錄在 `schema_migrations`；不再讀 `accept_migrations`。已經被舊的 `accept.sh` 套過的開發庫要先依 [docs/operations.md](../../docs/operations.md) 補記 0001–0005）、`setup`（etcd 的角色與使用者，與部署相同的 RBAC，然後開 auth）、`creds`（觀察端用的、可收發所有 subject 的 NATS 使用者；SYM 不用它，用 `mftiko-nats-dev` 發的 `creds/sym-dev.creds`，E12-D079）、啟動 `mftiko-sym`，最後要 SYM 立刻刷新並印出商品。可以重跑。
+`up` 會依序：建 Linux binary、`mftiko-nats-dev` 產生 NATS 憑證、起 PostgreSQL／NATS／registry、套 migration（`mftiko-migrate up`，從空資料庫開始，紀錄在 `schema_migrations`；不再讀 `accept_migrations`。已經被舊的 `accept.sh` 套過的開發庫要先依 [docs/operations.md](../../docs/operations.md) 補記 0001–0005）、`mftiko-store roles -apply`（照 `deployment.json` 建每個行程在 Postgres 的角色與權限，與部署相同；密碼在 `data/work/pg/`）、`creds`（觀察端用的、可收發所有 subject 的 NATS 使用者；SYM 不用它，用 `mftiko-nats-dev` 發的 `creds/sym-dev.creds`，E12-D079）、啟動 `mftiko-sym`，最後要 SYM 立刻刷新並印出商品。可以重跑。
 
 `up` 也會用 `mftiko-pack` 把剛建好的 `mftiko-md-conn`、`mftiko-td-account` 推到 compose 裡的 registry，tag 是 `latest`（`registry:5000/bullionbear/mftiko-md-conn`、`…/mftiko-td-account`）。md-agent、td-agent 跟正式環境一樣以 `-registry` 從 `latest` 拉（E12-02），不用 `-conn`、`-account`；artifact 解在 `/var/md/data`、`/var/td/data` 底下，worker 的執行檔是 `…/artifacts/<digest>/rootfs/bin/worker`。`conns`、`td conns` 以 worker 環境裡的 `MFTIKO_PLANE` 找進程，不看執行檔名稱。改了 conn 或 account 的程式碼就重跑 `up`：新的 `latest` 只影響之後 spawn 的 worker，跑著的不換（P9）。
 
@@ -138,7 +138,7 @@ E6 的驗收（#8；E6-12 BinanceUM，E6-13、E6-14 補 Bybit、OKX）。用同�
 
 ```sh
 A=deploy/accept/accept.sh
-$A td-up                                     # TD instance（td1）的 etcd 使用者與 topology、seal key
+$A td-up                                     # TD instance（td1）的 seal key
 docker compose -f deploy/accept/compose.yaml exec -T runner sh -c \
   '/mftiko/mftiko-td-accept account -instance td1 -api-id 1 -kind BinanceUM -seal-key /work/td-seal.key < /work/binanceum.creds.json'
 $A td mode -creds /work/binanceum.creds.json # {"dualSidePosition":false}
@@ -293,7 +293,7 @@ $A e2e-up
 
 `e2e-up` 先做 `up`（會重建 runner，裡面的行程都會停掉），再依序：`make web`；`mftiko-pack` 把 `examples/strategies/hello` 與 `examples/strategies/chatter` 推到 compose 裡的 registry（`registry:5000/strategies/hello:accept`、`registry:5000/strategies/chatter:accept`）；`td-up`；`mftiko-api-accept setup`；接著啟動還沒在跑的 md-agent、td-agent、controller、`sts1`、`sts2` 與 API 副本 a、b。可以重跑。
 
-`setup` 的部署（`data/work/e2e/deployment.json`）有兩個 region：`accept`（etcd）放 controller、`dev`（MD）、`td1`（TD）、`sts1`；`accept2`（etcd2）只放 `sts2`。兩個 cluster 的 etcd 使用者與角色都照 `state.AuthTables`，然後開 auth。同一個目錄裡還有兩個副本的 API 設定（`api-a.json` 在 :8080、`api-b.json` 在 :8081，只差 port）、token（`token`）、cookie 金鑰、帳號金鑰（`account-keys`，E21-D020），以及 session log 的 token（`log-token`）與它的 SHA-256（`log-token.sha256`）。保留期設成 1 分鐘，`unavailable_after` 5 秒。
+部署是 `deployment.json`，有兩個 region：`accept` 放 controller、`dev`（MD）、`td1`（TD）、`sts1`；`accept2` 只放 `sts2`。控制平面只有一個 Postgres（E25-D001）。`setup` 寫在 `data/work/e2e/`：兩個副本的 API 設定（`api-a.json` 在 :8080、`api-b.json` 在 :8081，只差 port）、token（`token`）、cookie 金鑰、帳號金鑰（`account-keys`，E21-D020），以及 session log 的 token（`log-token`）與它的 SHA-256（`log-token.sha256`）。保留期設成 1 分鐘，`unavailable_after` 5 秒。
 
 session log（E14）：兩個副本帶 `-log-token /work/e2e/log-token`。`sts1`、`sts2` 共用 runner 的網路，log 端點分別聽 `127.0.0.1:7442`、`127.0.0.1:7443`，`-log-advertise` 相同，只拿到 `log-token.sha256`。兩者的 worker 輸出都設成 64 KiB 輪替、保留 3 份（`-log-max-bytes 65536 -log-keep 3`），`cli logs` 才看得到輪替。
 
@@ -307,7 +307,7 @@ session log（E14）：兩個副本帶 `-log-token /work/e2e/log-token`。`sts1`
 $A e2e-all
 ```
 
-依序跑下面每一條（含「CLI」一節），遇到失敗就停。controller 與 etcd2 的停止、啟動由 `e2e-all` 處理。
+依序跑下面每一條（含「CLI」一節），遇到失敗就停。controller 與 Postgres 的停止、啟動由 `e2e-all` 處理。
 
 ## 主流程
 
@@ -316,7 +316,7 @@ $A e2e main
 ```
 
 1. `GET /auth/me`、`/account-kinds`（BinanceUM 是 supported）。
-2. `POST /accounts` 建 BinanceUM 帳號。建立 session 時 API 以 etcd `/td/td1/pubkey` 的公鑰封裝憑證；這把公鑰由 td-agent 發布，不在 API 設定裡。
+2. `POST /accounts` 建 BinanceUM 帳號。建立 session 時 API 以控制平面 `/td/td1/pubkey` 的公鑰封裝憑證；這把公鑰由 td-agent 發布，不在 API 設定裡。
 3. 確認 `hello` 有 `accept` 這個 tag，`POST /sessions` 部署到 `sts1`：feed `orderbook_delta.BinanceUM_Perp_BTCUSDT`（`dev`），帳號以 algo_id 1 綁定，params 讓 hello 在最佳買價下方 2000 掛一張 0.002 的買單。
 4. 等到 `phase` 是 `running`，feed 與帳號的依賴都是 `ready`，provider 分別是 `dev` 與 `td1`（「TD 帳號 READY」）。
 5. `logs` 的主機就是 runner，stdout、stderr 在那裡，檔案 0640、目錄 0750。等到 stderr 出現 hello 的 `OnRecon` 與那張單的 `ORDER_STATUS_CANCELLED`：MD、TD、STS 整條路徑都通了。
@@ -350,17 +350,17 @@ $A e2e absent resume
 
 `create`：兩個副本都回報 `controller_absent`，API 仍然寫得進 spec；另一個副本讀到它，`controller_absent` 為 true，沒有 assignment、沒有 status。`resume`：controller 回來之後 `controller_absent` 變回 false，同一個 session 被指派、`running`，再結束、刪除。
 
-一個 region 斷線：
+Postgres 斷線：
 
 ```sh
-$A e2e region before
-docker compose -f deploy/accept/compose.yaml stop etcd2
-$A e2e region down
-docker compose -f deploy/accept/compose.yaml start etcd2
-$A e2e region up
+$A e2e store before
+docker compose -f deploy/accept/compose.yaml stop postgres
+$A e2e store down
+docker compose -f deploy/accept/compose.yaml up -d --wait postgres
+$A e2e store up
 ```
 
-`before`：`sts2` 上跑一個 session。`down`：兩個副本的 `/readyz` 仍是 200，`unavailable_regions` 是 `[accept2]`，session 列表也一樣；那個 session 回 503 `region_unavailable`，在 `sts2` 建立也是；在 `sts1` 建立照常、跑到 `running`、結束、刪除。`up`：`unavailable_regions` 清空，`sts2` 的 session 仍是 `running`，結束、刪除。斷線若久到 sts2 的選舉 session 過期，sts2 會退出（E13-D015），用 `$A sts-agent sts2` 再啟動（`e2e-all` 會做）。
+`before`：`sts2` 上跑一個 session。`down`：兩個副本都還在，`/readyz` 是 503，`unavailable_regions` 是兩個 region，session 列表也一樣；那個 session 與任何建立都回 503 `region_unavailable`；worker 照跑。這一步不比對 `audit`：稽核表在同一個 Postgres 裡，斷線時寫不進去。`up`：`unavailable_regions` 清空，session 仍是 `running`，結束、刪除。斷線若久到 lease 過期，controller 與 agent 會退出（E13-D015），要再啟動（`e2e-all` 會做）。
 
 ## CLI（E11-09）
 
@@ -369,9 +369,9 @@ $A e2e cli main
 $A e2e cli faults
 $A e2e cli inputs
 $A e2e cli logs
-$A e2e cli region before   # 之後照「一個 region 斷線」停 etcd2
-$A e2e cli region down     # 再啟動 etcd2
-$A e2e cli region up
+$A e2e cli store before   # 之後照「Postgres 斷線」停 postgres
+$A e2e cli store down     # 再啟動 postgres
+$A e2e cli store up
 ```
 
 同樣的流程，唯一的 client 換成 `mftiko` CLI（E11-D038）。`mftiko-api-accept cli` 在 runner 裡開一個 reverse proxy 接到副本 a，CLI 的 context 指到 proxy。CLI 送出的每一個請求（分頁、SSE、重試）都由 proxy 記下 `X-Request-Id`，最後照樣和 `audit` 逐一比對。每次執行都用新的 `HOME`，先 `mftiko login`（token 從 stdin），之後不設 `MFTIKO_TOKEN`。token 或憑證出現在 CLI 的任何輸出裡就失敗。

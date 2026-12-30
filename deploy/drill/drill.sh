@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Drives the E12-12 testnet drill (#385) on two real hosts over ssh; README.md is the record.
 #
-# Host A is the home region (jp): etcd, NATS, Postgres, the registry, SYM, the API, the controller and
-# the md, td and sts agents. Host B is the remote region (jp2): etcd and an sts agent. Both already run
+# Host A is the home region (jp): Postgres, NATS, the registry, SYM, the API, the controller and
+# the md, td and sts agents. Host B is the remote region (jp2): an sts agent. Both already run
 # other services, so everything here has its own port and container, and network cuts are iptables
 # rules matched on the mftiko users' UIDs (E12-D075).
 #
@@ -12,8 +12,7 @@
 #                                creds/sym.creds, TAG the installed release whose tools it runs
 #   drill.sh status              units, NRestarts, readyz, metrics, shim and worker PIDs
 #   drill.sh orders SINCE        each drill session's orders since SINCE (RFC 3339) and its longest gap
-#   drill.sh cut WHAT | uncut    network cuts: etcd-md, etcd-sts-b, nats-md, nats-sts-b, exchange-td, ctl-jp2,
-#                                registry-sts
+#   drill.sh cut WHAT | uncut    network cuts: pg-md, pg-sts-b, nats-md, nats-sts-b, exchange-td, registry-sts
 #   drill.sh session API_ID      create both drill sessions (sessions/*.yaml) and wait until they run
 #   drill.sh sweep API_ID        end the drill sessions, then cancel every order their algos left behind
 #   drill.sh a|b CMD...          run CMD on host A or B as root
@@ -116,10 +115,6 @@ EOF
 deployment() {
 	cat <<EOF
 {
-  "regions": {
-    "jp":  {"endpoints": ["http://$A_IP:2379"]},
-    "jp2": {"endpoints": ["http://$B_IP:2379"]}
-  },
   "instances": {"controller": "jp", "md-jp-1": "jp", "td-jp-1": "jp", "sts-jp-1": "jp", "sts-jp2-1": "jp2"},
   "planes": {"md-jp-1": "md", "td-jp-1": "td", "sts-jp-1": "sts", "sts-jp2-1": "sts"}
 }
@@ -128,7 +123,7 @@ EOF
 
 # configure writes every /etc/mftiko/<service>/ file (E12-D004) on both hosts. NATS is the layout
 # mftiko-nats-dev wrote to NATSDIR, plus a SYM user. Secrets are made on host A and never printed:
-# etcd passwords by mftiko-etcd-roles -apply, the seal key by mftiko-seal, the API token, cookie key
+# the Postgres roles' passwords by mftiko-store roles -apply, the seal key by mftiko-seal, the API token, cookie key
 # and account keys here. Host B gets only sts-jp2-1's files. Running it again keeps every secret that exists.
 configure() {
 	local natsdir=$1 rel=/opt/mftiko/releases/$2/bin
@@ -144,13 +139,19 @@ acct=\$(sed -n 's/.*"account": "\(A[A-Z0-9]*\)".*/\1/p' nats/manifest.json)
 dir() { install -d -o root -g "\$2" -m 0750 /etc/mftiko/\$1; }
 pub() { install -o root -g "\$3" -m 0640 "\$1" /etc/mftiko/\$2/\$(basename "\$1"); }
 sec() { install -o "\$3" -g "\$3" -m 0600 "\$1" /etc/mftiko/\$2/\$4; }
-pw() { cat /etc/mftiko/etcd/\$1; }
+owner() { echo "postgres://mftiko:\$(cat pg-password)@\$1:$PG_PORT/mftiko?sslmode=disable"; }
+role() { echo "postgres://\$1:\$(cat /etc/mftiko/pg/\$1)@$A_IP:$PG_PORT/mftiko?sslmode=disable"; }
 
-# deployment JSON and etcd users (E12-D049): -apply adds md-jp-1 and td-jp-1, keeps the rest.
+# deployment JSON, tables, and the role of every instance and the controller (E25-D009). A role that exists keeps its
+# password.
 dir controller mftiko-controller
 cp /etc/mftiko/controller/deployment.json /root/e12-12/deployment.before.json 2>/dev/null || true
 install -o root -g mftiko-controller -m 0640 deployment.json /etc/mftiko/controller/deployment.json
-$rel/mftiko-etcd-roles -in deployment.json -apply -secrets /etc/mftiko/etcd | grep -v '^#.*not in the table' || true
+install -d -m 0700 /etc/mftiko/pg
+export DATABASE_URL="\$(owner 127.0.0.1)"
+$rel/mftiko-migrate up
+$rel/mftiko-store roles -in deployment.json -apply -secrets /etc/mftiko/pg
+echo "MFTIKO_POSTGRES_DSN=\$(role controller)" >/etc/mftiko/controller/env
 
 # NATS: the generated config, on this host's private address and its own ports.
 install -m 0644 nats/operator.jwt /etc/nats/operator.jwt
@@ -176,7 +177,7 @@ pub rest.json td-agent mftiko-td
 sec nats/creds/md-md-jp-1.creds md-agent mftiko-md nats.creds
 sec nats/keys/md-source-md-jp-1.nk md-agent mftiko-md source-signing.nk
 cat >/etc/mftiko/md-agent/env <<ENV
-MFTIKO_ETCD_PASSWORD=\$(pw md-jp-1)
+MFTIKO_POSTGRES_DSN=\$(role md-jp-1)
 MFTIKO_INSTANCE=md-jp-1
 MFTIKO_REGISTRY=\$reg
 MFTIKO_PLAIN_HTTP=true
@@ -194,7 +195,7 @@ sec nats/keys/mftiko-signing.nk td-agent mftiko-td nats-signing.nk
 test -s /etc/mftiko/td-agent/seal.key || $rel/mftiko-seal keygen -key /etc/mftiko/td-agent/seal.key >/dev/null
 chown mftiko-td:mftiko-td /etc/mftiko/td-agent/seal.key && chmod 0600 /etc/mftiko/td-agent/seal.key
 cat >/etc/mftiko/td-agent/env <<ENV
-MFTIKO_ETCD_PASSWORD=\$(pw td-jp-1)
+MFTIKO_POSTGRES_DSN=\$(role td-jp-1)
 MFTIKO_INSTANCE=td-jp-1
 MFTIKO_REGISTRY=\$reg
 MFTIKO_PLAIN_HTTP=true
@@ -207,7 +208,7 @@ ENV
 
 sec nats/keys/mftiko-signing.nk sts-agent mftiko-sts nats-signing.nk
 cat >/etc/mftiko/sts-agent/env <<ENV
-MFTIKO_ETCD_PASSWORD=\$(pw sts-jp-1)
+MFTIKO_POSTGRES_DSN=\$(role sts-jp-1)
 MFTIKO_INSTANCE=sts-jp-1
 MFTIKO_PLAIN_HTTP_HOSTS=\$reg
 MFTIKO_REGISTRY_CREDS=
@@ -215,8 +216,6 @@ MFTIKO_STS_DATA_REPOSITORY=\$reg/data/drill
 NATS_URL=\$nats
 MFTIKO_NATS_ACCOUNT=\$acct
 ENV
-
-grep -q '^MFTIKO_ETCD_PASSWORD=' /etc/mftiko/controller/env
 
 test -s api-token || openssl rand -hex 32 >api-token
 test -s cookie-key || openssl rand -hex 32 >cookie-key
@@ -233,9 +232,8 @@ cat >/root/e12-12/api.json <<JSON
 }
 JSON
 install -o root -g mftiko-api -m 0640 /root/e12-12/api.json /etc/mftiko/api/api.json
-dsn="postgres://mftiko:\$(cat pg-password)@127.0.0.1:$PG_PORT/mftiko?sslmode=disable"
+dsn=\$DATABASE_URL
 cat >/etc/mftiko/api/env <<ENV
-MFTIKO_ETCD_PASSWORD=\$(pw api)
 MFTIKO_COOKIE_KEY=\$(cat cookie-key)
 MFTIKO_ACCOUNT_KEYS=\$(cat account-keys)
 MFTIKO_POSTGRES_DSN=\$dsn
@@ -257,7 +255,7 @@ rm -rf b && install -d b/sts-agent
 cp deployment.json b/sts-agent/topology.json
 cp nats/keys/mftiko-signing.nk b/sts-agent/nats-signing.nk
 cat >b/sts-agent/env <<ENV
-MFTIKO_ETCD_PASSWORD=\$(pw sts-jp2-1)
+MFTIKO_POSTGRES_DSN=\$(role sts-jp2-1)
 MFTIKO_INSTANCE=sts-jp2-1
 MFTIKO_PLAIN_HTTP_HOSTS=\$reg
 MFTIKO_REGISTRY_CREDS=
@@ -265,7 +263,7 @@ MFTIKO_STS_DATA_REPOSITORY=\$reg/data/drill
 NATS_URL=\$nats
 MFTIKO_NATS_ACCOUNT=\$acct
 ENV
-echo "DATABASE_URL=postgres://mftiko:\$(cat pg-password)@$A_IP:$PG_PORT/mftiko?sslmode=disable" >b/release.env
+echo "DATABASE_URL=\$(owner $A_IP)" >b/release.env
 tar -C b -czf b.tgz . && rm -rf b
 echo "host A: /etc/mftiko configured"
 EOF
@@ -313,17 +311,16 @@ orders() {
 rule() { echo "iptables -I OUTPUT -m owner --uid-owner $1 $2 -m comment --comment mftiko-drill -j REJECT --reject-with tcp-reset"; }
 cut() {
 	case ${1:-} in
-	etcd-md) a "$(rule mftiko-md "-p tcp -d $A_IP --dport 2379")" ;;
-	etcd-sts-b) b "$(rule mftiko-sts "-p tcp -d $B_IP --dport 2379")" ;;
+	# Docker DNATs host A's own connections to a published port before filter OUTPUT sees them: match
+	# the original destination there.
+	pg-md) a "$(rule mftiko-md "-p tcp -m conntrack --ctorigdst $A_IP --ctorigdstport $PG_PORT")" ;;
+	pg-sts-b) b "$(rule mftiko-sts "-p tcp -d $A_IP --dport $PG_PORT")" ;;
 	nats-md) a "$(rule mftiko-md "-p tcp -d $A_IP --dport $NATS_PORT")" ;;
 	nats-sts-b) b "$(rule mftiko-sts "-p tcp -d $A_IP --dport $NATS_PORT")" ;;
 	exchange-td) a "$(rule mftiko-td "-p tcp ! -d 100.64.0.0/10 --dport 443")" ;;
-	ctl-jp2) a "$(rule mftiko-controller "-p tcp -d $B_IP --dport 2379")" ;;
-	# Docker DNATs host A's own connections to a published port before filter OUTPUT sees them: match
-	# the original destination there.
 	registry-sts) a "$(rule mftiko-sts "-p tcp -m conntrack --ctorigdst $A_IP --ctorigdstport $REG_PORT")" &&
 		b "$(rule mftiko-sts "-p tcp -d $A_IP --dport $REG_PORT")" ;;
-	*) echo "drill.sh: cut etcd-md|etcd-sts-b|nats-md|nats-sts-b|exchange-td|ctl-jp2|registry-sts" >&2 && return 1 ;;
+	*) echo "drill.sh: cut pg-md|pg-sts-b|nats-md|nats-sts-b|exchange-td|registry-sts" >&2 && return 1 ;;
 	esac
 	echo "cut $1 at $(date -u +%FT%TZ)"
 }

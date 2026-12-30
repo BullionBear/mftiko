@@ -7,12 +7,12 @@ import (
 	"io"
 	"net/http"
 
-	"go.etcd.io/etcd/api/v3/mvccpb"
-	clientv3 "go.etcd.io/etcd/client/v3"
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/state"
 )
 
@@ -20,7 +20,8 @@ import (
 // retries and does not name a count. This is the same bound as one id allocation, not a new limit.
 const endAttempts = idAttempts
 
-// CreateSession validates the body, writes session_records, then create-only writes the spec (E10-D031, E10-D068).
+// CreateSession validates the body and creates the session, or answers with the one its Idempotency-Key already made
+// (E10-D031, E10-D068).
 func (s *Server) CreateSession(w http.ResponseWriter, r *http.Request, params apiv1.CreateSessionParams) {
 	key := ""
 	if params.IdempotencyKey != nil {
@@ -54,57 +55,44 @@ func (s *Server) CreateSession(w http.ResponseWriter, r *http.Request, params ap
 		s.writeSessionProblem(w, err)
 		return
 	}
-	if key != "" {
-		row, err := s.idempotencyRow(r.Context(), key)
-		if err != nil {
-			s.writeSessionProblem(w, err)
-			return
-		}
-		if row != nil {
-			if !specContentEqual(row.Spec, raw) {
-				s.writeSessionProblem(w, errIdempotencyConflict)
-				return
-			}
-			// The replay is this session, so its own algos are not an overlap (E10-D012, E10-D068).
-			rev, stored, err := s.finishReplay(r.Context(), row)
+	for look := 0; ; look++ {
+		if key != "" {
+			row, err := s.idempotencyRow(r.Context(), key)
 			if err != nil {
 				s.writeSessionProblem(w, err)
 				return
 			}
-			s.writeCreated(w, row.STS, row.SessionID, stored, rev, row)
+			if row != nil {
+				// The replay is this session, so its own algos are not an overlap (E10-D012, E10-D068).
+				cur, err := s.replay(r.Context(), row, raw)
+				if err != nil {
+					s.writeSessionProblem(w, err)
+					return
+				}
+				s.writeCreated(w, row, cur.Value, cur.ModRevision)
+				return
+			}
+		}
+		rec, err := s.createSession(r.Context(), req.StsInstance, spec, actorName(r), key)
+		if errors.Is(err, errKeyTaken) && look == 0 {
+			continue // another request with the key was faster: it made the row that this one looks for again
+		}
+		if err != nil {
+			s.writeSessionProblem(w, err)
 			return
 		}
-	}
-	views, err := s.availableViews(req.StsInstance)
-	if err != nil {
-		s.writeSessionProblem(w, err)
+		s.writeCreated(w, rec, rec.Spec, *rec.CreateRevision)
 		return
 	}
-	if err := algoOverlap(views, spec, ""); err != nil {
-		s.writeSessionProblem(w, err)
-		return
-	}
-	// Replicas are sealed and projected before the pending row and the spec (E21-D005).
-	// A missing public key returns before either write (E21-D051).
-	if err := s.ensureSessionReplicas(r.Context(), spec); err != nil {
-		s.writeSessionProblem(w, err)
-		return
-	}
-	id, rev, stored, rec, err := s.allocateSession(r.Context(), req.StsInstance, raw, actorName(r), key)
-	if err != nil {
-		s.writeSessionProblem(w, err)
-		return
-	}
-	s.writeCreated(w, req.StsInstance, id, stored, rev, rec)
 }
 
-func (s *Server) writeCreated(w http.ResponseWriter, sts, id string, spec []byte, rev int64, rec *sessionRecord) {
-	sess, err := s.sessionView(sts, id, spec, rev, rec)
+func (s *Server) writeCreated(w http.ResponseWriter, rec *sessionRecord, spec []byte, rev int64) {
+	sess, err := s.sessionView(rec.STS, rec.SessionID, spec, rev, rec)
 	if err != nil {
 		s.writeSessionProblem(w, err)
 		return
 	}
-	w.Header().Set("Location", "/api/v1/sessions/"+id)
+	w.Header().Set("Location", "/api/v1/sessions/"+rec.SessionID)
 	writeJSON(w, http.StatusCreated, sess)
 }
 
@@ -116,342 +104,188 @@ func actorName(r *http.Request) string {
 	return st.actor.name
 }
 
-// allocateSession inserts the pending row before the etcd create (E10-D031). A lost etcd call leaves the row.
-// A create that lands and then fails to mark the row still returns 201: the row exists, and reconcile promotes it.
-func (s *Server) allocateSession(ctx context.Context, sts string, spec []byte, actor, key string) (string, int64, []byte, *sessionRecord, error) {
-	views, err := s.availableViews(sts)
+// createSession allocates a session_id and creates the session under it, in one transaction: its record, the accounts it
+// trades on their TD instances, and its spec (E10-D031, E21-D005, E25-D017). One that fails leaves none of them.
+//
+// The store must be available (E10-D014), or it is errRegionUnavailable before any write: the mirror is what the check of
+// the ids and the algos reads. An id is taken while any key names it (state.SessionOf): its spec, and also a status, demand
+// or ack left without one, such as a status the STS put back after W5 deleted the spec.
+func (s *Server) createSession(ctx context.Context, sts string, spec *sessionv1.SessionSpec, actor, key string) (*sessionRecord, error) {
+	if s.cfg.Planes[sts] != state.PlaneSTS {
+		return nil, fmt.Errorf("api: %q is not an STS instance", sts)
+	}
+	raw, err := proto.Marshal(spec)
 	if err != nil {
-		return "", 0, nil, nil, err
+		return nil, err
 	}
-	open, err := s.openSessionIDs(ctx)
+	view, err := s.availableView()
 	if err != nil {
-		return "", 0, nil, nil, err
+		return nil, err
 	}
-	taken := sessionIDs(views)
-	for id := range open {
-		taken[id] = struct{}{}
+	if err := algoOverlap(view, spec, ""); err != nil {
+		return nil, err
 	}
-	sha := digestSpec(spec)
+	places, err := s.accountPlaces(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	rec := &sessionRecord{
+		STS: sts, Spec: raw, SHA: digestSpec(raw), State: recCreated, Desired: desRunning,
+		CreatedBy: ptrOrNil(actor), IdempotencyKey: ptrOrNil(key), CreatedAt: s.now().UTC(),
+	}
+	taken := sessionIDs(view)
 	src := s.ids()
-	w := s.cl.APIWriter()
-	var rev int64
-	var stored []byte
-	var rec sessionRecord
-	id, err := allocate(idAttempts,
+	_, err = allocate(idAttempts,
 		func() (string, error) { return newSessionID(src) },
-		func(id string) bool {
-			_, ok := taken[id]
-			return ok
-		},
+		func(id string) bool { _, ok := taken[id]; return ok },
 		func(id string) error {
-			row, ierr := s.insertPending(ctx, id, sts, spec, sha, actor, key)
-			if ierr != nil {
-				rec = row
-				return ierr
-			}
-			rec = row
-			if err := s.fireHook("before-etcd"); err != nil {
-				return err
-			}
-			got, cerr := create(ctx, w, state.SessionSpecKey(sts, id), spec)
-			if errors.Is(cerr, errConflict) {
-				kv, gerr := getKV(ctx, w, state.SessionSpecKey(sts, id))
-				if gerr != nil {
-					return gerr
+			rec.SessionID = id
+			return s.inTx(ctx, func(tx pgx.Tx, w txner) error {
+				if err := s.insertRecord(ctx, tx, rec); err != nil {
+					return err
 				}
-				if kv != nil && specContentEqual(kv.Value, spec) {
-					if merr := s.markCreated(ctx, &rec, kv.CreateRevision, kv.Value); merr != nil {
-						s.logDB(merr, id, sts, "mark session created")
-					}
-					rev = kv.ModRevision
-					stored = append([]byte(nil), kv.Value...)
-					return nil
+				ops, err := s.placeAccounts(ctx, tx, places)
+				if err != nil {
+					return err
 				}
-				if derr := s.deletePending(ctx, rec.ID); derr != nil {
-					s.logDB(derr, id, sts, "delete pending session")
+				spec := state.SessionSpecKey(sts, id)
+				resp, err := txn(ctx, w, []kv.Cmp{kv.Compare(kv.CreateRevision(spec), "=", 0)},
+					append(ops, kv.OpPut(spec, string(raw))), nil)
+				if err != nil {
+					return err
 				}
-				taken[id] = struct{}{}
-				return errConflict
-			}
-			if cerr != nil {
-				return cerr
-			}
-			if err := s.fireHook("after-etcd"); err != nil {
-				return err
-			}
-			if merr := s.markCreated(ctx, &rec, got, spec); merr != nil {
-				s.logDB(merr, id, sts, "mark session created")
-			}
-			rev = got
-			stored = append([]byte(nil), spec...)
-			return nil
+				if !resp.Succeeded {
+					return fmt.Errorf("%w: %s exists", errConflict, spec)
+				}
+				return s.setCreateRevision(ctx, tx, rec, resp.Revision)
+			})
 		})
-	if errors.Is(err, errIdempotentReplay) {
-		rev, stored, err = s.finishReplay(ctx, &rec)
-		if err != nil {
-			return "", 0, nil, nil, err
-		}
-		return rec.SessionID, rev, stored, &rec, nil
-	}
 	if err != nil {
-		return "", 0, nil, nil, err
+		return nil, err
 	}
-	return id, rev, stored, &rec, nil
+	return rec, nil
 }
 
-// finishReplay completes the row an Idempotency-Key already names (E10-D068). A closed row, or a created
-// row whose spec is gone, is 409: create has no 404, and the key must not open a second session.
-func (s *Server) finishReplay(ctx context.Context, row *sessionRecord) (int64, []byte, error) {
-	if row.State == recClosed {
-		return 0, nil, errIdempotencyConflict
-	}
-	if _, err := s.availableViews(row.STS); err != nil {
-		return 0, nil, err
-	}
-	w := s.cl.APIWriter()
-	key := state.SessionSpecKey(row.STS, row.SessionID)
-	kv, err := getKV(ctx, w, key)
-	if err != nil {
-		return 0, nil, err
-	}
-	if kv != nil {
-		if !specContentEqual(kv.Value, row.Spec) {
-			return 0, nil, errIdempotencyConflict
-		}
-		if merr := s.markCreated(ctx, row, kv.CreateRevision, kv.Value); merr != nil {
-			s.logDB(merr, row.SessionID, row.STS, "mark session created")
-		}
-		return kv.ModRevision, append([]byte(nil), kv.Value...), nil
-	}
-	if row.State == recCreated {
-		return 0, nil, errIdempotencyConflict
-	}
-	if err := s.fireHook("before-etcd"); err != nil {
-		return 0, nil, err
-	}
-	rev, err := create(ctx, w, key, row.Spec)
-	if errors.Is(err, errConflict) {
-		kv, gerr := getKV(ctx, w, key)
-		if gerr != nil {
-			return 0, nil, gerr
-		}
-		if kv == nil || !specContentEqual(kv.Value, row.Spec) {
-			return 0, nil, errIdempotencyConflict
-		}
-		if merr := s.markCreated(ctx, row, kv.CreateRevision, kv.Value); merr != nil {
-			s.logDB(merr, row.SessionID, row.STS, "mark session created")
-		}
-		return kv.ModRevision, append([]byte(nil), kv.Value...), nil
-	}
-	if err != nil {
-		return 0, nil, err
-	}
-	if err := s.fireHook("after-etcd"); err != nil {
-		return 0, nil, err
-	}
-	if merr := s.markCreated(ctx, row, rev, row.Spec); merr != nil {
-		s.logDB(merr, row.SessionID, row.STS, "mark session created")
-	}
-	return rev, append([]byte(nil), row.Spec...), nil
-}
-
-func (s *Server) fireHook(step string) error {
-	if s.hook == nil {
+func ptrOrNil(s string) *string {
+	if s == "" {
 		return nil
 	}
-	return s.hook(step)
+	return &s
 }
 
-// EndSession CAS-es desired_state to ended, then updates the row (E10-D031, E13-D003). The etcd write is the
-// success: a later Postgres error is logged and the response is still 200. A spec with no row is the
-// same, and reconcile does not insert one (E10-D072).
+// replay is the spec of the session that an Idempotency-Key already made, as it is now (E10-D068). A key that was used for
+// something else, or whose session is gone, is 409: create has no 404, and the key must not open a second session.
+func (s *Server) replay(ctx context.Context, row *sessionRecord, raw []byte) (*kv.KeyValue, error) {
+	if !specContentEqual(row.Spec, raw) || row.State != recCreated || row.CreateRevision == nil {
+		return nil, errIdempotencyConflict
+	}
+	cur, err := s.readKey(ctx, state.SessionSpecKey(row.STS, row.SessionID))
+	if err != nil {
+		return nil, err
+	}
+	if cur == nil || cur.CreateRevision != *row.CreateRevision {
+		return nil, errIdempotencyConflict
+	}
+	return cur, nil
+}
+
+// EndSession sets desired_state to ended, in the spec and in the record (E10-D031, E13-D003). A session that was asked
+// to end already is 200 again. A spec without a record, which the API did not write, is ended too, and logged (E10-D072).
 func (s *Server) EndSession(w http.ResponseWriter, r *http.Request, id apiv1.SessionID) {
 	ctx := r.Context()
-	sessionID := string(id)
-	rows, err := s.recordsForSession(ctx, sessionID)
-	if err != nil && !errors.Is(err, errStorage) {
+	sts, err := s.homeOf(ctx, string(id))
+	if err != nil {
 		s.writeSessionProblem(w, err)
 		return
 	}
-	sts := ""
-	if err == nil {
-		if row := preferredRow(rows); row != nil {
-			sts = row.STS
-		}
+	rec, spec, rev, err := s.endSession(ctx, sts, string(id))
+	if err != nil {
+		s.writeSessionProblem(w, err)
+		return
 	}
-	if sts == "" {
-		found, ferr := s.findSpec(sessionID)
-		if ferr != nil {
-			s.writeSessionProblem(w, ferr)
-			return
-		}
-		sts = found
+	sess, err := s.sessionView(sts, string(id), spec, rev, rec)
+	if err != nil {
+		s.writeSessionProblem(w, err)
+		return
 	}
-	var createRev int64
-	var ended []byte
-	key := state.SessionSpecKey(sts, sessionID)
-	rev, err := update(ctx, s.cl.APIWriter(), key, endAttempts, func(cur *mvccpb.KeyValue) ([]byte, bool, error) {
+	writeJSON(w, http.StatusOK, detailFrom(sess, s.freshness(s.read())))
+}
+
+// endSession returns the session's record, or nil, and its spec with the spec's revision.
+func (s *Server) endSession(ctx context.Context, sts, id string) (rec *sessionRecord, spec []byte, rev int64, err error) {
+	key := state.SessionSpecKey(sts, id)
+	for range endAttempts {
+		cur, err := s.readKey(ctx, key)
+		if err != nil {
+			return nil, nil, 0, err
+		}
 		if cur == nil {
-			return nil, false, errNotFound
+			return nil, nil, 0, errNotFound
 		}
-		createRev = cur.CreateRevision
-		var spec sessionv1.SessionSpec
-		if uerr := proto.Unmarshal(cur.Value, &spec); uerr != nil {
-			return nil, false, uerr
+		var next sessionv1.SessionSpec
+		if err := proto.Unmarshal(cur.Value, &next); err != nil {
+			return nil, nil, 0, err
 		}
-		if spec.DesiredState == sessionv1.DesiredState_DESIRED_STATE_ENDED {
-			ended = append([]byte(nil), cur.Value...)
-			return nil, false, nil
+		if next.DesiredState == sessionv1.DesiredState_DESIRED_STATE_ENDED {
+			rec, err := s.recordOf(ctx, id, cur.CreateRevision)
+			return rec, cur.Value, cur.ModRevision, err
 		}
-		spec.DesiredState = sessionv1.DesiredState_DESIRED_STATE_ENDED
-		next, merr := proto.Marshal(&spec)
-		if merr != nil {
-			return nil, false, merr
+		next.DesiredState = sessionv1.DesiredState_DESIRED_STATE_ENDED
+		if spec, err = proto.Marshal(&next); err != nil {
+			return nil, nil, 0, err
 		}
-		ended = next
-		return next, true, nil
-	})
-	if err != nil {
-		s.writeSessionProblem(w, err)
-		return
+		err = s.inTx(ctx, func(tx pgx.Tx, w txner) error {
+			if rec, err = s.endRecord(ctx, tx, id, cur.CreateRevision, spec); err != nil {
+				return err
+			}
+			rev, err = casPut(ctx, w, key, spec, cur.ModRevision)
+			return err
+		})
+		if errors.Is(err, errConflict) {
+			continue
+		}
+		if err == nil && rec == nil {
+			s.noteMissing(id, sts, "session was ended without a record")
+		}
+		return rec, spec, rev, err
 	}
-	s.recordEnd(ctx, sessionID, sts, createRev, ended)
-	rec, _ := s.rowForView(ctx, sessionID, createRev, ended)
-	sess, err := s.sessionView(sts, sessionID, ended, rev, rec)
-	if err != nil {
-		s.writeSessionProblem(w, err)
-		return
+	return nil, nil, 0, fmt.Errorf("%w: %s kept changing", errConflict, key)
+}
+
+// homeOf is the STS instance a session is on: its record says it as soon as it exists, and the mirror may be a moment
+// behind. A session without a record is looked for in the mirror.
+func (s *Server) homeOf(ctx context.Context, id string) (string, error) {
+	rows, err := s.recordsWhere(ctx, `session_id = $1 AND state = 'created'`, id)
+	if err == nil && len(rows) == 1 { // session_records_open_session_id
+		return rows[0].STS, nil
 	}
-	views, unavail := s.regionViews()
-	writeJSON(w, http.StatusOK, detailFrom(sess, s.freshness(views, unavail)))
+	if err != nil && s.available() {
+		return "", err
+	}
+	return s.findSpec(id)
 }
 
 func (s *Server) findSpec(id string) (string, error) {
-	now := s.now()
+	rd := s.read()
+	if !rd.ok {
+		return "", fmt.Errorf("%w: session %s", errRegionUnavailable, id)
+	}
 	var hits []string
-	down := false
-	for _, c := range s.clusters {
-		view, contact, synced := c.observe()
-		if !(regionSnap{synced: synced, contact: contact}).available(now, s.cfg.UnavailableAfter) {
-			down = true
+	for key := range rd.view.Entries {
+		plane, inst, err := state.Owner(key)
+		if err != nil || plane != state.PlaneSTS || key != state.SessionSpecKey(inst, id) {
 			continue
 		}
-		for key := range view.Entries {
-			plane, inst, err := state.Owner(key)
-			if err != nil || plane != state.PlaneSTS || key != state.SessionSpecKey(inst, id) {
-				continue
-			}
-			hits = append(hits, inst)
-		}
+		hits = append(hits, inst)
 	}
 	switch len(hits) {
 	case 1:
 		return hits[0], nil
 	case 0:
-		if down {
-			return "", fmt.Errorf("%w: session %s", errRegionUnavailable, id)
-		}
 		return "", errNotFound
 	default:
 		return "", fmt.Errorf("api: session %s is in more than one STS instance", id)
 	}
-}
-
-func preferredRow(rows []sessionRecord) *sessionRecord {
-	best := -1
-	rank := func(state string) int {
-		switch state {
-		case recCreated:
-			return 3
-		case recPending:
-			return 2
-		case recAbandoned:
-			return 1
-		default:
-			return 0
-		}
-	}
-	for i := range rows {
-		r := rank(rows[i].State)
-		if r == 0 {
-			continue
-		}
-		if best < 0 || r > rank(rows[best].State) || (r == rank(rows[best].State) && rows[i].CreatedAt.After(rows[best].CreatedAt)) {
-			best = i
-		}
-	}
-	if best < 0 {
-		return nil
-	}
-	return &rows[best]
-}
-
-func (s *Server) recordEnd(ctx context.Context, sessionID, sts string, createRev int64, spec []byte) {
-	rows, err := s.recordsForSession(ctx, sessionID)
-	if err != nil {
-		s.logDB(err, sessionID, sts, "session end could not update session_records")
-		return
-	}
-	row := pairRecord(rows, sessionID, createRev, spec)
-	if row == nil {
-		s.warnMissing(sessionID, sts)
-		return
-	}
-	if specContentEqual(row.Spec, spec) {
-		if err := s.markCreated(ctx, row, createRev, spec); err != nil {
-			s.logDB(err, sessionID, sts, "session end could not update session_records")
-		}
-		return
-	}
-	s.warnHash(sessionID, sts)
-	ended := s.now().UTC()
-	if err := s.syncDesired(ctx, *row, desEnded, endReasonSpec, &ended); err != nil {
-		s.logDB(err, sessionID, sts, "session end could not update session_records")
-	}
-}
-
-func pairRecord(rows []sessionRecord, sessionID string, createRev int64, spec []byte) *sessionRecord {
-	for i := range rows {
-		r := &rows[i]
-		if r.SessionID == sessionID && r.CreateRevision != nil && *r.CreateRevision == createRev {
-			return r
-		}
-	}
-	best := -1
-	for i := range rows {
-		r := &rows[i]
-		if r.SessionID != sessionID || r.CreateRevision != nil || !specContentEqual(r.Spec, spec) {
-			continue
-		}
-		if best < 0 || adoptBetter(r, &rows[best]) {
-			best = i
-		}
-	}
-	if best < 0 {
-		return nil
-	}
-	return &rows[best]
-}
-
-func (s *Server) rowForView(ctx context.Context, sessionID string, createRev int64, spec []byte) (*sessionRecord, error) {
-	rows, err := s.recordsForSession(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	return pairRecord(rows, sessionID, createRev, spec), nil
-}
-
-func getKV(ctx context.Context, w txner, key string) (*mvccpb.KeyValue, error) {
-	resp, err := txn(ctx, w, nil, []clientv3.Op{clientv3.OpGet(key)}, nil)
-	if err != nil {
-		return nil, err
-	}
-	kv := firstKV(resp, 0)
-	if kv == nil {
-		return nil, nil
-	}
-	// The txn response owns these bytes. Clone keeps a copy the caller can use after it returns.
-	return proto.Clone(kv).(*mvccpb.KeyValue), nil
 }
 
 func (s *Server) writeSessionProblem(w http.ResponseWriter, err error) {
@@ -475,7 +309,7 @@ func (s *Server) writeSessionProblem(w http.ResponseWriter, err error) {
 		writeProblem(w, http.StatusInternalServerError, apiv1.ErrorCodeInternal, "Internal Server Error", "internal error", nil)
 	case errors.Is(err, errAlgoOverlap):
 		writeProblem(w, http.StatusConflict, apiv1.ErrorCodeAlgoOverlap, "Conflict", "algo_id overlaps another session", nil)
-	case errors.Is(err, errIdempotencyConflict), errors.Is(err, errConflict):
+	case errors.Is(err, errIdempotencyConflict), errors.Is(err, errKeyTaken), errors.Is(err, errConflict):
 		writeProblem(w, http.StatusConflict, apiv1.ErrorCodeConflict, "Conflict", "the request conflicts with existing state", nil)
 	default:
 		s.log.Error().Err(err).Msg("session")

@@ -13,7 +13,7 @@
 //
 // Feeds that share a channel take one budget slot and stay on one connection. A new channel
 // goes on the (venue, route) connection that has room and the smallest n. n+1 opens only when
-// every lower n is full. The placement is written to etcd before the plan is pushed
+// every lower n is full. The placement is written to the store before the plan is pushed
 // (E01-D010) and reused after a restart. Nothing is consolidated back onto a lower n.
 //
 // When the owner set hits zero the feed stays on the worker for linger (default 5s, E09-D005), then

@@ -9,30 +9,32 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nkeys"
-	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
 	statev1 "github.com/BullionBear/mftiko/contract/gen/mftiko/state/v1"
 	"github.com/BullionBear/mftiko/internal/platform/agent/latest"
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
+	"github.com/BullionBear/mftiko/internal/platform/kv"
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 	"github.com/BullionBear/mftiko/internal/platform/state"
+	"github.com/BullionBear/mftiko/migrations"
 )
 
 // TestAdopt is the E12-D021 acceptance: three agent units under real systemd,
-// with etcd, NATS, and the registry from deploy/accept. It skips unless
+// with PostgreSQL, NATS, and the registry from deploy/accept. It skips unless
 // MFTIKO_SYSTEMD_ADOPT=1. With that set, a machine whose PID 1 is not systemd
 // fails the test instead of skipping.
 //
@@ -71,7 +73,7 @@ func TestAdopt(t *testing.T) {
 	}
 
 	binDir := t.TempDir()
-	phase("build binaries and start etcd, nats, registry")
+	phase("build binaries and start postgres, nats, registry")
 	errc := make(chan error, 2)
 	go func() { errc <- buildBins(root, binDir) }()
 	go func() { errc <- composeUp(root) }()
@@ -84,10 +86,8 @@ func TestAdopt(t *testing.T) {
 	if len(fails) != 0 {
 		t.Fatal(strings.Join(fails, "\n"))
 	}
-	if !poll(2*time.Minute, func() bool {
-		return httpUp("http://127.0.0.1:5000/v2/") && httpUp("http://127.0.0.1:2379/health")
-	}) {
-		t.Fatal("registry or etcd did not answer on 127.0.0.1")
+	if !poll(2*time.Minute, func() bool { return httpUp("http://127.0.0.1:5000/v2/") }) {
+		t.Fatal("registry did not answer on 127.0.0.1")
 	}
 
 	phase("pack and push fake workers")
@@ -112,8 +112,8 @@ func TestAdopt(t *testing.T) {
 	pushImage(t, tdImg, "127.0.0.1:5000/"+latest.RepoTDAccount)
 	pushImage(t, stImg, "127.0.0.1:5000/strategies/fake")
 
-	phase("enable etcd auth and write demand")
-	cli := enableAuth(t)
+	phase("migrate, make the roles and write demand")
+	cli := openStore(t)
 	defer cli.Close()
 	sealPath := writeDemand(t, cli, stImg.Digest)
 
@@ -178,9 +178,8 @@ var agents = []agent{
 
 const (
 	shimExe   = "/opt/mftiko/current/bin/mftiko-shim"
-	etcdURL   = "http://127.0.0.1:2379"
+	ownerDSN  = "postgres://mftiko@127.0.0.1:5432/mftiko?sslmode=disable"
 	agentPass = "test-token-a"
-	rootPass  = "accept"
 	sessionID = "a1b2c3"
 	mdFeed    = "mark_price.BinanceUM_Perp_BTCUSDT"
 )
@@ -498,61 +497,44 @@ func contains(pids []int, pid int) bool {
 	return false
 }
 
-func enableAuth(t *testing.T) *clientv3.Client {
+// openStore makes the store of an empty database ready for the agents, and connects to it as its owner.
+func openStore(t *testing.T) *kv.Client {
 	t.Helper()
-	plain, err := clientv3.New(clientv3.Config{Endpoints: []string{etcdURL}, DialTimeout: 5 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	_, err = plain.UserAdd(ctx, "root", rootPass)
-	if err == nil {
-		_, err = plain.UserGrantRole(ctx, "root", "root")
-	}
-	if err == nil {
-		_, err = plain.AuthEnable(ctx)
-	}
-	cancel()
-	plain.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := clientv3.New(clientv3.Config{
-		Endpoints: []string{etcdURL}, DialTimeout: 5 * time.Second,
-		Username: "root", Password: rootPass,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel = context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	topo := testTopo()
-	tables, err := state.AuthTables(topo, map[string]state.Plane{
+	if _, err := migrations.Up(ctx, ownerDSN); err != nil {
+		t.Fatal(err)
+	}
+	roles, err := state.StoreRoles(testTopo(), map[string]state.Plane{
 		"md1": state.PlaneMD, "td1": state.PlaneTD, "sts1": state.PlaneSTS,
 	})
 	if err != nil {
-		root.Close()
 		t.Fatal(err)
 	}
-	if err := state.EnsureAuth(ctx, root, tables["home"], func(string) string { return agentPass }); err != nil {
-		root.Close()
+	conn, err := pgx.Connect(ctx, ownerDSN)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return root
+	defer conn.Close(ctx)
+	if _, err := kv.ApplyRoles(ctx, conn, roles, func(string) (string, error) { return agentPass, nil }); err != nil {
+		t.Fatal(err)
+	}
+	cli, err := kv.Open(ownerDSN, kv.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cli
 }
 
 func testTopo() state.Topology {
 	return state.Topology{
-		Regions: map[string]state.Region{
-			"home": {Endpoints: []string{etcdURL}},
-		},
 		Instances: map[string]string{
 			"md1": "home", "td1": "home", "sts1": "home", state.ControllerInstance: "home",
 		},
 	}
 }
 
-func writeDemand(t *testing.T, cli *clientv3.Client, strategyDigest string) string {
+func writeDemand(t *testing.T, cli *kv.Client, strategyDigest string) string {
 	t.Helper()
 	put := func(key string, m proto.Message) {
 		t.Helper()
@@ -671,9 +653,15 @@ func installHost(t *testing.T, repo, sealPath string) {
 	must(t, ctx, "", rootCmd("systemctl", "daemon-reload")...)
 }
 
+// storeDSN is the store as role.
+func storeDSN(role string) string {
+	u := url.URL{Scheme: "postgres", User: url.UserPassword(role, agentPass), Host: "127.0.0.1:5432", Path: "/mftiko", RawQuery: "sslmode=disable"}
+	return u.String()
+}
+
 func envText(a agent, accountPub string) string {
 	lines := []string{
-		"MFTIKO_ETCD_PASSWORD=" + agentPass,
+		"MFTIKO_POSTGRES_DSN=" + storeDSN(a.inst),
 		"MFTIKO_INSTANCE=" + a.inst,
 		"NATS_URL=nats://127.0.0.1:4222",
 	}
@@ -729,7 +717,7 @@ func composeUp(root string) error {
 		"-f", "deploy/accept/compose.yaml",
 		"-f", "deploy/systemd/accept-ports.yaml",
 		"-p", "mftiko-systemd-adopt",
-		"up", "-d", "--wait", "etcd", "nats", "registry")
+		"up", "-d", "--wait", "postgres", "nats", "registry")
 	return err
 }
 
@@ -924,8 +912,7 @@ func TestParseShow(t *testing.T) {
 	}
 }
 
-// TestUnitKeys locks the unit files to E12-D016–E12-D020, and the etcd snapshot unit and timer to E12-D054. It does
-// not need systemd.
+// TestUnitKeys locks the unit files to E12-D016–E12-D020. It does not need systemd.
 func TestUnitKeys(t *testing.T) {
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
@@ -952,7 +939,6 @@ func TestUnitKeys(t *testing.T) {
 		got[name] = secs
 	}
 	want := []string{
-		"etcd.service",
 		"mftiko-api.service",
 		"mftiko-controller.service",
 		"mftiko-latency-exporter.service",
@@ -962,10 +948,8 @@ func TestUnitKeys(t *testing.T) {
 		"mftiko-td-agent.service",
 		"nats.service",
 	}
-	// Oneshot units started by a timer: not long-running, so the restart policy below is not theirs.
-	oneshot := []string{"mftiko-etcd-backup.service"}
-	if strings.Join(sorted(names), ",") != strings.Join(sorted(append(slices.Clone(want), oneshot...)), ",") {
-		t.Fatalf("units %v, want %v and %v", sorted(names), want, oneshot)
+	if strings.Join(sorted(names), ",") != strings.Join(want, ",") {
+		t.Fatalf("units %v, want %v", sorted(names), want)
 	}
 	agents := map[string]string{
 		"mftiko-md-agent.service":  "mftiko/md-agent",
@@ -1025,19 +1009,6 @@ func TestUnitKeys(t *testing.T) {
 			}
 		}
 	}
-	etcd := got["etcd.service"]
-	if v, _ := lookup(etcd, "[Service]", "User"); v != "etcd" {
-		t.Fatalf("etcd User=%q", v)
-	}
-	if v, _ := lookup(etcd, "[Service]", "ExecStart"); v != "/usr/bin/etcd" {
-		t.Fatalf("etcd ExecStart=%q", v)
-	}
-	if v, _ := lookup(etcd, "[Service]", "StateDirectory"); v != "etcd" {
-		t.Fatalf("etcd StateDirectory=%q", v)
-	}
-	if v, _ := lookup(etcd, "[Service]", "Environment"); !strings.Contains(v, "ETCD_DATA_DIR=/var/lib/etcd") {
-		t.Fatalf("etcd Environment=%q", v)
-	}
 	nats := got["nats.service"]
 	if v, _ := lookup(nats, "[Service]", "User"); v != "nats" {
 		t.Fatalf("nats User=%q", v)
@@ -1071,37 +1042,6 @@ func TestUnitKeys(t *testing.T) {
 	} {
 		if !containsStr(latExec, want) {
 			t.Fatalf("mftiko-latency-exporter ExecStart has no %s: %v", want, latExec)
-		}
-	}
-
-	backup := got["mftiko-etcd-backup.service"]
-	if v, _ := lookup(backup, "[Service]", "Type"); v != "oneshot" {
-		t.Fatalf("mftiko-etcd-backup Type=%q", v)
-	}
-	for _, key := range []string{"Restart", "User"} { // root reads /etc/mftiko/etcd (E12-D050)
-		if hasKey(backup, key) {
-			t.Fatalf("mftiko-etcd-backup sets %s", key)
-		}
-	}
-	exec := fields(lookupMust(t, backup, "mftiko-etcd-backup.service", "ExecStart"))
-	for _, want := range []string{"/opt/mftiko/current/bin/mftiko-etcd-backup", "/etc/mftiko/etcd", "/var/backups/mftiko/etcd"} {
-		if !containsStr(exec, want) {
-			t.Fatalf("mftiko-etcd-backup ExecStart has no %s: %v", want, exec)
-		}
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "mftiko-etcd-backup.timer"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	timer, err := parseUnit(string(b))
-	if err != nil {
-		t.Fatalf("mftiko-etcd-backup.timer: %v", err)
-	}
-	for _, kv := range []struct{ sec, k, v string }{
-		{"[Timer]", "OnCalendar", "hourly"}, {"[Timer]", "Persistent", "true"}, {"[Install]", "WantedBy", "timers.target"},
-	} {
-		if v, _ := lookup(timer, kv.sec, kv.k); v != kv.v {
-			t.Fatalf("mftiko-etcd-backup.timer %s=%q, want %s", kv.k, v, kv.v)
 		}
 	}
 }

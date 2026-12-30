@@ -1,0 +1,15 @@
+{
+  "instances": {
+    "controller": "accept",
+    "dev": "accept",
+    "td1": "accept",
+    "sts1": "accept",
+    "sts2": "accept2"
+  },
+  "planes": {
+    "dev": "md",
+    "td1": "td",
+    "sts1": "sts",
+    "sts2": "sts"
+  }
+}

@@ -17,12 +17,15 @@ import (
 
 // Defaults of Config. Zero selects them (E13-D018, E13-D010).
 const (
-	// DefaultStaleAfter is how old a region's LastContact may be before the
-	// view marks the region stale (E13-D006, W9). It matches the agent's default.
+	// DefaultStaleAfter is how old the mirror's LastContact may be before the
+	// view is stale (E13-D006, W9). It matches the agent's default.
 	DefaultStaleAfter = 15 * time.Second
 	// DefaultResync is how often the reconcile loop runs with nothing else
 	// waking it (E13-D010). A mirror change does not wait for it (E13-D019).
 	DefaultResync = 60 * time.Second
+	// staleRetry is how soon a round follows one that found the store unsynced or stale: hearing from the store again
+	// changes no key, so the mirror does not signal it.
+	staleRetry = time.Second
 )
 
 // Stats counts the reconcile loop.
@@ -33,61 +36,42 @@ type Stats struct {
 	DecodeFailures int // key versions that failed to decode, each counted once
 }
 
-// intake watches one mirror per instance and publishes the global view.
+// intake mirrors the whole keyspace and publishes the view.
 type intake struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	term   *state.Term
-	cl     *state.Clusters
+	st     *state.Store
 	log    zerolog.Logger
 	now    func() time.Time
 	opt    state.MirrorOptions
-	planes map[string]controller.Placement
+	planes map[string]string // the plane of every instance except the controller (E13-D017, E13-D027)
 	// derive runs after each snapshot. The bool is the election round or a
 	// resync tick (E13-D010): orphan removal runs only then. The time is the next
 	// deps deadline, or zero when nothing is waiting (E13-D031). Nil until Start
 	// wires it, which is before the loop starts.
 	derive func(controller.View, bool) time.Time
 
-	staleAfter    time.Duration
-	staleByRegion map[string]time.Duration // positive entries override staleAfter (E12-D046)
-	resync        time.Duration
-	regions       []string
-	byRegion      map[string][]*watched
-	// retired watches /mftiko/v1/retired/ in each region. It is not in byRegion:
-	// writable waits on instance mirrors only, so an unsynced retirement mirror
-	// does not stall demands (E12-D034). An unsynced mirror contributes no names,
-	// which is the behavior of a cluster that has no retirement key.
-	retired map[string]*watched
+	staleAfter time.Duration
+	resync     time.Duration
+	mirror     atomic.Pointer[state.Mirror]
 
 	dirty atomic.Bool
 	wake  chan struct{}
 
 	wg sync.WaitGroup
 
-	mu         sync.Mutex
-	view       controller.View
-	stats      Stats
-	logged     map[string]int64                  // undecodable key -> mod revision last warned
-	drifted    map[string]int64                  // session ref -> spec revision last warned (E13-D022)
-	issued     map[string]int64                  // session demand key -> issued_at_ns this term already wrote (E13-D002)
-	posted     map[string]*statev1.SessionDemand // session demand key -> last value this term posted (E13-D037)
-	prevStale  map[string]bool
-	minBackoff time.Duration
-	maxBackoff time.Duration
+	mu      sync.Mutex
+	view    controller.View
+	stats   Stats
+	logged  map[string]int64                  // undecodable key -> mod revision last warned
+	drifted map[string]int64                  // session ref -> spec revision last warned (E13-D022)
+	issued  map[string]int64                  // session demand key -> issued_at_ns this term already wrote (E13-D002)
+	posted  map[string]*statev1.SessionDemand // session demand key -> last value this term posted (E13-D037)
+	noted   bool                              // the store's staleness has been logged
 }
 
-type watched struct {
-	plane  state.Plane
-	name   string
-	region string
-	prefix string
-
-	mirror atomic.Pointer[state.Mirror]
-	synced atomic.Bool
-}
-
-func newIntake(parent context.Context, term *state.Term, cl *state.Clusters, cfg Config, now func() time.Time, log zerolog.Logger) *intake {
+func newIntake(parent context.Context, term *state.Term, st *state.Store, cfg Config, now func() time.Time, log zerolog.Logger) *intake {
 	if cfg.StaleAfter == 0 {
 		cfg.StaleAfter = DefaultStaleAfter
 	}
@@ -95,105 +79,38 @@ func newIntake(parent context.Context, term *state.Term, cl *state.Clusters, cfg
 		cfg.Resync = DefaultResync
 	}
 	ctx, cancel := context.WithCancel(parent)
-	opt := cfg.Mirror
 	in := &intake{
-		ctx: ctx, cancel: cancel, term: term, cl: cl, log: log, now: now, opt: opt,
-		staleAfter: cfg.StaleAfter, staleByRegion: maps.Clone(cfg.StaleByRegion), resync: cfg.Resync,
-		regions:   slices.Sorted(maps.Keys(cfg.Topology.Regions)),
-		byRegion:  map[string][]*watched{},
-		retired:   map[string]*watched{},
-		wake:      make(chan struct{}, 1),
-		logged:    map[string]int64{},
-		drifted:   map[string]int64{},
-		issued:    map[string]int64{},
-		posted:    map[string]*statev1.SessionDemand{},
-		prevStale: map[string]bool{},
-		planes:    placements(cfg),
-		view: controller.View{
-			Regions: map[string]controller.Region{}, Sessions: map[string]controller.Session{},
-			Demands: map[string]controller.Demand{}, Acks: map[string]controller.Ack{},
-			Workers: map[string]controller.Worker{}, Agents: map[string]controller.Agent{},
-		},
+		ctx: ctx, cancel: cancel, term: term, st: st, log: log, now: now, opt: cfg.Mirror,
+		staleAfter: cfg.StaleAfter, resync: cfg.Resync,
+		wake:    make(chan struct{}, 1),
+		logged:  map[string]int64{},
+		drifted: map[string]int64{},
+		issued:  map[string]int64{},
+		posted:  map[string]*statev1.SessionDemand{},
+		planes:  map[string]string{},
+		view:    controller.Assemble(nil),
+	}
+	in.view.Stale = true
+	for name, p := range cfg.Planes {
+		in.planes[name] = string(p)
 	}
 	if in.opt.Log == nil {
 		in.opt.Log = &in.log
 	}
-	in.minBackoff = in.opt.MinBackoff
-	if in.minBackoff == 0 {
-		in.minBackoff = state.DefaultMirrorMinBackoff
-	}
-	in.maxBackoff = in.opt.MaxBackoff
-	if in.maxBackoff == 0 {
-		in.maxBackoff = state.DefaultMirrorMaxBackoff
-	}
-	if in.maxBackoff < in.minBackoff {
-		in.maxBackoff = in.minBackoff
-	}
-	for _, name := range slices.Sorted(maps.Keys(cfg.Topology.Instances)) {
-		if name == state.ControllerInstance {
-			continue
-		}
-		w := &watched{
-			plane: cfg.Planes[name], name: name, region: cfg.Topology.Instances[name],
-		}
-		w.prefix = instancePrefix(w.plane, name)
-		in.byRegion[w.region] = append(in.byRegion[w.region], w)
-	}
-	for _, region := range in.regions {
-		in.retired[region] = &watched{name: "retired", region: region, prefix: state.RetiredPrefix}
-	}
 	return in
 }
 
-// placements is the deployment's plane and region of every instance except
-// the controller (E13-D017, E13-D027).
-func placements(cfg Config) map[string]controller.Placement {
-	out := make(map[string]controller.Placement, len(cfg.Topology.Instances))
-	for name, region := range cfg.Topology.Instances {
-		if name == state.ControllerInstance {
-			continue
-		}
-		out[name] = controller.Placement{Plane: string(cfg.Planes[name]), Region: region}
-	}
-	return out
-}
-
-// start runs the mirrors and the reconcile loop. derive must already be set.
+// start runs the mirror and the reconcile loop. derive must already be set.
 func (in *intake) start() {
-	in.wg.Add(1)
+	in.wg.Add(2)
 	go in.loop()
-	for _, ws := range in.byRegion {
-		for _, w := range ws {
-			in.wg.Add(1)
-			go in.runMirror(w)
-		}
-	}
-	for _, region := range in.regions {
-		in.wg.Add(1)
-		go in.runMirror(in.retired[region])
-	}
+	go in.runMirror()
 }
 
-// stop ends the mirrors and the reconcile loop and waits until they return.
+// stop ends the mirror and the reconcile loop and waits until they return.
 func (in *intake) stop() {
 	in.cancel()
 	in.wg.Wait()
-}
-
-// writable reports whether a write to region may be attempted. A region with
-// no instances has nothing unread to protect. Any other region waits until
-// every instance mirror has finished its first list (E13-D018).
-func (in *intake) writable(region string) bool {
-	ws := in.byRegion[region]
-	if len(ws) == 0 {
-		return true
-	}
-	for _, w := range ws {
-		if !w.synced.Load() {
-			return false
-		}
-	}
-	return true
 }
 
 func (c *Controller) View() controller.View {
@@ -290,25 +207,11 @@ func (in *intake) stopped() bool {
 }
 
 func (in *intake) reconcile(full bool) time.Time {
-	var snaps []controller.Snapshot
-	var fails []failure
-	for _, name := range in.regions {
-		for _, w := range in.byRegion[name] {
-			view, contact, synced := w.observe()
-			body, bad := classify(w.plane, w.name, view.Entries)
-			body.Plane = string(w.plane)
-			body.Instance = w.name
-			body.Region = w.region
-			body.Rev = view.Rev
-			body.Synced = synced
-			body.LastContact = contact
-			snaps = append(snaps, body)
-			fails = append(fails, bad...)
-		}
-	}
-	v := controller.AssembleWithStale(in.now(), in.staleLimit, in.regions, snaps)
-	v.Retired = in.retiredNames()
+	v, fails := in.read()
 	in.publish(v, full, fails)
+	if !v.Fresh() {
+		return in.now().Add(staleRetry)
+	}
 	// The snapshot is the relist. Derivation, the gate and lifecycle run on
 	// this round's view, after it is published, so a new leader compares
 	// before it writes (N6, E13-D019). full selects the orphan scan (N5, E13-D010).
@@ -318,41 +221,60 @@ func (in *intake) reconcile(full bool) time.Time {
 	return in.derive(v, full)
 }
 
-// retiredNames is the instances whose home-region mirror has finished its first
-// list and contains /retired/{inst}. A mirror that has not synced contributes
-// nothing, so a missing retirement watch does not end sessions (E12-D034).
-func (in *intake) retiredNames() map[string]struct{} {
-	out := map[string]struct{}{}
-	for region, w := range in.retired {
-		view, _, synced := w.observe()
-		if !synced {
-			continue
-		}
-		for key := range view.Entries {
-			inst, ok := state.RetiredInstance(key)
-			if !ok {
-				continue
-			}
-			if in.planes[inst].Region != region {
-				continue
-			}
-			out[inst] = struct{}{}
-		}
-	}
-	return out
-}
-
-func (w *watched) observe() (state.View, time.Time, bool) {
-	m := w.mirror.Load()
+// read is the view of the mirror as it stands: the keys of each instance in the deployment, classified, and the retired
+// ones. Keys of other instances are ignored.
+func (in *intake) read() (controller.View, []failure) {
+	m := in.mirror.Load()
 	if m == nil {
-		return state.View{}, time.Time{}, false
+		v := controller.Assemble(nil)
+		v.Stale = true
+		return v, nil
 	}
+	synced := false
 	select {
 	case <-m.Synced():
-		w.synced.Store(true)
+		synced = true
 	default:
 	}
-	return m.Snapshot(), m.LastContact(), w.synced.Load()
+	contact := m.LastContact() // before the snapshot: the snapshot is at least that new
+	snap := m.Snapshot()
+	byInst := map[string]map[string]state.Entry{}
+	var retired []string
+	for key, e := range snap.Entries {
+		if inst, ok := state.RetiredInstance(key); ok {
+			if _, known := in.planes[inst]; known {
+				retired = append(retired, inst)
+			}
+			continue
+		}
+		p, inst, err := state.Owner(key)
+		if err != nil || in.planes[inst] != string(p) {
+			continue
+		}
+		if byInst[inst] == nil {
+			byInst[inst] = map[string]state.Entry{}
+		}
+		byInst[inst][key] = e
+	}
+	var snaps []controller.Snapshot
+	var fails []failure
+	for _, inst := range slices.Sorted(maps.Keys(byInst)) {
+		body, bad := classify(state.Plane(in.planes[inst]), inst, byInst[inst])
+		body.Plane = in.planes[inst]
+		body.Instance = inst
+		snaps = append(snaps, body)
+		fails = append(fails, bad...)
+	}
+	v := controller.Assemble(snaps)
+	for _, inst := range retired {
+		v.Retired[inst] = struct{}{}
+	}
+	v.Synced = synced
+	v.Stale = !synced || contact.IsZero() || in.now().Sub(contact) > in.staleAfter
+	if synced {
+		v.Rev = snap.Rev
+	}
+	return v, fails
 }
 
 func (in *intake) publish(v controller.View, full bool, fails []failure) {
@@ -412,30 +334,16 @@ func (in *intake) noteDrifts(ds []controller.Drift) {
 	}
 }
 
-// staleLimit is the LastContact threshold for region (E12-D046). A positive
-// per-region value wins. Otherwise the process default applies.
-func (in *intake) staleLimit(region string) time.Duration {
-	if d := in.staleByRegion[region]; d > 0 {
-		return d
-	}
-	return in.staleAfter
-}
-
 func (in *intake) noteStale(v controller.View) {
-	for _, name := range slices.Sorted(maps.Keys(v.Regions)) {
-		r := v.Regions[name]
-		prev, ok := in.prevStale[name]
-		if ok && prev == r.Stale {
-			continue
-		}
-		in.prevStale[name] = r.Stale
-		ev := in.log.Info()
-		if r.Stale {
-			ev = in.log.Warn()
-		}
-		ev.Str("region", name).Bool("stale", r.Stale).Bool("synced", r.Synced).
-			Int64("rev", r.Rev).Msg("region staleness")
+	if in.noted && in.view.Stale == v.Stale {
+		return
 	}
+	in.noted = true
+	ev := in.log.Info()
+	if v.Stale {
+		ev = in.log.Warn()
+	}
+	ev.Bool("stale", v.Stale).Bool("synced", v.Synced).Int64("rev", v.Rev).Msg("store staleness")
 }
 
 func (in *intake) kick() {
@@ -446,36 +354,17 @@ func (in *intake) kick() {
 	}
 }
 
-func (in *intake) runMirror(w *watched) {
+func (in *intake) runMirror() {
 	defer in.wg.Done()
-	bo := in.minBackoff
-	for {
-		if in.stopped() {
-			return
-		}
-		r, err := in.cl.Reader(w.region)
-		if err != nil {
-			if in.stopped() {
-				return
-			}
-			in.log.Warn().Err(err).Str("region", w.region).Str("instance", w.name).Msg("mirror dial")
-			if !in.sleep(bo) {
-				return
-			}
-			bo = min(bo*2, in.maxBackoff)
-			continue
-		}
-		m, err := state.NewMirror(r, w.prefix, in.opt)
-		if err != nil {
-			in.log.Error().Err(err).Str("instance", w.name).Msg("mirror")
-			return
-		}
-		w.mirror.Store(m)
-		in.wg.Add(1)
-		go in.watchNotify(m)
-		_ = m.Run(in.ctx)
+	m, err := state.NewMirror(in.st.Reader(), state.Root+"/", in.opt)
+	if err != nil {
+		in.log.Error().Err(err).Msg("mirror")
 		return
 	}
+	in.mirror.Store(m)
+	in.wg.Add(1)
+	go in.watchNotify(m)
+	_ = m.Run(in.ctx)
 }
 
 func (in *intake) watchNotify(m *state.Mirror) {
@@ -489,18 +378,5 @@ func (in *intake) watchNotify(m *state.Mirror) {
 		case <-m.Notify():
 			in.kick()
 		}
-	}
-}
-
-func (in *intake) sleep(d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return true
-	case <-in.ctx.Done():
-		return false
-	case <-in.term.Done():
-		return false
 	}
 }

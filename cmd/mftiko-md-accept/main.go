@@ -2,9 +2,8 @@
 // E4-10, E4-11; epic #6): demand written by hand, md.v1.f watched for seq and conn_epoch, a late
 // join through md.v1.view, a websocket cut from outside the conn worker, and an agent rotation.
 // deploy/accept/README.md is the runbook. It is a dev tool: it signs an all-subjects NATS user
-// and gives every etcd user it creates one password.
+// and writes to the store as its owner.
 //
-//	mftiko-md-accept setup   [-topology FILE]           etcd roles and users for -instance, root, auth on
 //	mftiko-md-accept creds   -nats-dir DIR -out FILE    sign an all-subjects NATS user (observer, SYM); -pms the PMS user
 //	mftiko-md-accept refresh -venue V [-ticker T]       ask SYM to refresh V; print T's uid and price_tick
 //	mftiko-md-accept demand  put|del SESSION FEED       write or delete one feed demand entry
@@ -32,15 +31,14 @@ import (
 )
 
 var (
-	etcdURL  = flag.String("etcd", envOr("MFTIKO_ETCD", "http://127.0.0.1:2379"), "etcd endpoint (default $MFTIKO_ETCD)")
-	password = flag.String("etcd-password", os.Getenv("MFTIKO_ETCD_PASSWORD"), "password of root and of the users setup creates (default $MFTIKO_ETCD_PASSWORD)")
+	database = flag.String("database", os.Getenv("DATABASE_URL"), "PostgreSQL URL of the store's owner (default $DATABASE_URL)")
 	natsURL  = flag.String("nats", envOr("NATS_URL", "nats://127.0.0.1:4222"), "NATS URL (default $NATS_URL)")
 	creds    = flag.String("nats-creds", os.Getenv("MFTIKO_NATS_CREDS"), "NATS credentials of the observer (default $MFTIKO_NATS_CREDS)")
 	instance = flag.String("instance", "dev", "MD instance; md.v1.f and md.v1.view subjects carry it")
 )
 
 var commands = map[string]func() error{
-	"setup": setup, "creds": signCreds, "refresh": refresh, "demand": demand, "acks": acks,
+	"creds": signCreds, "refresh": refresh, "demand": demand, "acks": acks,
 	"watch": watch, "late": late, "conns": conns, "cut": cut,
 }
 
@@ -65,7 +63,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: mftiko-md-accept setup|creds|refresh|demand|acks|watch|late|conns|cut [flags]")
+	fmt.Fprintln(os.Stderr, "usage: mftiko-md-accept creds|refresh|demand|acks|watch|late|conns|cut [flags]")
 	os.Exit(2)
 }
 
