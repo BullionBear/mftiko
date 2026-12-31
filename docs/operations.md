@@ -116,7 +116,7 @@ API 的 JSON 沒有 TD 公鑰。`/td/{inst}/pubkey` 由該 TD agent 在當選後
 
 ## 登入與使用者
 
-依 [DECISIONS.md](DECISIONS.md) E26-D001–E26-D005。人以帳號密碼登入 console 與 CLI，使用者存在 Postgres 的 `users`；程式用 API JSON 的靜態 token（`users[]`，README「API authentication」）。
+依 [DECISIONS.md](DECISIONS.md) E26-D001–E26-D005、E26-D008、E26-D009。人以帳號密碼登入 console 與 CLI，使用者存在 Postgres 的 `users`；程式用[在 console 發的 token](#給程式用的-token)，或 API JSON 的靜態 token（`users[]`，README「API authentication」）。
 
 **第一個使用者。** 還沒有任何使用者時，console 的登入頁直接讓人建立，先到先得。所以新部署、或從 E26 之前的版本升級，**在 API 對外之前先在主機上建好**，就沒有這段空窗：
 
@@ -130,9 +130,32 @@ B=/opt/mftiko/releases/<tag>/bin                    # 還沒 switch 也能跑
 
 **忘記密碼、多一個人、刪掉一個人**都用 `mftiko-user`（`set`、`list`、`delete`），不必重啟 API。`set` 會讓那個人在所有地方登出，跑著的 API 最多 30 秒後生效。密碼 8 個字元以上、72 bytes 以下。知道舊密碼時，在 console 的 Settings（點自己的名字）改。
 
-**session** 是 `user_sessions` 的一列，30 天到期，只存 token 的 SHA-256。懷疑外洩就 `mftiko-user set` 換密碼，或 `DELETE FROM user_sessions` 讓全部人重新登入。Postgres 停機時，已經登入的人照樣看得到 console（該 replica 查過的 session），不能新登入。
+**session** 是 `user_sessions` 的一列，30 天到期，只存 token 的 SHA-256。懷疑外洩就 `mftiko-user set` 換密碼，或 `DELETE FROM user_sessions` 讓全部人重新登入。**兩者都不影響 token**：拿到密碼的人可能發過一把，要到 Settings 的清單再看一遍，或 `DELETE FROM user_tokens` 全部撤銷。Postgres 停機時，已經登入的人照樣看得到 console（該 replica 查過的 session），不能新登入。
 
 **HTTPS。** cookie 一律 `Secure`（E10-D050）。不在 localhost 又走明文 HTTP 時，瀏覽器不會留下 cookie，登入頁會說明原因。
+
+### 給程式用的 token
+
+console 的 Settings（點自己的名字）→「Access tokens」：取名字、建立，**值只顯示這一次**，複製到程式的設定。程式以 `Authorization: Bearer <token>` 送；CLI 與腳本放在 `MFTIKO_TOKEN`。
+
+- 建立後立刻能用，不必重啟 API。沒有到期時間，改密碼不影響它。權限和發的人相同，只差不能改密碼、連結帳號，也不能發或撤銷 token。
+- 名稱取程式的名字，一個程式一把：Audit 頁以它分辨，撤銷時也只影響那一個。
+- 清單有「Last used」（精度 30 秒）。撤銷立刻生效，其他 replica 最慢 30 秒。
+- 換一把：發新的（名稱不能和還在的重複），換掉程式的設定，等舊的「Last used」不再動，再撤銷舊的。
+- Postgres 停機時，該 replica 30 秒內查過的 token 照樣有效，沒查過的回 503。設定檔裡的靜態 token 不受影響；不能跟著 Postgres 一起停的程式用那一種。
+
+### 誰做了什麼（Audit）
+
+console 的 Audit 頁由新到舊列出操作：時間、誰、用什麼（Console、CLI、哪一把 token、設定檔的 token、密碼、Google 或 Discord）、做了什麼、結果。被拒絕的也在裡面，例如密碼錯誤的登入。可以只看其中一種或一把 token；「Details」是原始請求，密碼與憑證已遮蔽。
+
+讀取不列，但一樣記在 Postgres 的 `audit`。要查就下 SQL，例如某一把 token 最近讀了什麼：
+
+```sql
+SELECT to_timestamp(at_ns / 1e9) AS at, method, path, status, remote_addr
+FROM audit WHERE auth = 'token' AND token_name = 'pms' ORDER BY id DESC LIMIT 50;
+```
+
+`0017` 以前的列沒有 `auth`，頁面顯示「Not recorded」。
 
 ### Google 與 Discord 登入（可省略）
 

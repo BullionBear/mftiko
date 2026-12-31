@@ -289,6 +289,7 @@ func TestStaticTokens(t *testing.T) {
 	for _, c := range []apiCall{
 		{method: http.MethodPut, path: "/api/v1/auth/password", body: `{"current_password":"a","new_password":"b"}`},
 		{method: http.MethodGet, path: "/api/v1/auth/identities"},
+		{method: http.MethodGet, path: "/api/v1/auth/tokens"},
 		{method: http.MethodDelete, path: "/api/v1/auth/identities/google"},
 	} {
 		c.bearer = tokenAda

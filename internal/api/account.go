@@ -172,6 +172,9 @@ func (s *Server) CreateAccount(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountErr(w, err)
 		return
 	}
+	if st := accessFrom(r.Context()); st != nil {
+		st.apiID = created.ID
+	}
 	s.decorate(&created)
 	w.Header().Set("Location", "/api/v1/accounts/"+strconv.FormatInt(created.ID, 10))
 	writeJSON(w, http.StatusCreated, accountJSON(created, nil))

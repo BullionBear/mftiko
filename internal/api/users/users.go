@@ -1,5 +1,5 @@
-// Package users is the people who sign in to the API: their passwords, their sessions and the Google or Discord
-// accounts linked to them (E26-D001–E26-D004). It is the only code that touches those tables; internal/api serves them
+// Package users is the people who sign in to the API: their passwords, their sessions, the Google or Discord
+// accounts linked to them, and the tokens they made for programs (E26-D001–E26-D004, E26-D008). It is the only code that touches those tables; internal/api serves them
 // over HTTP, and mftiko-user is the operator's way in when nobody can sign in.
 package users
 
@@ -28,8 +28,8 @@ type DB interface {
 var (
 	// ErrNotFound: no such user, session, identity or pending sign-in.
 	ErrNotFound = errors.New("users: not found")
-	// ErrExists: First was called and there is an account already.
-	ErrExists = errors.New("users: an account exists already")
+	// ErrExists: First was called and there is an account already, or NewToken and there is a token of that name.
+	ErrExists = errors.New("users: exists already")
 	// ErrWrongPassword does not say whether the user exists.
 	ErrWrongPassword = errors.New("users: wrong username or password")
 	// ErrLinked: the Google or Discord account belongs to another user.

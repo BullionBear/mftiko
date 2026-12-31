@@ -531,6 +531,22 @@ func (a *api) UnlinkIdentity(context.Context, apiv1.UnlinkIdentityRequestObject)
 	return nil, errUnused
 }
 
+func (a *api) ListTokens(context.Context, apiv1.ListTokensRequestObject) (apiv1.ListTokensResponseObject, error) {
+	return nil, errUnused
+}
+
+func (a *api) CreateToken(context.Context, apiv1.CreateTokenRequestObject) (apiv1.CreateTokenResponseObject, error) {
+	return nil, errUnused
+}
+
+func (a *api) RevokeToken(context.Context, apiv1.RevokeTokenRequestObject) (apiv1.RevokeTokenResponseObject, error) {
+	return nil, errUnused
+}
+
+func (a *api) ListAudit(context.Context, apiv1.ListAuditRequestObject) (apiv1.ListAuditResponseObject, error) {
+	return nil, errUnused
+}
+
 func (a *api) StartOAuth(context.Context, apiv1.StartOAuthRequestObject) (apiv1.StartOAuthResponseObject, error) {
 	return nil, errUnused
 }

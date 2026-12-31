@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import AccessTokens from '#lib/AccessTokens.svelte';
 	import Field from '#lib/Field.svelte';
 	import { api, failureOf, isProblem, reasonFor, type AuthMethods, type Identity, type Problem } from '#lib/api.ts';
 	import { consoleState } from '#lib/console.svelte.ts';
@@ -119,7 +120,7 @@
 		<p class="status error" role="alert">{formError}</p>
 	{/if}
 	{#if saved}
-		<p class="status" role="status">Changed. Other browsers and the CLI are signed out.</p>
+		<p class="status" role="status">Changed. Other browsers and the CLI are signed out. Access tokens still work: revoke any below that you do not know.</p>
 	{/if}
 	<button class="primary" type="submit" disabled={saving}>{saving ? 'Changing…' : 'Change password'}</button>
 </form>
@@ -150,6 +151,8 @@
 		{/each}
 	</ul>
 {/if}
+
+<AccessTokens />
 
 <style>
 	form {

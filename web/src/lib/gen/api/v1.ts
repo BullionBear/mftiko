@@ -140,6 +140,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 自己發給程式用的 token
+         * @description 不含 token 本身：它只在建立時回一次（E26-D008）。這三個端點要登入才能用；以 token 認證的請求回 404，拿到一把 token 的人才不能再發一把。
+         */
+        get: operations["listTokens"];
+        put?: never;
+        /**
+         * 發一把 token
+         * @description 以自己的身分使用所有資源，沒有到期時間，撤銷才失效。改密碼不影響它。
+         */
+        post: operations["createToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * 撤銷一把 token
+         * @description 立刻失效；有多個 API 副本時，其他副本最慢 30 秒後失效。
+         */
+        delete: operations["revokeToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/oauth/{provider}/start": {
         parameters: {
             query?: never;
@@ -558,6 +602,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 列出操作紀錄
+         * @description 由新到舊。只有操作：寫入、登入與登出，包含被拒絕的；讀取也在 Postgres 的 `audit`，但不在這裡（E26-D009）。
+         */
+        get: operations["listAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/events": {
         parameters: {
             query?: never;
@@ -673,11 +737,80 @@ export interface components {
         IdentityList: {
             items: components["schemas"]["Identity"][];
         };
+        AccessToken: {
+            /** Format: int64 */
+            id: number;
+            name: string;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description 精度是 30 秒。沒用過就省略。
+             */
+            last_used_at?: string;
+        };
+        AccessTokenList: {
+            items: components["schemas"]["AccessToken"][];
+            /** @description API 設定檔 `users[]` 裡的靜態 token 的名稱。它們也有效，但只能改設定檔（E26-D005）。 */
+            config_tokens: string[];
+        };
+        AccessTokenCreate: {
+            /** @description 1 到 64 個字元，自己的 token 之間不重複。稽核以它分辨是哪一把。 */
+            name: string;
+        };
+        AccessTokenCreated: {
+            /** Format: int64 */
+            id: number;
+            name: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @description 當 `Authorization: Bearer` 送的值。資料庫只有它的 SHA-256。 */
+            token: string;
+        };
+        AuditEntry: {
+            /** Format: int64 */
+            id: number;
+            /**
+             * Format: date-time
+             * @description 請求抵達的時間。
+             */
+            at: string;
+            /** @description 使用者名稱；靜態 token 是它的名稱。沒有通過認證就是空字串，登入例外：成功時是登入的人。 */
+            user: string;
+            /**
+             * @description `console` 是瀏覽器的登入，`cli` 是 `mftiko login`，`token` 是使用者發的 token，`config` 是設定檔裡的靜態 token。
+             *     沒有通過認證就省略，`4.1.0` 以前的紀錄也沒有。
+             * @enum {string}
+             */
+            auth?: "console" | "cli" | "token" | "config";
+            /** @description `token` 與 `config` 才有。撤銷之後仍在。 */
+            token_name?: string;
+            method: string;
+            path: string;
+            /** @description 回應的 HTTP 狀態碼。OAuth 的 callback 成功與否都是 302，看 `detail`。 */
+            status: number;
+            /** Format: double */
+            duration_ms: number;
+            request_id: string;
+            remote_addr: string;
+            /** @description 對象，包含這個請求建立的。 */
+            session_id?: string;
+            api_id?: components["schemas"]["APIIDValue"];
+            /** @description 失敗時是錯誤的說明。OAuth 的 callback 是 `signed_in`、`linked` 或失敗的原因；撤銷 token 是它的名稱。 */
+            detail?: string;
+            /** @description 請求的 body，密碼與憑證已遮蔽。太大或不是 JSON 就省略。 */
+            body?: unknown;
+            body_truncated: boolean;
+        };
+        AuditList: {
+            items: components["schemas"]["AuditEntry"][];
+            next_cursor?: string;
+        };
         Me: {
             name: string;
             /**
              * Format: date-time
-             * @description session 的到期時間；以部署設定的靜態 token 認證時是 null。
+             * @description session 的到期時間；以 token 認證時是 null。
              */
             expires_at: string | null;
         };
@@ -1344,6 +1477,7 @@ export interface components {
     parameters: {
         /** @description `google` 或 `discord`。沒有設定的回 404。 */
         Provider: string;
+        TokenID: number;
         Limit: number;
         /** @description 上一頁回應的 `next_cursor`，對呼叫端不透明。 */
         Cursor: string;
@@ -1498,6 +1632,81 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description 已解除。 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 依 `name` 排序，不分頁。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessTokenList"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessTokenCreate"];
+            };
+        };
+        responses: {
+            /** @description 已建立。`token` 只有這一次看得到。 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessTokenCreated"];
+                };
+            };
+            400: components["responses"]["ValidationFailed"];
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    revokeToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: components["parameters"]["TokenID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已撤銷。 */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -2118,6 +2327,37 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listAudit: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["Limit"];
+                /** @description 上一頁回應的 `next_cursor`，對呼叫端不透明。 */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description 只留以這種方式認證的。`none` 是沒有通過認證的請求，登入也是。 */
+                auth?: "console" | "cli" | "token" | "config" | "none";
+                /** @description 只留用這個名稱的 token 送的；配合 `auth` 分辨是自己發的還是設定檔裡的。 */
+                token_name?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 操作紀錄。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditList"];
+                };
+            };
+            400: components["responses"]["ValidationFailed"];
+            401: components["responses"]["Unauthenticated"];
             503: components["responses"]["Unavailable"];
         };
     };

@@ -18,8 +18,12 @@ const SessionTTL = 30 * 24 * time.Hour
 // oauthTTL is how long somebody may take at the provider.
 const oauthTTL = 10 * time.Minute
 
-// tokenPrefix tells a session token from the static tokens of the API's config without asking the database.
-const tokenPrefix = "mfs_"
+// The prefixes tell a session from a token somebody made, and both from the static tokens of the API's config, without
+// asking the database.
+const (
+	sessionPrefix = "mfs_"
+	accessPrefix  = "mft_"
+)
 
 const randomLen = 43 // 32 bytes in base64url
 
@@ -34,9 +38,12 @@ func sum(token string) []byte {
 	return h[:]
 }
 
-// IsToken reports whether s has the form of a session token.
-func IsToken(s string) bool {
-	return len(s) == len(tokenPrefix)+randomLen && strings.HasPrefix(s, tokenPrefix)
+// IsSession reports whether s has the form of what NewSession returns, and IsToken of what NewToken does.
+func IsSession(s string) bool { return hasForm(s, sessionPrefix) }
+func IsToken(s string) bool   { return hasForm(s, accessPrefix) }
+
+func hasForm(s, prefix string) bool {
+	return len(s) == len(prefix)+randomLen && strings.HasPrefix(s, prefix)
 }
 
 // NewSession signs name in. The token is what the client keeps; the database has only its SHA-256.
@@ -44,7 +51,7 @@ func NewSession(ctx context.Context, db DB, name string, now time.Time) (token s
 	if _, err := db.Exec(ctx, `DELETE FROM user_sessions WHERE expires_at <= $1`, now); err != nil {
 		return "", time.Time{}, err
 	}
-	token = tokenPrefix + random()
+	token = sessionPrefix + random()
 	expires = now.Add(SessionTTL).UTC().Truncate(time.Second) // a cookie has no fractions
 	_, err = db.Exec(ctx, `INSERT INTO user_sessions (token_sha256, user_name, created_at, expires_at) VALUES ($1, $2, $3, $4)`,
 		sum(token), name, now, expires)

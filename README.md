@@ -152,14 +152,16 @@ mftiko-user -database "$DATABASE_URL" set yite   # asks for the password twice; 
 
 and the client secrets in `MFTIKO_GOOGLE_CLIENT_SECRET` and `MFTIKO_DISCORD_CLIENT_SECRET`. After a restart, link your account under Settings; from then on the login page's button signs you in. An account nobody linked cannot sign in, whatever its email. `public_url` is https, or http on localhost. Details are in [docs/operations.md](docs/operations.md#登入與使用者).
 
-**Programs use a static token** (E26-D005), such as a PMS or a CI job. The API JSON stores `users[].name` and `users[].token_sha256`, the hex SHA-256 of the token, and never the token itself (E10-D055). The API cannot check the length, so generate at least 32 random bytes and keep the token somewhere the config file does not:
+**Programs use a token** (E26-D008), such as a PMS or a CI job. Make one in the console under Settings, "Access tokens": give it the program's name, and copy it, because it is shown once. The program sends `Authorization: Bearer <token>`. It works at once, does what you can do, except look after your password and tokens, and has no end until you revoke it on the same page. A new password does not revoke it.
+
+A token can also be in the API JSON (E26-D005), for a deployment where nobody has signed in yet, or a program that has to go on while Postgres is away. The API JSON stores `users[].name` and `users[].token_sha256`, the hex SHA-256 of the token, and never the token itself (E10-D055). The API cannot check the length, so generate at least 32 random bytes and keep the token somewhere the config file does not:
 
 ```sh
 token=$(openssl rand -base64 32 | tr -d '\n')
 printf '%s' "$token" | sha256sum
 ```
 
-The program sends `Authorization: Bearer <token>`.
+**The console's Audit page says who did what** (E26-D009): when, which user, with the console, the CLI or which token, the operation and its result, refused ones too. Reads are in the `audit` table and not on the page.
 
 The console's cookie is `mftiko_session`: `HttpOnly`, `Secure`, `SameSite=Strict`. `Secure` is set on plaintext HTTP as well (E10-D050), so away from localhost the console needs HTTPS. Password checks run one at a time, and a wrong one holds the next back for a second (E26-D003); nobody is locked out.
 

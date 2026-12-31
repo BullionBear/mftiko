@@ -33,6 +33,9 @@ type accessState struct {
 	body   []byte
 	tooBig bool
 	actor  *identity
+	// sessionID and apiID are what the request made, for the audit row: its path and body cannot name them yet.
+	sessionID string
+	apiID     int64
 }
 
 func accessFrom(ctx context.Context) *accessState {
