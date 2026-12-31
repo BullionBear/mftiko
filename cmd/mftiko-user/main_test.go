@@ -51,8 +51,11 @@ func TestUsers(t *testing.T) {
 	if _, _, err := users.Session(t.Context(), conn, token, time.Now()); !errors.Is(err, users.ErrNotFound) {
 		t.Fatalf("the old session: %v", err)
 	}
-	if _, err := do("short", "set", "yite"); err == nil || !strings.Contains(err.Error(), "at least 12 characters") {
+	if _, err := do("short", "set", "yite"); err == nil || !strings.Contains(err.Error(), "at least 8 characters") {
 		t.Fatalf("short password: %v", err)
+	}
+	if _, err := do("eight888", "set", "yite"); err != nil {
+		t.Fatalf("a password of 8 characters: %v", err)
 	}
 
 	if err := users.Link(t.Context(), conn, "Yite", users.Identity{Provider: "google", Subject: "1", Label: "yite@example.com"}, time.Now()); err != nil {

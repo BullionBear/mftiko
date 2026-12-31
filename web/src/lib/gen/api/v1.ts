@@ -643,7 +643,7 @@ export interface components {
         LoginRequest: {
             /** @description 1 到 64 個英數字或 `. _ @ -`，以英數字開頭。 */
             username: string;
-            /** @description 建立時要 12 個字元以上、72 bytes 以下（E26-D003）。 */
+            /** @description 建立時要 8 個字元以上、72 bytes 以下（E26-D003）。 */
             password: string;
         };
         AuthMethods: {
@@ -660,7 +660,7 @@ export interface components {
         };
         PasswordChange: {
             current_password: string;
-            /** @description 12 個字元以上、72 bytes 以下。 */
+            /** @description 8 個字元以上、72 bytes 以下。 */
             new_password: string;
         };
         Identity: {

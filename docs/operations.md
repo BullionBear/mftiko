@@ -128,7 +128,7 @@ B=/opt/mftiko/releases/<tag>/bin                    # 還沒 switch 也能跑
 
 只有自己連得到的環境，直接打開 console 建立即可。API 的 log 有一行 `first user created`，帶名字與來源位址。
 
-**忘記密碼、多一個人、刪掉一個人**都用 `mftiko-user`（`set`、`list`、`delete`），不必重啟 API。`set` 會讓那個人在所有地方登出，跑著的 API 最多 30 秒後生效。密碼 12 個字元以上、72 bytes 以下。知道舊密碼時，在 console 的 Settings（點自己的名字）改。
+**忘記密碼、多一個人、刪掉一個人**都用 `mftiko-user`（`set`、`list`、`delete`），不必重啟 API。`set` 會讓那個人在所有地方登出，跑著的 API 最多 30 秒後生效。密碼 8 個字元以上、72 bytes 以下。知道舊密碼時，在 console 的 Settings（點自己的名字）改。
 
 **session** 是 `user_sessions` 的一列，30 天到期，只存 token 的 SHA-256。懷疑外洩就 `mftiko-user set` 換密碼，或 `DELETE FROM user_sessions` 讓全部人重新登入。Postgres 停機時，已經登入的人照樣看得到 console（該 replica 查過的 session），不能新登入。
 

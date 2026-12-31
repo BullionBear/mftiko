@@ -853,7 +853,7 @@ type LogStream string
 
 // LoginRequest defines model for LoginRequest.
 type LoginRequest struct {
-	// Password 建立時要 12 個字元以上、72 bytes 以下（E26-D003）。
+	// Password 建立時要 8 個字元以上、72 bytes 以下（E26-D003）。
 	Password *string `json:"password,omitempty"`
 
 	// Username 1 到 64 個英數字或 `. _ @ -`，以英數字開頭。
@@ -874,7 +874,7 @@ type Outcome string
 type PasswordChange struct {
 	CurrentPassword *string `json:"current_password,omitempty"`
 
-	// NewPassword 12 個字元以上、72 bytes 以下。
+	// NewPassword 8 個字元以上、72 bytes 以下。
 	NewPassword *string `json:"new_password,omitempty"`
 }
 

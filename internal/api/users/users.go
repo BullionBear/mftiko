@@ -38,7 +38,7 @@ var (
 
 // Limits of a password (E26-D003). bcrypt reads no more than 72 bytes and refuses a longer one.
 const (
-	MinPassword = 12
+	MinPassword = 8
 	maxPassword = 72
 )
 
