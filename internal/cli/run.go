@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
+	"github.com/BullionBear/mftiko/internal/cli/tty"
 )
 
 // App is one invocation after the global flags have been parsed.
@@ -84,7 +86,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		JSON:    opt.output == "json",
 		Verbose: opt.verbose,
 		Yes:     opt.yes,
-		tty:     stdinIsTerminal(stdin),
+		tty:     tty.IsTerminal(stdin),
 		Args:    rest,
 		sec:     sec,
 	}
@@ -97,8 +99,8 @@ type command struct {
 	run      func(*App) int
 }
 
-// commands is the dispatch table (E11-D002). login and whoami are single words,
-// as E11-D006 names them. The read-only queries are E11-D010–E11-D013.
+// commands is the dispatch table (E11-D002). login, logout and whoami are single words,
+// as E11-D006 and E26-D006 name them. The read-only queries are E11-D010–E11-D013.
 // account is mftiko account <action> (E11-D014).
 // session create is E11-D019–E11-D023.
 // session and record are E11-D024–E11-D028.
@@ -107,6 +109,7 @@ type command struct {
 // version is E11-D036.
 var commands = []command{
 	{action: "login", run: runLogin},
+	{action: "logout", run: runLogout},
 	{action: "whoami", run: runWhoami},
 	{action: "version", run: runVersion},
 	{resource: "strategy", action: "list", run: runStrategyList},
@@ -174,7 +177,7 @@ func resolveContext(opt options, env func(string) string) (string, error) {
 }
 
 func unknown(stderr io.Writer, sec secrets, pos []string) int {
-	if text, ok := commandHelp(pos[0]); ok && pos[0] != "login" && pos[0] != "whoami" && pos[0] != "version" && pos[0] != "help" {
+	if text, ok := commandHelp(pos[0]); ok && pos[0] != "login" && pos[0] != "logout" && pos[0] != "whoami" && pos[0] != "version" && pos[0] != "help" {
 		if len(pos) == 1 {
 			return writeErr(stderr, sec, text)
 		}
@@ -204,6 +207,8 @@ func commandHelp(name string) (string, bool) {
 	switch name {
 	case "login":
 		return loginHelp, true
+	case "logout":
+		return logoutHelp, true
 	case "whoami":
 		return whoamiHelp, true
 	case "version":
@@ -227,6 +232,8 @@ func commandHelp(name string) (string, bool) {
 	}
 }
 
+// runLogin asks for a username and a password and keeps the session the API answers with (E26-D006). A stdin that is not
+// a terminal, with no -username, is a static token instead: that is how scripts have used it since E11-D006.
 func runLogin(a *App) int {
 	if len(a.Args) != 0 {
 		return a.exit("login takes no arguments")
@@ -234,7 +241,7 @@ func runLogin(a *App) int {
 	if code := a.rejectPageFlags(); code != 0 {
 		return code
 	}
-	if code := a.onlyFlags(); code != 0 {
+	if code := a.onlyFlags("username"); code != 0 {
 		return code
 	}
 	if code := a.useContext(); code != 0 {
@@ -247,13 +254,16 @@ func runLogin(a *App) int {
 	if code := a.rejectEndpoint(c); code != 0 {
 		return code
 	}
-	if a.tty {
-		fmt.Fprint(a.Stderr, "Token: ")
-	}
-	token, err := readToken(a.Stdin)
-	if err != nil {
-		a.sec.add(token)
-		return a.exit(err.Error())
+	var token string
+	if a.tty || a.opt.username.set {
+		if token, code = a.passwordLogin(c); code != 0 {
+			return code
+		}
+	} else {
+		var err error
+		if token, err = readToken(a.Stdin); err != nil {
+			return a.exit(err.Error())
+		}
 	}
 	a.sec.add(token)
 	api, code := a.dial(c, token)
@@ -270,6 +280,77 @@ func runLogin(a *App) int {
 		return a.exit(err.Error())
 	}
 	return a.writeMe(res)
+}
+
+// passwordLogin signs in at POST /auth/login and returns the session token.
+func (a *App) passwordLogin(c Context) (string, int) {
+	name := strings.TrimSpace(a.opt.username.v)
+	var err error
+	if name == "" {
+		if name, err = tty.Prompt(a.Stdin, a.Stderr, "Username: ", false); err != nil {
+			return "", a.exit("cannot read the username")
+		}
+	}
+	password, err := tty.Prompt(a.Stdin, a.Stderr, "Password: ", true)
+	if err != nil {
+		return "", a.exit("cannot read the password")
+	}
+	if name == "" || password == "" {
+		return "", a.exit("login needs a username and a password")
+	}
+	a.sec.add(password)
+	api, err := dial(a.endpoint(c, ""))
+	if err != nil {
+		return "", a.failDial(err)
+	}
+	res, token, err := api.Login(a.ctx, name, password)
+	if code := a.checked(res, err); code != 0 {
+		return "", code
+	}
+	if tokenInvalid(token) {
+		return "", a.exit("the API started no session")
+	}
+	return token, 0
+}
+
+// runLogout ends the session of the selected context and forgets its token. MFTIKO_TOKEN is not looked at. A session that
+// has ended already, and a static token, which has none, are forgotten all the same.
+func runLogout(a *App) int {
+	if len(a.Args) != 0 {
+		return a.exit("logout takes no arguments")
+	}
+	if code := a.rejectPageFlags(); code != 0 {
+		return code
+	}
+	if code := a.onlyFlags(); code != 0 {
+		return code
+	}
+	if code := a.useContext(); code != 0 {
+		return code
+	}
+	path, f, c, code := a.load()
+	if code != 0 {
+		return code
+	}
+	if c.Token == "" {
+		return a.exit("not logged in")
+	}
+	api, code := a.dial(c, c.Token)
+	if code != 0 {
+		return code
+	}
+	res, err := api.Logout(a.ctx)
+	if err != nil || res.Status != http.StatusUnauthorized {
+		if code := a.checked(res, err); code != 0 {
+			return code
+		}
+	}
+	c.Token = ""
+	f.Contexts[a.Context] = c
+	if err := Save(path, f); err != nil {
+		return a.exit(err.Error())
+	}
+	return ExitOK
 }
 
 func runWhoami(a *App) int {
@@ -334,14 +415,9 @@ func (a *App) load() (string, *File, Context, int) {
 }
 
 // rejectEndpoint checks the context URL, TLS file, and timeout before login
-// reads stdin, so a usage error does not consume the token.
+// reads stdin, so a usage error does not consume the token or ask for a password.
 func (a *App) rejectEndpoint(c Context) int {
-	_, _, err := prepare(Endpoint{
-		URL:          c.URL,
-		CAFile:       c.CAFile,
-		InsecureHTTP: c.InsecureHTTP,
-		Timeout:      a.opt.timeout,
-	})
+	_, _, err := prepare(a.endpoint(c, ""))
 	if err == nil {
 		return 0
 	}
@@ -349,17 +425,21 @@ func (a *App) rejectEndpoint(c Context) int {
 }
 
 func (a *App) dial(c Context, token string) (*API, int) {
-	api, err := Dial(Endpoint{
+	api, err := Dial(a.endpoint(c, token))
+	if err != nil {
+		return nil, a.failDial(err)
+	}
+	return api, 0
+}
+
+func (a *App) endpoint(c Context, token string) Endpoint {
+	return Endpoint{
 		URL:          c.URL,
 		Token:        token,
 		CAFile:       c.CAFile,
 		InsecureHTTP: c.InsecureHTTP,
 		Timeout:      a.opt.timeout,
-	})
-	if err != nil {
-		return nil, a.failDial(err)
 	}
-	return api, 0
 }
 
 func (a *App) failDial(err error) int {
@@ -438,7 +518,7 @@ func readToken(r io.Reader) (string, error) {
 	}
 	s := strings.TrimSpace(string(b))
 	if tokenInvalid(s) {
-		return "", errors.New("login reads a token on stdin")
+		return "", errors.New("login reads a token on stdin; to sign in with a password, run it in a terminal or give -username")
 	}
 	return s, nil
 }

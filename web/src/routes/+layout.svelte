@@ -68,7 +68,9 @@
 			{#if liveLabel}
 				<span class="live" data-phase={pageStream.phase}>{liveLabel}</span>
 			{/if}
-			<span>{consoleState.user?.name}</span>
+			<a class="me" href="/settings" aria-current={current('/settings', page.url.pathname) ? 'page' : undefined}>
+				{consoleState.user?.name}
+			</a>
 			<button type="button" onclick={() => consoleState.logout()}>Log out</button>
 		</div>
 	</header>
@@ -137,6 +139,10 @@
 		display: flex;
 		gap: 0.75rem;
 		align-items: center;
+	}
+
+	.me {
+		color: var(--fg);
 	}
 
 	.live[data-phase='open'] {

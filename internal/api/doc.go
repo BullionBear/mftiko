@@ -14,8 +14,10 @@
 // from one Mirror of the whole keyspace (E10-D014, E10-D025). Session and instance reads, session records, and SSE are E10-D092–E10-D097.
 // SSE reads that Mirror too: Last-Event-ID is a revision, and a client that resumes gets the current state and the
 // sessions deleted since (E25-D010).
-// Every /api request is authenticated, except POST /api/v1/auth/login
-// (E10-D009, E10-D051). Cookie writes and login need Content-Type: application/json; bearer writes do not (E10-D110). On reply the audit row is queued and written to Postgres; /healthz, /readyz, and /metrics are not
+// Every /api request is authenticated, except what somebody needs in order to sign in: auth/methods, auth/setup,
+// auth/login and auth/oauth (E26-D001–E26-D004). People have accounts in Postgres (package users) and get a session,
+// whose token is the console's cookie and the CLI's bearer; programs send a static token of the config (E26-D005).
+// Cookie writes and public ones need Content-Type: application/json; bearer writes do not (E10-D110). On reply the audit row is queued and written to Postgres; /healthz, /readyz, and /metrics are not
 // (E10-D010, E10-D049, E12-D038). GET /api/v1/sessions/{id}/logs and .../logs/export call the STS
 // agent when a log token is set (E14-D010, E14-D025–E14-D030). With no token those two routes answer
 // 503 logs_unavailable; the rest of the API, including /readyz, is unchanged. The strategy catalog is served from the registry (E10-D056–E10-D061). Load checks the DSN and the
@@ -31,7 +33,8 @@
 // Settings are three kinds (E10-D023), the same split cmd/mftiko-api parses. The deployment JSON is the file
 // mftiko-store roles reads (E10-D012, E13-D012). The API JSON is:
 //
-//	users[].name, users[].token_sha256   one static token per user, stored as SHA-256 (E10-D009, E10-D055)
+//	users[].name, users[].token_sha256   static tokens for programs, stored as SHA-256 (E10-D009, E10-D055, E26-D005)
+//	public_url, oauth                     optional Google and Discord sign-in (E26-D004)
 //	allow                                 strategy repository allowlist; "*" or host plus path prefix (E10-D122)
 //	registry_creds                        Docker config.json path; empty is anonymous (E10-D123)
 //	plain_http_hosts                      hosts that use http; empty uses https (E10-D124)
@@ -49,9 +52,8 @@
 // A TD instance's public key is not in either JSON file. The API reads /td/{inst}/pubkey from the store
 // and does not keep a fallback (E21-D004, E21-D064). A config that still has td_keys fails Load.
 // A zero or omitted duration takes the default. Secrets are not in either JSON file. They are
-// the cookie HMAC key (MFTIKO_COOKIE_KEY, flag -cookie-key),
-// the account key ring (MFTIKO_ACCOUNT_KEYS, flag -account-keys; E21-D020) and the Postgres DSN
-// (MFTIKO_POSTGRES_DSN, flag -postgres-dsn). The flag overrides the environment variable, as
+// the account key ring (MFTIKO_ACCOUNT_KEYS, flag -account-keys; E21-D020), the Postgres DSN
+// (MFTIKO_POSTGRES_DSN, flag -postgres-dsn) and the OAuth client secrets (E26-D004). The flag overrides the environment variable, as
 // it does for the controller. Account keys are v<version>:<standard base64 of 32 bytes>, comma-separated;
 // the first key encrypts and the rest only decrypt. A missing or malformed ring fails startup.
 // Every replica re-encrypts credentials whose key_version is not the current key, in small

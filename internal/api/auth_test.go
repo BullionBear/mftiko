@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,15 +17,15 @@ import (
 )
 
 const (
-	testCookieKey = "cookie-hmac-key"
-	tokenAda      = "tok-0123456789abcdef0123456789abcdef"
-	tokenBea      = "tok-fedcba9876543210fedcba9876543210"
-	tokenShort    = "x"
-	credSecret    = "cred-SECRET-VALUE-do-not-store"
-	rawSecret     = "raw-SECRET-VALUE-do-not-store"
-	querySecret   = "query-SECRET-VALUE-do-not-store"
-	xffSpoof      = "203.0.113.9"
-	deadDSN       = "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable"
+	testPassword = "correct horse battery"
+	tokenAda     = "tok-0123456789abcdef0123456789abcdef"
+	tokenBea     = "tok-fedcba9876543210fedcba9876543210"
+	tokenShort   = "x"
+	credSecret   = "cred-SECRET-VALUE-do-not-store"
+	rawSecret    = "raw-SECRET-VALUE-do-not-store"
+	querySecret  = "query-SECRET-VALUE-do-not-store"
+	xffSpoof     = "203.0.113.9"
+	deadDSN      = "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable"
 )
 
 func authConfig(t *testing.T, log zerolog.Logger, dsn string, now func() time.Time) Config {
@@ -46,7 +47,6 @@ func authConfig(t *testing.T, log zerolog.Logger, dsn string, now func() time.Ti
 		t.Fatal(err)
 	}
 	cfg := loadWithin(t, deploy, string(conf), Input{
-		CookieKey:   testCookieKey,
 		AccountKeys: testAccountKeys,
 		PostgresDSN: dsn,
 		Mirror: state.MirrorOptions{
@@ -205,73 +205,37 @@ func httptestNew(method, path string) *http.Request {
 	return req
 }
 
-func TestCookieRoundTrip(t *testing.T) {
-	now := time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC)
-	exp := now.Add(cookieTTL)
-	value, err := signCookie(testCookieKey, "ada", exp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	name, gotExp, ok := openCookie(testCookieKey, value)
-	if !ok || name != "ada" || !gotExp.Equal(exp) {
-		t.Fatalf("open (%q, %s, %v)", name, gotExp, ok)
-	}
-	if _, _, ok := openCookie("other-key", value); ok {
-		t.Fatal("wrong key accepted")
-	}
-	bad := value[:len(value)-1] + "A"
-	if value[len(value)-1] == 'A' {
-		bad = value[:len(value)-1] + "B"
-	}
-	if _, _, ok := openCookie(testCookieKey, bad); ok {
-		t.Fatal("tampered cookie accepted")
-	}
-	s := &Server{cfg: Config{CookieKey: testCookieKey, Users: []User{{Name: "ada"}}}, now: func() time.Time { return now }}
-	if _, _, ok := s.verifyCookie(value); !ok {
-		t.Fatal("fresh cookie rejected")
-	}
-	s.now = func() time.Time { return exp.Add(-time.Second) }
-	if _, _, ok := s.verifyCookie(value); !ok {
-		t.Fatal("cookie rejected before exp")
-	}
-	s.now = func() time.Time { return exp }
-	if _, _, ok := s.verifyCookie(value); ok {
-		t.Fatal("cookie accepted at exp")
-	}
-	ghost, err := signCookie(testCookieKey, "ghost", exp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.now = func() time.Time { return now }
-	if _, _, ok := s.verifyCookie(ghost); ok {
-		t.Fatal("unknown user accepted")
-	}
-}
-
-func TestAuthHTTP(t *testing.T) {
+// TestStaticTokens is what a program does, with Postgres away: the tokens of the config need nothing else (E26-D005).
+func TestStaticTokens(t *testing.T) {
 	buf := &lockedBuf{}
 	cfg := authConfig(t, zerolog.New(buf).Level(zerolog.InfoLevel), deadDSN, nil)
 	r := startRunning(t, cfg, buf)
 	base := "http://" + r.s.Addr()
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := &http.Client{Timeout: 5 * time.Second}
 
 	code, hdr, body := (apiCall{method: http.MethodGet, path: "/healthz"}).do(t, client, base)
 	if code != http.StatusOK || !requestIDHeader(hdr.Get(headerRequestID)) {
 		t.Fatalf("healthz %d id %q body %s", code, hdr.Get(headerRequestID), body)
 	}
 
-	code, _, body = (apiCall{method: http.MethodGet, path: "/api/v1/auth/me"}).do(t, client, base)
-	if code != http.StatusUnauthorized {
-		t.Fatalf("anon me %d %s", code, body)
-	}
-	mustProblem(t, body, http.StatusUnauthorized, "unauthenticated")
-
 	bogus := "bogus-SECRET-do-not-echo"
-	code, _, body = (apiCall{method: http.MethodGet, path: "/api/v1/auth/me", bearer: bogus}).do(t, client, base)
-	if code != http.StatusUnauthorized || strings.Contains(string(body), bogus) {
-		t.Fatalf("bad bearer %d %s", code, body)
+	for _, tc := range []struct {
+		name string
+		call apiCall
+	}{
+		{"nobody", apiCall{}},
+		{"a bearer that is no token", apiCall{bearer: bogus}},
+		{"an empty bearer", apiCall{authorization: "Bearer "}},
+		{"a cookie of before E26", apiCall{cookie: "eyJuYW1lIjoiYWRhIn0." + bogus}},
+		{"another scheme", apiCall{authorization: "Basic abc"}},
+	} {
+		tc.call.method, tc.call.path = http.MethodGet, "/api/v1/auth/me"
+		code, _, body := tc.call.do(t, client, base)
+		if code != http.StatusUnauthorized || strings.Contains(string(body), bogus) {
+			t.Fatalf("%s: %d %s", tc.name, code, body)
+		}
+		mustProblem(t, body, http.StatusUnauthorized, "unauthenticated")
 	}
-	mustProblem(t, body, http.StatusUnauthorized, "unauthenticated")
 
 	fromClient := http.Header{"X-Request-Id": {"from-client"}}
 	code, hdr, body = (apiCall{method: http.MethodGet, path: "/api/v1/auth/me", bearer: tokenAda, header: fromClient}).do(t, client, base)
@@ -280,6 +244,11 @@ func TestAuthHTTP(t *testing.T) {
 	}
 	if hdr.Get(headerRequestID) == "from-client" || !requestIDHeader(hdr.Get(headerRequestID)) {
 		t.Fatalf("request id %q", hdr.Get(headerRequestID))
+	}
+	// A short token is accepted: the API has only its hash (E10-D055).
+	code, _, body = (apiCall{method: http.MethodGet, path: "/api/v1/auth/me", bearer: tokenShort}).do(t, client, base)
+	if code != http.StatusOK || !strings.Contains(string(body), `"name":"short"`) {
+		t.Fatalf("short token %d %s", code, body)
 	}
 
 	code, _, body = (apiCall{method: http.MethodGet, path: "/api/v1/sessions", bearer: tokenAda}).do(t, client, base)
@@ -290,109 +259,13 @@ func TestAuthHTTP(t *testing.T) {
 	if err := json.Unmarshal(body, &listed); err != nil {
 		t.Fatalf("sessions %s: %v", body, err)
 	}
-	twDown := false
-	for _, region := range listed.Freshness.UnavailableRegions {
-		if region == "tw" {
-			twDown = true
-		}
-	}
-	if len(listed.Items) != 0 || listed.Freshness.ControllerAbsent || !twDown {
+	if len(listed.Items) != 0 || listed.Freshness.ControllerAbsent || !slices.Contains(listed.Freshness.UnavailableRegions, "tw") {
 		t.Fatalf("sessions %+v", listed)
-	}
-
-	code, hdr, body = (apiCall{
-		method: http.MethodPost, path: "/api/v1/auth/login",
-		contentType: "application/json", body: `{"token":"` + tokenAda + `"}`,
-	}).do(t, client, base)
-	if code != http.StatusNoContent || strings.Contains(string(body), tokenAda) {
-		t.Fatalf("login %d %s", code, body)
-	}
-	ck := assertSecureCookie(t, hdr, false)
-	if strings.Contains(ck.Value, tokenAda) {
-		t.Fatal("cookie value contains the token")
-	}
-	if name, _, ok := openCookie(testCookieKey, ck.Value); !ok || name != "ada" {
-		t.Fatalf("issued cookie (%q, %v)", name, ok)
-	}
-
-	code, _, body = (apiCall{method: http.MethodGet, path: "/api/v1/auth/me", cookie: ck.Value}).do(t, client, base)
-	if code != http.StatusOK || strings.Contains(string(body), `"expires_at":null`) || !strings.Contains(string(body), `"name":"ada"`) {
-		t.Fatalf("cookie me %d %s", code, body)
-	}
-	var me struct {
-		ExpiresAt *time.Time `json:"expires_at"`
-	}
-	if json.Unmarshal(body, &me) != nil || me.ExpiresAt == nil {
-		t.Fatalf("cookie expires_at %s", body)
-	}
-
-	code, _, body = (apiCall{method: http.MethodGet, path: "/api/v1/auth/me", bearer: tokenBea, cookie: ck.Value}).do(t, client, base)
-	if code != http.StatusOK || !strings.Contains(string(body), `"name":"bea"`) {
-		t.Fatalf("bearer priority %d %s", code, body)
-	}
-
-	code, _, body = (apiCall{
-		method: http.MethodGet, path: "/api/v1/auth/me", cookie: ck.Value, authorization: "Bearer " + bogus,
-	}).do(t, client, base)
-	if code != http.StatusUnauthorized || strings.Contains(string(body), bogus) {
-		t.Fatalf("invalid bearer fell through %d %s", code, body)
-	}
-
-	code, _, body = (apiCall{
-		method: http.MethodGet, path: "/api/v1/auth/me", cookie: ck.Value, authorization: "Bearer ",
-	}).do(t, client, base)
-	if code != http.StatusUnauthorized {
-		t.Fatalf("empty bearer %d %s", code, body)
-	}
-
-	code, _, body = (apiCall{
-		method: http.MethodGet, path: "/api/v1/auth/me", cookie: ck.Value, authorization: "Basic abc",
-	}).do(t, client, base)
-	if code != http.StatusOK || !strings.Contains(string(body), `"name":"ada"`) {
-		t.Fatalf("non-bearer with cookie %d %s", code, body)
-	}
-
-	// Flip the first signature character. The last base64 character of a
-	// 32-byte HMAC can hold unused bits, so changing only that character
-	// does not always change the decoded MAC.
-	sig := strings.LastIndex(ck.Value, ".") + 1
-	repl := byte('A')
-	if ck.Value[sig] == 'A' {
-		repl = 'B'
-	}
-	tampered := ck.Value[:sig] + string(repl) + ck.Value[sig+1:]
-	code, _, body = (apiCall{method: http.MethodGet, path: "/api/v1/auth/me", cookie: tampered}).do(t, client, base)
-	if code != http.StatusUnauthorized || strings.Contains(string(body), tampered) {
-		t.Fatalf("tampered %d %s", code, body)
-	}
-
-	// The Content-Type rule is for the cookie (E10-D009, E10-D110).
-	code, _, body = (apiCall{
-		method: http.MethodPost, path: "/api/v1/sessions", cookie: ck.Value,
-		contentType: "text/plain", body: "x",
-	}).do(t, client, base)
-	if code != http.StatusBadRequest || !strings.Contains(string(body), "Content-Type") {
-		t.Fatalf("content type %d %s", code, body)
-	}
-	mustProblem(t, body, http.StatusBadRequest, "validation_failed")
-
-	code, _, body = (apiCall{
-		method: http.MethodPost, path: "/api/v1/sessions", cookie: ck.Value,
-		contentType: "application/json; charset=utf-8", body: `{}`,
-	}).do(t, client, base)
-	if code != http.StatusBadRequest {
-		t.Fatalf("charset %d %s", code, body)
-	}
-	mustProblem(t, body, http.StatusBadRequest, "validation_failed")
-
-	code, _, body = (apiCall{method: http.MethodPost, path: "/api/v1/auth/logout", cookie: ck.Value}).do(t, client, base)
-	if code != http.StatusBadRequest || !strings.Contains(string(body), "Content-Type") {
-		t.Fatalf("cookie write without Content-Type %d %s", code, body)
 	}
 
 	// A bearer write needs no Content-Type, with a body or without one (E10-D110).
 	code, _, body = (apiCall{method: http.MethodPost, path: "/api/v1/auth/logout", bearer: tokenAda}).do(t, client, base)
-	if code == http.StatusBadRequest || code >= 500 {
+	if code != http.StatusNoContent {
 		t.Fatalf("bearer write without a body %d %s", code, body)
 	}
 	code, _, body = (apiCall{
@@ -402,50 +275,9 @@ func TestAuthHTTP(t *testing.T) {
 	if code != http.StatusBadRequest || strings.Contains(string(body), "Content-Type") {
 		t.Fatalf("bearer write with text/plain reaches the handler: %d %s", code, body)
 	}
-
 	code, _, body = (apiCall{method: http.MethodPost, path: "/api/v1/sessions", contentType: "text/plain", body: "x"}).do(t, client, base)
 	if code != http.StatusUnauthorized {
 		t.Fatalf("anon write %d %s", code, body)
-	}
-
-	code, _, body = (apiCall{
-		method: http.MethodPost, path: "/api/v1/auth/login", contentType: "text/plain", body: `{"token":"` + tokenAda + `"}`,
-	}).do(t, client, base)
-	if code != http.StatusBadRequest || strings.Contains(string(body), tokenAda) {
-		t.Fatalf("login content type %d %s", code, body)
-	}
-
-	code, _, body = (apiCall{
-		method: http.MethodPost, path: "/api/v1/auth/login", contentType: "application/json", body: `{}`,
-	}).do(t, client, base)
-	if code != http.StatusBadRequest || !strings.Contains(string(body), `"/token"`) {
-		t.Fatalf("missing token %d %s", code, body)
-	}
-
-	code, hdr, body = (apiCall{
-		method: http.MethodPost, path: "/api/v1/auth/login", contentType: "application/json", body: `{"token":"` + tokenShort + `"}`,
-	}).do(t, client, base)
-	if code != http.StatusNoContent {
-		t.Fatalf("short token %d %s", code, body)
-	}
-	shortCK := assertSecureCookie(t, hdr, false)
-
-	code, hdr, body = (apiCall{
-		method: http.MethodPost, path: "/api/v1/auth/logout", cookie: ck.Value,
-		contentType: "application/json", body: `{}`,
-	}).do(t, client, base)
-	if code != http.StatusNoContent {
-		t.Fatalf("logout %d %s", code, body)
-	}
-	assertSecureCookie(t, hdr, true)
-
-	code, _, body = (apiCall{method: http.MethodGet, path: "/api/v1/auth/me"}).do(t, client, base)
-	if code != http.StatusUnauthorized {
-		t.Fatalf("after logout %d %s", code, body)
-	}
-	code, _, body = (apiCall{method: http.MethodGet, path: "/api/v1/auth/me", cookie: ck.Value}).do(t, client, base)
-	if code != http.StatusOK {
-		t.Fatalf("resent cookie %d %s", code, body)
 	}
 	code, _, body = (apiCall{method: http.MethodGet, path: "/api/v1/events", bearer: tokenAda}).do(t, client, base)
 	if code != http.StatusBadRequest {
@@ -453,51 +285,36 @@ func TestAuthHTTP(t *testing.T) {
 	}
 	mustProblem(t, body, http.StatusBadRequest, "validation_failed")
 
-	if name, _, ok := openCookie(testCookieKey, shortCK.Value); !ok || name != "short" {
-		t.Fatalf("short cookie (%q, %v)", name, ok)
+	// It has no account to look after.
+	for _, c := range []apiCall{
+		{method: http.MethodPut, path: "/api/v1/auth/password", body: `{"current_password":"a","new_password":"b"}`},
+		{method: http.MethodGet, path: "/api/v1/auth/identities"},
+		{method: http.MethodDelete, path: "/api/v1/auth/identities/google"},
+	} {
+		c.bearer = tokenAda
+		if code, _, body := c.do(t, client, base); code != http.StatusNotFound {
+			t.Fatalf("%s %s with a static token: %d %s", c.method, c.path, code, body)
+		}
 	}
+
+	// Without Postgres nobody can sign in, and it says so rather than that the password is wrong.
+	for _, c := range []apiCall{
+		{method: http.MethodGet, path: "/api/v1/auth/methods"},
+		{method: http.MethodPost, path: "/api/v1/auth/login", contentType: "application/json", body: loginJSON("ada", testPassword)},
+		{method: http.MethodPost, path: "/api/v1/auth/setup", contentType: "application/json", body: loginJSON("ada", testPassword)},
+		{method: http.MethodGet, path: "/api/v1/auth/me", cookie: "mfs_" + strings.Repeat("A", 43)},
+	} {
+		code, _, body := c.do(t, client, base)
+		if code != http.StatusServiceUnavailable {
+			t.Fatalf("%s %s without Postgres: %d %s", c.method, c.path, code, body)
+		}
+		mustProblem(t, body, http.StatusServiceUnavailable, "storage_unavailable")
+	}
+
 	log := buf.String()
-	for _, secret := range []string{tokenAda, tokenBea, bogus, ck.Value, tampered} {
+	for _, secret := range []string{tokenAda, tokenBea, bogus, testPassword} {
 		if strings.Contains(log, secret) {
 			t.Fatalf("log contains %q\n%s", secret, log)
 		}
-	}
-}
-
-func TestAuthCookieExpiry(t *testing.T) {
-	buf := &lockedBuf{}
-	clock := &testClock{t: time.Date(2026, 10, 23, 1, 0, 0, 0, time.UTC)}
-	cfg := authConfig(t, zerolog.New(buf).Level(zerolog.InfoLevel), deadDSN, clock.Now)
-	r := startRunning(t, cfg, buf)
-	base := "http://" + r.s.Addr()
-	client := &http.Client{Timeout: 2 * time.Second}
-	code, hdr, body := (apiCall{
-		method: http.MethodPost, path: "/api/v1/auth/login",
-		contentType: "application/json", body: `{"token":"` + tokenAda + `"}`,
-	}).do(t, client, base)
-	if code != http.StatusNoContent {
-		t.Fatalf("login %d %s", code, body)
-	}
-	ck := assertSecureCookie(t, hdr, false)
-	_, exp, ok := openCookie(testCookieKey, ck.Value)
-	if !ok || !exp.Equal(clock.Now().Add(cookieTTL)) {
-		t.Fatalf("exp %s ok %v", exp, ok)
-	}
-	code, _, body = (apiCall{method: http.MethodGet, path: "/api/v1/auth/me", cookie: ck.Value}).do(t, client, base)
-	if code != http.StatusOK {
-		t.Fatalf("before exp %d %s", code, body)
-	}
-	clock.Set(exp.Add(-time.Second))
-	code, _, body = (apiCall{method: http.MethodGet, path: "/api/v1/auth/me", cookie: ck.Value}).do(t, client, base)
-	if code != http.StatusOK {
-		t.Fatalf("one second before exp %d %s", code, body)
-	}
-	clock.Set(exp)
-	code, _, body = (apiCall{method: http.MethodGet, path: "/api/v1/auth/me", cookie: ck.Value}).do(t, client, base)
-	if code != http.StatusUnauthorized || strings.Contains(string(body), ck.Value) {
-		t.Fatalf("at exp %d %s", code, body)
-	}
-	if strings.Contains(buf.String(), tokenAda) || strings.Contains(buf.String(), ck.Value) {
-		t.Fatal("secret in log")
 	}
 }

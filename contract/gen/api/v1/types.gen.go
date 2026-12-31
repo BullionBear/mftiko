@@ -563,6 +563,24 @@ type Assignment struct {
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
 
+// AuthMethods defines model for AuthMethods.
+type AuthMethods struct {
+	// Providers 部署有設定的 OAuth provider。
+	Providers []AuthProvider `json:"providers"`
+
+	// SetupRequired 還沒有任何帳號。
+	SetupRequired bool `json:"setup_required"`
+}
+
+// AuthProvider defines model for AuthProvider.
+type AuthProvider struct {
+	// Id `google` 或 `discord`。
+	Id string `json:"id"`
+
+	// Label 顯示用的名稱。
+	Label string `json:"label"`
+}
+
 // Condition defines model for Condition.
 type Condition struct {
 	At      time.Time `json:"at"`
@@ -702,6 +720,19 @@ type Freshness struct {
 	UnavailableRegions []string `json:"unavailable_regions"`
 }
 
+// Identity defines model for Identity.
+type Identity struct {
+	// Label 連結當時的 email（Google）或使用者名稱（Discord），只供顯示。
+	Label    string    `json:"label"`
+	LinkedAt time.Time `json:"linked_at"`
+	Provider string    `json:"provider"`
+}
+
+// IdentityList defines model for IdentityList.
+type IdentityList struct {
+	Items []Identity `json:"items"`
+}
+
 // InputDecl defines model for InputDecl.
 type InputDecl struct {
 	Digest Digest `json:"digest"`
@@ -822,18 +853,30 @@ type LogStream string
 
 // LoginRequest defines model for LoginRequest.
 type LoginRequest struct {
-	Token *string `json:"token,omitempty"`
+	// Password 建立時要 12 個字元以上、72 bytes 以下（E26-D003）。
+	Password *string `json:"password,omitempty"`
+
+	// Username 1 到 64 個英數字或 `. _ @ -`，以英數字開頭。
+	Username string `json:"username"`
 }
 
 // Me defines model for Me.
 type Me struct {
-	// ExpiresAt cookie 的到期時間；以 bearer token 認證時不填。
+	// ExpiresAt session 的到期時間；以部署設定的靜態 token 認證時是 null。
 	ExpiresAt *time.Time `json:"expires_at"`
 	Name      string     `json:"name"`
 }
 
 // Outcome `unknown` 是沒有宣告結束方式：被殺，或在 Hello 之前就死了（PROTOCOL §5.3）。
 type Outcome string
+
+// PasswordChange defines model for PasswordChange.
+type PasswordChange struct {
+	CurrentPassword *string `json:"current_password,omitempty"`
+
+	// NewPassword 12 個字元以上、72 bytes 以下。
+	NewPassword *string `json:"new_password,omitempty"`
+}
 
 // Phase `done`、`failed` 是 terminal（W5）。
 type Phase string
@@ -1206,6 +1249,9 @@ type Cursor = string
 // Limit defines model for Limit.
 type Limit = int
 
+// Provider defines model for Provider.
+type Provider = string
+
 // SessionID 6 個小寫 hex，API 隨機配發（E10-D007）。
 type SessionID = SessionIDValue
 
@@ -1250,6 +1296,21 @@ type DeleteAccountParams struct {
 type GetAccountParams struct {
 	// IncludeDeleted 為 true 時，已軟刪除的帳號也回 200，並帶 `deleted_at`（E21-D012）。省略是 false。
 	IncludeDeleted *bool `form:"include_deleted,omitempty" json:"include_deleted,omitempty"`
+}
+
+// FinishOAuthParams defines parameters for FinishOAuth.
+type FinishOAuthParams struct {
+	Code  *string `form:"code,omitempty" json:"code,omitempty"`
+	State *string `form:"state,omitempty" json:"state,omitempty"`
+	Error *string `form:"error,omitempty" json:"error,omitempty"`
+}
+
+// StartOAuthParams defines parameters for StartOAuth.
+type StartOAuthParams struct {
+	Link *bool `form:"link,omitempty" json:"link,omitempty"`
+
+	// Next 登入之後回到 console 的哪一頁。不是站內路徑就當作 `/`。
+	Next *string `form:"next,omitempty" json:"next,omitempty"`
 }
 
 // StreamEventsParams defines parameters for StreamEvents.
@@ -1347,6 +1408,12 @@ type UpdateAccountJSONRequestBody = AccountUpdate
 
 // LoginJSONRequestBody defines body for Login for application/json ContentType.
 type LoginJSONRequestBody = LoginRequest
+
+// ChangePasswordJSONRequestBody defines body for ChangePassword for application/json ContentType.
+type ChangePasswordJSONRequestBody = PasswordChange
+
+// SetupJSONRequestBody defines body for Setup for application/json ContentType.
+type SetupJSONRequestBody = LoginRequest
 
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = SessionCreate

@@ -54,6 +54,8 @@ type Option struct {
 	// The value is not copied into the response.
 	Token string
 	Name  string
+	// Password is what Login takes for Name. Its session token is Token. Empty makes every login wrong.
+	Password string
 	// Expires is copied onto Me. A nil pointer is JSON null, which is the bearer case.
 	Expires *time.Time
 	// Problem, when set, is the body of GET /auth/me. Status 401 with code
@@ -128,6 +130,7 @@ type Server struct {
 	stop           chan struct{}
 	token          string
 	name           string
+	password       string
 	expires        *time.Time
 	problem        *apiv1.Problem
 	reqID          string
@@ -174,15 +177,16 @@ type savedSession struct {
 // Start serves opt. Every field is set before the server goroutine runs.
 func Start(opt Option) *Server {
 	s := &Server{
-		stop:    make(chan struct{}),
-		token:   opt.Token,
-		name:    opt.Name,
-		expires: opt.Expires,
-		problem: opt.Problem,
-		reqID:   opt.RequestID,
-		block:   opt.Block,
-		echo:    opt.EchoAuthorization,
-		cat:     opt.Catalog,
+		stop:     make(chan struct{}),
+		token:    opt.Token,
+		name:     opt.Name,
+		password: opt.Password,
+		expires:  opt.Expires,
+		problem:  opt.Problem,
+		reqID:    opt.RequestID,
+		block:    opt.Block,
+		echo:     opt.EchoAuthorization,
+		cat:      opt.Catalog,
 	}
 	s.install(opt)
 	s.events = opt.Events
@@ -493,7 +497,45 @@ func (a *api) Logout(context.Context, apiv1.LogoutRequestObject) (apiv1.LogoutRe
 	return apiv1.Logout204Response{}, nil
 }
 
-func (a *api) Login(context.Context, apiv1.LoginRequestObject) (apiv1.LoginResponseObject, error) {
+func (a *api) Login(_ context.Context, req apiv1.LoginRequestObject) (apiv1.LoginResponseObject, error) {
+	s := a.s
+	if s.password == "" || req.Body.Username != s.name || req.Body.Password == nil || *req.Body.Password != s.password {
+		return apiv1.Login401ApplicationProblemPlusJSONResponse{
+			UnauthenticatedApplicationProblemPlusJSONResponse: apiv1.UnauthenticatedApplicationProblemPlusJSONResponse(
+				problem(http.StatusUnauthorized, apiv1.ErrorCodeUnauthenticated, "Unauthorized", "wrong username or password")),
+		}, nil
+	}
+	cookie := (&http.Cookie{Name: "mftiko_session", Value: s.token, Path: "/", HttpOnly: true, Secure: true}).String()
+	return apiv1.Login204Response{Headers: apiv1.SignedInResponseHeaders{SetCookie: &cookie}}, nil
+}
+
+// The CLI calls none of these.
+
+func (a *api) Setup(context.Context, apiv1.SetupRequestObject) (apiv1.SetupResponseObject, error) {
+	return nil, errUnused
+}
+
+func (a *api) GetAuthMethods(context.Context, apiv1.GetAuthMethodsRequestObject) (apiv1.GetAuthMethodsResponseObject, error) {
+	return nil, errUnused
+}
+
+func (a *api) ChangePassword(context.Context, apiv1.ChangePasswordRequestObject) (apiv1.ChangePasswordResponseObject, error) {
+	return nil, errUnused
+}
+
+func (a *api) ListIdentities(context.Context, apiv1.ListIdentitiesRequestObject) (apiv1.ListIdentitiesResponseObject, error) {
+	return nil, errUnused
+}
+
+func (a *api) UnlinkIdentity(context.Context, apiv1.UnlinkIdentityRequestObject) (apiv1.UnlinkIdentityResponseObject, error) {
+	return nil, errUnused
+}
+
+func (a *api) StartOAuth(context.Context, apiv1.StartOAuthRequestObject) (apiv1.StartOAuthResponseObject, error) {
+	return nil, errUnused
+}
+
+func (a *api) FinishOAuth(context.Context, apiv1.FinishOAuthRequestObject) (apiv1.FinishOAuthResponseObject, error) {
 	return nil, errUnused
 }
 

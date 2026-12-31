@@ -38,6 +38,7 @@ bins=(
 	mftiko-mdfetch
 	mftiko-migrate
 	mftiko-store
+	mftiko-user
 	mftiko-seal
 	mftiko-latency-exporter
 )

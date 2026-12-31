@@ -247,7 +247,6 @@ func newWriteEnv(t *testing.T) *writeEnv {
 	}
 	buf := &lockedBuf{}
 	cfg, err := Load(bytes.NewReader(dep), bytes.NewReader(conf), Input{
-		CookieKey:   "cookie-key",
 		AccountKeys: testAccountKeys,
 		PostgresDSN: server.DSN(),
 		Mirror: state.MirrorOptions{

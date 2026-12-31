@@ -164,7 +164,6 @@ func TestAPISealedAccountReachesReady(t *testing.T) {
 	}
 	apiLog := &safeBuf{}
 	cfg, err := api.Load(bytes.NewReader(dep), bytes.NewReader(conf), api.Input{
-		CookieKey:   "cookie-key",
 		AccountKeys: testAccountKeys,
 		PostgresDSN: s.DSN(),
 		Mirror: state.MirrorOptions{

@@ -97,7 +97,8 @@ agent 的 unit 另外：
 | sts-agent | `MFTIKO_MAX_UNPACKED_BYTES`、`MFTIKO_MAX_UNPACKED_FILES`（可省略） | 一個 rootfs 或一個 input 解開後的大小與 entry 數。省略或 0 是 4 GiB、100,000。負值讓 agent 不啟動。unit 不展開這兩個變數，行程把它們當 `-max-unpacked-bytes`、`-max-unpacked-files` 的預設。要與 `mftiko-pack data` 的同名旗標一起調。rootfs 與每個 input 各自比 |
 | sts-agent | `MFTIKO_LOG_TOKEN_SHA256`；`MFTIKO_LOG_LISTEN`、`MFTIKO_LOG_ADVERTISE`、`MFTIKO_LOG_MAX_STREAMS`、`MFTIKO_LOG_MAX_RATE`、`MFTIKO_LOG_MAX_BYTES`、`MFTIKO_LOG_KEEP`（可省略，unit 有預設） | log token 的 SHA-256，64 個小寫 hex。其餘見 [session log 端點](#session-log-端點) |
 | mftiko-latency-exporter | `MFTIKO_LATENCY_ADDR` | 私有的 `host:port`。見[延遲 exporter](#延遲-exporter) |
-| API | `MFTIKO_COOKIE_KEY`、`MFTIKO_ACCOUNT_KEYS`、`MFTIKO_POSTGRES_DSN` | cookie 的 HMAC 金鑰、帳號憑證的 AEAD 金鑰（E21-D020）、資料庫擁有者的 DSN。log token 不在 env，是檔案 `/etc/mftiko/api/log-token` |
+| API | `MFTIKO_ACCOUNT_KEYS`、`MFTIKO_POSTGRES_DSN` | 帳號憑證的 AEAD 金鑰（E21-D020）、資料庫擁有者的 DSN。log token 不在 env，是檔案 `/etc/mftiko/api/log-token` |
+| API | `MFTIKO_GOOGLE_CLIENT_SECRET`、`MFTIKO_DISCORD_CLIENT_SECRET`（可省略） | 有設定該 provider 才要，見[登入與使用者](#登入與使用者) |
 | SYM | `DATABASE_URL`、`NATS_URL` | `-nats-creds` 固定 `/etc/mftiko/sym/nats.creds`，即 `mftiko-nats-dev` 的 `creds/sym-{inst}.creds`（E12-D079）。`MFTIKO_SYM_FEEDS` 可省略，省略就是全部 feed |
 | SYM | `MFTIKO_SYM_GRPC_ADDR`、`MFTIKO_SYM_GRPC_TOKEN_FILE`（可省略） | 對外的 gRPC（契約 S）。兩個都省略就不開，SYM 只走 NATS。開的時候是私有的 `host:7450` 與 `/etc/mftiko/sym/grpc-tokens`；只給位址不給 token 檔，SYM 起不來（E22-D007）。見 [SYM 的 gRPC](#sym-的-grpc) |
 
@@ -112,6 +113,43 @@ printf 'v1:%s\n' "$(openssl rand -base64 32 | tr -d '\n')"
 換鑰時把新版本放在最前面，舊版本留在同一串，等每個 replica 的 `mftiko_account_key_old` 回到 0 再拿掉舊版本。步驟與拿太早的後果見 [runbook](runbook.md#261-輪換-api-的帳號金鑰)。金鑰遺失，帳號要重新輸入（E21-D003）。
 
 API 的 JSON 沒有 TD 公鑰。`/td/{inst}/pubkey` 由該 TD agent 在當選後寫，API 只讀（E21-D004、E21-D064）。設定檔裡還有 `td_keys` 時 API 拒絕啟動。agent 還沒寫上公鑰時，要封給該 instance 的 session 回 409 `td_pubkey_unavailable`。
+
+## 登入與使用者
+
+依 [DECISIONS.md](DECISIONS.md) E26-D001–E26-D005。人以帳號密碼登入 console 與 CLI，使用者存在 Postgres 的 `users`；程式用 API JSON 的靜態 token（`users[]`，README「API authentication」）。
+
+**第一個使用者。** 還沒有任何使用者時，console 的登入頁直接讓人建立，先到先得。所以新部署、或從 E26 之前的版本升級，**在 API 對外之前先在主機上建好**，就沒有這段空窗：
+
+```sh
+B=/opt/mftiko/releases/<tag>/bin                    # 還沒 switch 也能跑
+"$B/mftiko-migrate" -database "$DATABASE_URL" up    # 升級時：先套 0016，只新增表，舊版照跑
+"$B/mftiko-user" -database "$DATABASE_URL" set <名字>
+```
+
+只有自己連得到的環境，直接打開 console 建立即可。API 的 log 有一行 `first user created`，帶名字與來源位址。
+
+**忘記密碼、多一個人、刪掉一個人**都用 `mftiko-user`（`set`、`list`、`delete`），不必重啟 API。`set` 會讓那個人在所有地方登出，跑著的 API 最多 30 秒後生效。密碼 12 個字元以上、72 bytes 以下。知道舊密碼時，在 console 的 Settings（點自己的名字）改。
+
+**session** 是 `user_sessions` 的一列，30 天到期，只存 token 的 SHA-256。懷疑外洩就 `mftiko-user set` 換密碼，或 `DELETE FROM user_sessions` 讓全部人重新登入。Postgres 停機時，已經登入的人照樣看得到 console（該 replica 查過的 session），不能新登入。
+
+**HTTPS。** cookie 一律 `Secure`（E10-D050）。不在 localhost 又走明文 HTTP 時，瀏覽器不會留下 cookie，登入頁會說明原因。
+
+### Google 與 Discord 登入（可省略）
+
+1. 在 provider 註冊一個 OAuth client（Google 是「Web application」），redirect URI 填 `<public_url>/api/v1/auth/oauth/google/callback`，Discord 是 `…/discord/callback`。
+2. API JSON 加上 `public_url` 與要用的 provider，client secret 放 `/etc/mftiko/api/env`，重啟 `mftiko-api`：
+
+   ```json
+   "public_url": "https://mftiko.example.com",
+   "oauth": {"google": {"client_id": "…"}, "discord": {"client_id": "…"}}
+   ```
+
+3. 先以密碼登入，在 Settings 按 Link。之後登入頁的按鈕就能用。
+
+- **只有連結過的帳號能登入**，看的是 provider 的永久 id，不是 email。沒連結的帳號，登入頁會說明。
+- `public_url` 是瀏覽器看到的位址，`https://`，或 localhost 的 `http://`；沒有路徑。provider 不必連得到它，但 API 主機要連得出去：Google 是 `oauth2.googleapis.com` 與 `openidconnect.googleapis.com`，Discord 是 `discord.com`，都是 443。
+- 設了 `oauth` 卻少 secret 或 `public_url`，API 起不來，錯誤會寫少了哪一個。拿掉 provider 就停用，已有的連結留在資料庫。
+- 失敗的原因在 API 的 log（`"message":"oauth"`）。
 
 ## controller
 
@@ -664,7 +702,7 @@ scrape_configs:
 
 沒有 feeds、沒有 accounts 的 session 會跑起來（[上傳資料 artifact](#上傳資料-artifact) 的 dev）。`examples/strategies/hello` 在 params 是空的時候，`OnInit` 直接返回，不訂行情、不下單。開了 event log 就有 hook 的 histogram。md 與 order 的系列要紀錄裡真的有那些框。
 
-CLI 的 context 與 `mftiko login` 見 [cli.md](cli.md)。dev 的 token 在 `deploy/dev/data/api/token`。
+CLI 的 context 與 `mftiko login` 見 [cli.md](cli.md)。dev 給腳本用的 token 在 `deploy/dev/data/api/token`。
 
 ```sh
 make dev-up

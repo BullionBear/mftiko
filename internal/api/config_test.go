@@ -26,7 +26,6 @@ const testAccountKeys = "v1:ERERERERERERERERERERERERERERERERERERERERERE="
 func testInput(t *testing.T) Input {
 	t.Helper()
 	return Input{
-		CookieKey:   "cookie-key",
 		AccountKeys: testAccountKeys,
 		PostgresDSN: "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
 	}
@@ -114,7 +113,7 @@ func TestLoadDefaults(t *testing.T) {
 	if len(cfg.Allow) != 1 || cfg.Allow[0] != "*" {
 		t.Fatalf("allow %+v", cfg.Allow)
 	}
-	if cfg.CookieKey != "cookie-key" || cfg.AccountKeys.Current() != 1 {
+	if cfg.AccountKeys.Current() != 1 {
 		t.Fatal("secrets were not copied")
 	}
 	if cfg.LogToken != "" {
@@ -269,11 +268,49 @@ func TestPostgresDSN(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "postgres DSN is required") {
 		t.Fatal(err)
 	}
-	in = testInput(t)
-	in.CookieKey = ""
-	_, err = Load(strings.NewReader(goodDeploy()), strings.NewReader(goodConfig()), in)
-	if err == nil || !strings.Contains(err.Error(), "cookie key is required") {
+}
+
+func TestLoadOAuth(t *testing.T) {
+	load := func(conf string, secrets map[string]string) (Config, error) {
+		in := testInput(t)
+		in.OAuthSecrets = secrets
+		return Load(strings.NewReader(goodDeploy()), strings.NewReader(conf), in)
+	}
+	both := map[string]string{"google": "g-secret", "discord": "d-secret"}
+	cfg, err := load(`{"public_url": "https://desk.example/", "oauth": {"discord": {"client_id": "d"}, "google": {"client_id": "g"}}}`, both)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.PublicURL != "https://desk.example" || len(cfg.OAuth) != 2 || cfg.OAuth[0].id != "google" || cfg.OAuth[0].clientID != "g" ||
+		cfg.OAuth[0].secret != "g-secret" || cfg.OAuth[1].id != "discord" {
+		t.Fatalf("public_url %q, %d providers", cfg.PublicURL, len(cfg.OAuth))
+	}
+	// A secret without a provider is not an error: that is how one is switched off.
+	if cfg, err := load(`{}`, both); err != nil || len(cfg.OAuth) != 0 {
+		t.Fatalf("no provider: %v, %d", err, len(cfg.OAuth))
+	}
+	for _, ok := range []string{"http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]"} {
+		if _, err := load(`{"public_url": "`+ok+`"}`, nil); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	const google = `"oauth": {"google": {"client_id": "g"}}`
+	for _, tc := range []struct {
+		conf    string
+		secrets map[string]string
+		want    string
+	}{
+		{`{"public_url": "https://desk.example", ` + google + `}`, nil, EnvGoogleSecret},
+		{`{` + google + `}`, both, "public_url is required"},
+		{`{"public_url": "https://desk.example", "oauth": {"google": {}}}`, both, "client_id is empty"},
+		{`{"public_url": "https://desk.example", "oauth": {"github": {"client_id": "x"}}}`, both, `unknown provider "github"`},
+		{`{"public_url": "http://10.0.0.5:8080", ` + google + `}`, both, "public_url must be"},
+		{`{"public_url": "https://desk.example/console", ` + google + `}`, both, "public_url must be"},
+		{`{"public_url": "desk.example", ` + google + `}`, both, "public_url must be"},
+	} {
+		if _, err := load(tc.conf, tc.secrets); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "g-secret") {
+			t.Errorf("%s: %v, want %q", tc.conf, err, tc.want)
+		}
 	}
 }
 

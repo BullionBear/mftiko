@@ -20,16 +20,17 @@ import (
 )
 
 // Environment variables for secrets. The command's flags override them.
-// The cookie key and Postgres DSN are E10-D023. Account keys are E21-D020.
+// The Postgres DSN is E10-D023. Account keys are E21-D020. The client secrets are E26-D004.
 const (
-	// EnvCookieKey is the HMAC-SHA256 key every replica uses to sign the console cookie (E10-D009).
-	EnvCookieKey = "MFTIKO_COOKIE_KEY"
 	// EnvAccountKeys is the AEAD key ring for account credentials, shared by every replica (E21-D020).
 	// The form is v<version>:<standard base64>, comma-separated. The first key encrypts.
 	EnvAccountKeys = "MFTIKO_ACCOUNT_KEYS"
 	// EnvPostgresDSN is the Postgres connection string. Run opens a pool and does not wait for it to
 	// connect. Readiness does not use it (E10-D048, modifies E10-D024).
 	EnvPostgresDSN = "MFTIKO_POSTGRES_DSN"
+	// EnvGoogleSecret and EnvDiscordSecret are the OAuth client secrets, needed when -config has that provider (E26-D004).
+	EnvGoogleSecret  = "MFTIKO_GOOGLE_CLIENT_SECRET"
+	EnvDiscordSecret = "MFTIKO_DISCORD_CLIENT_SECRET"
 )
 
 // Defaults of the API JSON. A zero or omitted duration selects the default (E10-D017, E10-D014, E10-D027, E10-D029).
@@ -50,7 +51,8 @@ const (
 // this prefix and nothing narrower (E10-D025, PROTOCOL §3.1).
 const keyPrefix = state.Root + "/"
 
-// User is one operator. Token is the SHA-256 of their static token; the token itself is not stored (E10-D009).
+// User is one static token, for a program such as a PMS (E26-D005). Token is its SHA-256; the token itself is not stored
+// (E10-D009). People are not here: they have accounts in Postgres (package users).
 type User struct {
 	Name  string
 	Token [32]byte
@@ -59,7 +61,6 @@ type User struct {
 // Input is everything that is not the two JSON files: secrets, the web directory, TLS, and test knobs.
 // A flag overrides the environment variable of the same secret (E10-D023).
 type Input struct {
-	CookieKey string
 	// AccountKeys is MFTIKO_ACCOUNT_KEYS (E21-D020). Empty or malformed fails Load.
 	AccountKeys string
 	PostgresDSN string
@@ -72,6 +73,8 @@ type Input struct {
 	// LogToken is the raw bearer sent to an STS agent for session logs (E14-D001, E14-D026).
 	// Empty leaves the process up; the two log routes then answer 503 logs_unavailable.
 	LogToken string
+	// OAuthSecrets is the client secret of each OAuth provider, by its id in -config (E26-D004).
+	OAuthSecrets map[string]string
 }
 
 // Kind is one account kind the API lists and checks (E03-D001, E10-D034). cmd/mftiko-api fills it from the
@@ -108,7 +111,10 @@ type Config struct {
 	TDReplicaGrace time.Duration
 	Registry       artifact.Registry // no address: each repository names its host (E10-D122)
 	Catalog        *artifact.Catalog // set by Load; nil does not dial
-	CookieKey      string
+	// PublicURL is where browsers reach the console, without a path. The OAuth redirect URIs start with it (E26-D004).
+	PublicURL string
+	// OAuth is the providers a person may sign in with besides a password, in the order the console shows them.
+	OAuth []oauthClient
 	// AccountKeys encrypts credentials at rest. The first key is current (E21-D020). Do not log a Config.
 	AccountKeys accountkey.Box
 	PostgresDSN string // the business tables and the control plane's store
@@ -139,17 +145,23 @@ const errTDKeysRemoved = "td_keys is removed; publish the public key at /td/{ins
 
 // configFile is the -config JSON (E10-D023). Durations are Go duration strings; empty or zero means the default.
 type configFile struct {
-	Users            []configUser    `json:"users"`
-	Allow            []string        `json:"allow"`
-	RemovedTDKeys    json.RawMessage `json:"td_keys"`
-	Retention        string          `json:"retention"`
-	UnavailableAfter string          `json:"unavailable_after"`
-	Listen           string          `json:"listen"`
-	ShutdownTimeout  string          `json:"shutdown_timeout"`
-	TDReplicaGrace   string          `json:"td_replica_grace"`
-	RegistryCreds    string          `json:"registry_creds"`
-	PlainHTTPHosts   []string        `json:"plain_http_hosts"`
-	MaxInputBytes    int64           `json:"max_input_bytes"`
+	Users            []configUser           `json:"users"`
+	Allow            []string               `json:"allow"`
+	RemovedTDKeys    json.RawMessage        `json:"td_keys"`
+	Retention        string                 `json:"retention"`
+	UnavailableAfter string                 `json:"unavailable_after"`
+	Listen           string                 `json:"listen"`
+	ShutdownTimeout  string                 `json:"shutdown_timeout"`
+	TDReplicaGrace   string                 `json:"td_replica_grace"`
+	RegistryCreds    string                 `json:"registry_creds"`
+	PlainHTTPHosts   []string               `json:"plain_http_hosts"`
+	MaxInputBytes    int64                  `json:"max_input_bytes"`
+	PublicURL        string                 `json:"public_url"`
+	OAuth            map[string]configOAuth `json:"oauth"`
+}
+
+type configOAuth struct {
+	ClientID string `json:"client_id"`
 }
 
 type configUser struct {
@@ -173,7 +185,9 @@ func Load(deployment, config io.Reader, in Input) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	cfg.CookieKey = in.CookieKey
+	if cfg.PublicURL, cfg.OAuth, err = parseOAuth(file.PublicURL, file.OAuth, in.OAuthSecrets); err != nil {
+		return Config{}, err
+	}
 	keys, err := accountkey.Parse(in.AccountKeys)
 	if err != nil {
 		return Config{}, err
@@ -440,9 +454,6 @@ func (c Config) validate() error {
 	}
 	if c.Mirror.Poll < 0 || c.Mirror.MinBackoff < 0 || c.Mirror.MaxBackoff < 0 {
 		return errors.New("negative mirror option")
-	}
-	if c.CookieKey == "" {
-		return errors.New("cookie key is required")
 	}
 	if c.AccountKeys.Current() == 0 {
 		return errors.New("account keys are required")

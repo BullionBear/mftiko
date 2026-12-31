@@ -157,3 +157,8 @@ GET /accounts/{api_id} removed the required property `td_instance` from the resp
 PUT /accounts/{api_id} removed the required property `region` from the response with the `200` status
 PUT /accounts/{api_id} removed the required property `td_instance` from the response with the `200` status
 POST /sessions added the new required request property `accounts/items/td_instance`
+
+# E26-D007: api.v1 4.0.0 signs in with a username and a password instead of a token. These lines match only this diff.
+# A later base already contains the break, so they match nothing and stay dormant.
+POST /auth/login added the new required request property `password`
+POST /auth/login added the new required request property `username`

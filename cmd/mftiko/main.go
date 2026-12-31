@@ -1,6 +1,7 @@
 // Command mftiko is the API client (E11-D001).
 //
-//	mftiko login
+//	mftiko login [-username <name>]
+//	mftiko logout
 //	mftiko whoami
 //	mftiko strategy list <repository>
 //	mftiko instance list

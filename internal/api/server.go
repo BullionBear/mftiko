@@ -47,6 +47,12 @@ type Server struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
+	// sessions, guessing and guessDelay belong to auth.go; oauthHTTP to oauth.go.
+	sessions   sessionCache
+	guessing   sync.Mutex
+	guessDelay time.Duration // wrongPasswordDelay; tests shorten it
+	oauthHTTP  *http.Client
+
 	catalog         tagCatalog
 	strategyOnce    sync.Once
 	strategyHandler http.Handler
@@ -118,7 +124,9 @@ func start(cfg Config) (*Server, error) {
 		cfg: cfg, st: st, log: cfg.Log, now: cfg.Now,
 		ids: defaultIDs,
 		ctx: ctx, cancel: cancel,
-		logClient: newLogClient(),
+		logClient:  newLogClient(),
+		guessDelay: wrongPasswordDelay,
+		oauthHTTP:  &http.Client{Timeout: oauthCallTimeout},
 	}
 	if s.now == nil {
 		s.now = time.Now

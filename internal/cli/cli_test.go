@@ -558,15 +558,17 @@ func TestUsage(t *testing.T) {
 	noLeak(t, tokenA, got.out+got.err)
 }
 
-func TestLoginPromptsOnTTY(t *testing.T) {
-	srv := apitest.Start(apitest.Option{Token: tokenA, Name: "ada"})
+// At a terminal login asks for the username, then for the password. The prompts and the hidden echo are tty.Prompt's.
+func TestLoginAsksOnTTY(t *testing.T) {
+	const password = "correct horse battery"
+	srv := apitest.Start(apitest.Option{Token: tokenA, Name: "ada", Password: password})
 	defer srv.Close()
 	home := t.TempDir()
 	writeConfig(t, home, configYAML(srv.URL(), true, ""))
 	var stderr bytes.Buffer
 	app := &App{
 		ctx:    context.Background(),
-		Stdin:  strings.NewReader(tokenA + "\n"),
+		Stdin:  strings.NewReader("ada\n" + password + "\n"),
 		Stdout: &bytes.Buffer{},
 		Stderr: &stderr,
 		env:    func(string) string { return "" },
@@ -577,10 +579,7 @@ func TestLoginPromptsOnTTY(t *testing.T) {
 	if code := runLogin(app); code != ExitOK {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
 	}
-	if !strings.HasPrefix(stderr.String(), "Token: ") {
-		t.Fatalf("stderr %q", stderr.String())
-	}
-	noLeak(t, tokenA, stderr.String())
+	noLeak(t, password, stderr.String())
 }
 
 func TestHeaders(t *testing.T) {
@@ -610,7 +609,7 @@ func TestHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := api.logout(context.Background()); err != nil {
+	if _, err := api.Logout(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	logout := srv.Calls()[1]

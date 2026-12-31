@@ -163,19 +163,27 @@ func TestAuditRows(t *testing.T) {
 	}
 
 	code, hdr, body = (apiCall{
-		method: http.MethodPost, path: "/api/v1/auth/login",
-		contentType: "application/json", body: `{"token":"` + tokenAda + `","extra":1}`,
+		method: http.MethodPost, path: "/api/v1/auth/setup",
+		contentType: "application/json", body: `{"username":"yite","password":"` + testPassword + `","extra":1}`,
 	}).do(t, client, base)
 	if code != http.StatusNoContent {
-		t.Fatalf("login %d %s", code, body)
+		t.Fatalf("setup %d %s", code, body)
 	}
-	loginRow := waitAuditID(t, conn, hdr.Get(headerRequestID))
-	var loginBody map[string]any
-	// token is removed; the remaining field is kept (E10-D052).
-	if loginRow.User != "ada" || loginRow.Status != http.StatusNoContent || loginRow.Body == nil ||
-		json.Unmarshal([]byte(*loginRow.Body), &loginBody) != nil || loginBody["extra"] != float64(1) ||
-		loginBody["token"] != nil || strings.Contains(*loginRow.Body, tokenAda) {
-		t.Fatalf("login row %+v body %s", loginRow, stringOr(loginRow.Body))
+	setupRow := waitAuditID(t, conn, hdr.Get(headerRequestID))
+	var setupBody map[string]any
+	// The password is removed; the remaining fields are kept (E10-D052, E26-D002).
+	if setupRow.User != "yite" || setupRow.Status != http.StatusNoContent || setupRow.Body == nil ||
+		json.Unmarshal([]byte(*setupRow.Body), &setupBody) != nil || setupBody["extra"] != float64(1) ||
+		setupBody["username"] != "yite" || len(setupBody) != 2 {
+		t.Fatalf("setup row %+v body %s", setupRow, stringOr(setupRow.Body))
+	}
+	const oauthQuery = "?code=" + querySecret + "&state=" + querySecret + "&scope=email"
+	code, hdr, _ = (apiCall{method: http.MethodGet, path: "/api/v1/auth/oauth/google/callback" + oauthQuery}).do(t, client, base)
+	if code != http.StatusNotFound {
+		t.Fatalf("callback of a provider that is not configured: %d", code)
+	}
+	if row := waitAuditID(t, conn, hdr.Get(headerRequestID)); row.Query != "scope=email" {
+		t.Fatalf("callback query %q", row.Query)
 	}
 
 	xff := http.Header{"X-Forwarded-For": {xffSpoof}, "X-Request-Id": {"from-client"}}
@@ -359,14 +367,7 @@ func TestAuditDeadPostgres(t *testing.T) {
 	r := startRunning(t, cfg, buf)
 	base := "http://" + r.s.Addr()
 	client := &http.Client{Timeout: time.Second}
-	code, _, body := (apiCall{
-		method: http.MethodPost, path: "/api/v1/auth/login",
-		contentType: "application/json", body: `{"token":"` + tokenAda + `"}`,
-	}).do(t, client, base)
-	if code != http.StatusNoContent || strings.Contains(string(body), tokenAda) {
-		t.Fatalf("login %d %s", code, body)
-	}
-	code, _, body = (apiCall{method: http.MethodGet, path: "/api/v1/auth/me", bearer: tokenAda}).do(t, client, base)
+	code, _, body := (apiCall{method: http.MethodGet, path: "/api/v1/auth/me", bearer: tokenAda}).do(t, client, base)
 	if code != http.StatusOK || strings.Contains(string(body), tokenAda) {
 		t.Fatalf("me %d %s", code, body)
 	}
@@ -540,7 +541,6 @@ func TestReadyIgnoresAuditFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := Load(bytes.NewReader(dep), bytes.NewReader(conf), Input{
-		CookieKey:   testCookieKey,
 		AccountKeys: testAccountKeys,
 		PostgresDSN: deadDSN,
 		Mirror: state.MirrorOptions{

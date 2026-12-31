@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -296,7 +297,7 @@ func strPtr(s string) *string {
 	return &s
 }
 
-// redactedBody applies E10-D052. Credential and token fields are removed before the size is measured.
+// redactedBody applies E10-D052. Credential, token and password fields are removed before the size is measured.
 // A non-JSON body, an empty body, or a body over the read limit stores no content.
 func redactedBody(raw []byte, tooBig, write bool) (stored []byte, n *int64, truncated bool, parsed any) {
 	if !write {
@@ -326,12 +327,20 @@ func redactedBody(raw []byte, tooBig, write bool) (stored []byte, n *int64, trun
 	return stored, n, truncated, v
 }
 
-// redactValue removes account credentials and token fields at every object (E10-D010, E10-D052).
+// secretFields are the members of a body, and secretParams the query parameters, that the audit never keeps (E10-D010,
+// E10-D052, E26-D002). code and state are what an OAuth provider sends back.
+var (
+	secretFields = []string{"credentials", "token", "password", "current_password", "new_password"}
+	secretParams = []string{"credentials", "token", "code", "state"}
+)
+
+// redactValue removes the secret fields at every object.
 func redactValue(v any) {
 	switch x := v.(type) {
 	case map[string]any:
-		delete(x, "credentials")
-		delete(x, "token")
+		for _, f := range secretFields {
+			delete(x, f)
+		}
 		for _, child := range x {
 			redactValue(child)
 		}
@@ -382,17 +391,18 @@ func truncateJSON(redacted []byte) ([]byte, bool) {
 	}
 }
 
-// auditQuery keeps the raw query unless it carries a token or credentials parameter.
+// auditQuery keeps the raw query unless it carries one of secretParams.
 func auditQuery(raw string) string {
 	if raw == "" {
 		return ""
 	}
 	vals, err := url.ParseQuery(raw)
-	if err != nil || (!vals.Has("token") && !vals.Has("credentials")) {
+	if err != nil || !slices.ContainsFunc(secretParams, vals.Has) {
 		return clip(raw, maxAuditText)
 	}
-	vals.Del("token")
-	vals.Del("credentials")
+	for _, p := range secretParams {
+		vals.Del(p)
+	}
 	return clip(vals.Encode(), maxAuditText)
 }
 

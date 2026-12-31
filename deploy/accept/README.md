@@ -297,7 +297,7 @@ $A e2e-up
 
 session log（E14）：兩個副本帶 `-log-token /work/e2e/log-token`。`sts1`、`sts2` 共用 runner 的網路，log 端點分別聽 `127.0.0.1:7442`、`127.0.0.1:7443`，`-log-advertise` 相同，只拿到 `log-token.sha256`。兩者的 worker 輸出都設成 64 KiB 輪替、保留 3 份（`-log-max-bytes 65536 -log-keep 3`），`cli logs` 才看得到輪替。
 
-副本 a 也服務 console，對外是 `http://127.0.0.1:18080`（`ACCEPT_API_PORT`），用 `data/work/e2e/token` 登入。API 啟動時會打開 `web/build` 並一直持有，所以重新 `make web` 之後要 `$A stop-api a && $A api a`。
+副本 a 也服務 console，對外是 `http://127.0.0.1:18080`（`ACCEPT_API_PORT`），以使用者 `accept`、`data/work/e2e/password` 裡的密碼登入（E26-D001；`e2e-up` 以 `mftiko-user` 建立）。CLI 與驅動程式用 `data/work/e2e/token`。API 啟動時會打開 `web/build` 並一直持有，所以重新 `make web` 之後要 `$A stop-api a && $A api a`。
 
 行程的 log 都在 `data/work/e2e/`：`controller-<n>.log`、`sts1-<n>.log`、`sts2-<n>.log`、`api-a-<n>.log`、`api-b-<n>.log`。STS worker 的 log 在 runner 的 `/var/sts/<instance>/log/sts/`。
 
@@ -427,7 +427,7 @@ $A e2e cli store up
 $A console-smoke
 ```
 
-在這台機器上用 Playwright（`web/e2e/smoke.spec.ts`）從 console 走一次主流程：登入、建帳號（`binanceum.creds.json`）、在精靈裡部署 hello（feed、帳號、algo_id 2）、詳細頁看到 `running`、兩個依賴 `ready`、log 的主機與路徑；Logs 區塊打開 Follow，切到 stderr 看到 hello 的 `OnRecon`，再切回 stdout，Download 拿到 gzip；結束後看到 `done` 與 `ended_by_spec`，Logs 區塊顯示「已結束」，刪除帳號、登出。環境變數 `MFTIKO_E2E_URL`、`MFTIKO_E2E_TOKEN`、`MFTIKO_E2E_CREDS` 可以改目標與檔案。失敗時的 trace 在 `web/test-results/`。
+在這台機器上用 Playwright（`web/e2e/smoke.spec.ts`）從 console 走一次主流程：登入、建帳號（`binanceum.creds.json`）、在精靈裡部署 hello（feed、帳號、algo_id 2）、詳細頁看到 `running`、兩個依賴 `ready`、log 的主機與路徑；Logs 區塊打開 Follow，切到 stderr 看到 hello 的 `OnRecon`，再切回 stdout，Download 拿到 gzip；結束後看到 `done` 與 `ended_by_spec`，Logs 區塊顯示「已結束」，刪除帳號、登出。環境變數 `MFTIKO_E2E_URL`、`MFTIKO_E2E_USER`、`MFTIKO_E2E_PASSWORD`、`MFTIKO_E2E_CREDS` 可以改目標與檔案。失敗時的 trace 在 `web/test-results/`。
 
 ## 收尾與紀錄
 

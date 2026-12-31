@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/BullionBear/mftiko/internal/cli/tty"
 )
 
 func TestCredentialEchoOff(t *testing.T) {
@@ -44,7 +46,7 @@ func TestCredentialEchoOff(t *testing.T) {
 	if err := unix.IoctlSetTermios(int(slave.Fd()), unix.TCSETS, term); err != nil {
 		t.Fatal(err)
 	}
-	restore, err := withoutEcho(slave)
+	restore, err := tty.WithoutEcho(slave)
 	if err != nil {
 		t.Fatal(err)
 	}

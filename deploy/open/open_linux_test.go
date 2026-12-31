@@ -294,7 +294,7 @@ func deployment(t *testing.T) *stack {
 
 	secret := func(b byte) string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)) }
 	d.run("mftiko-api", "api", []string{
-		"MFTIKO_POSTGRES_DSN=" + d.pg, "MFTIKO_COOKIE_KEY=" + secret(1), "MFTIKO_ACCOUNT_KEYS=v1:" + secret(2),
+		"MFTIKO_POSTGRES_DSN=" + d.pg, "MFTIKO_ACCOUNT_KEYS=v1:" + secret(2),
 	}, "-in", d.path("deployment.json"), "-config", d.path("api.json"))
 	d.run("mftiko-controller", "controller", d.store("controller"), "-in", d.path("deployment.json"))
 	agent := func(plane, name string, args ...string) {

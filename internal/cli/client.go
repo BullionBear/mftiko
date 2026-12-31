@@ -71,12 +71,18 @@ type API struct {
 // skipped. The generated client joins paths against the server URL, so the
 // server passed to it ends in /api/v1/.
 func Dial(e Endpoint) (*API, error) {
+	a, err := dial(e)
+	if err == nil && tokenInvalid(e.Token) {
+		return nil, usage("token must be one line")
+	}
+	return a, err
+}
+
+// dial is Dial for login too, which has no token yet.
+func dial(e Endpoint) (*API, error) {
 	raw, tr, err := prepare(e)
 	if err != nil {
 		return nil, err
-	}
-	if tokenInvalid(e.Token) {
-		return nil, usage("token must be one line")
 	}
 	a := &API{token: e.Token, ua: UserAgent(), base: raw}
 	a.hc = &http.Client{
@@ -150,9 +156,37 @@ func refuseRedirect(*http.Request, []*http.Request) error {
 // edit sets the bearer token and the user agent. It does not set Content-Type:
 // a request without a body must not gain one (E10-D110, E11-D008).
 func (a *API) edit(_ context.Context, req *http.Request) error {
-	req.Header.Set("Authorization", "Bearer "+a.token)
+	if a.token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.token)
+	}
 	req.Header.Set("User-Agent", a.ua)
 	return nil
+}
+
+// Login calls POST /auth/login. The session token is the value of the cookie it sets, which the API takes as a bearer
+// too (E26-D002); it is empty when the answer is not 204.
+func (a *API) Login(ctx context.Context, username, password string) (Result, string, error) {
+	var token string
+	res, err := a.roundTrip(ctx, func(ctx context.Context) (*http.Response, error) {
+		resp, err := a.gen.Login(ctx, apiv1.LoginRequest{Username: username, Password: &password})
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range resp.Cookies() {
+			if c.Name == "mftiko_session" {
+				token = c.Value
+			}
+		}
+		return resp, nil
+	})
+	return res, token, err
+}
+
+// Logout calls POST /auth/logout, which has no body.
+func (a *API) Logout(ctx context.Context) (Result, error) {
+	return a.roundTrip(ctx, func(ctx context.Context) (*http.Response, error) {
+		return a.gen.Logout(ctx)
+	})
 }
 
 // GetMe calls GET /auth/me.
@@ -302,14 +336,6 @@ func (a *API) CreateSession(ctx context.Context, key string, body []byte) (Resul
 	params := &apiv1.CreateSessionParams{IdempotencyKey: &idem}
 	return a.roundTrip(ctx, func(ctx context.Context) (*http.Response, error) {
 		return a.gen.CreateSessionWithBody(ctx, params, "application/json", bytes.NewReader(body))
-	})
-}
-
-// logout calls POST /auth/logout, which has no body. Tests use it to check
-// that Content-Type stays unset.
-func (a *API) logout(ctx context.Context) (Result, error) {
-	return a.roundTrip(ctx, func(ctx context.Context) (*http.Response, error) {
-		return a.gen.Logout(ctx)
 	})
 }
 

@@ -41,6 +41,7 @@ cmd/                      one directory per binary (bin/<name> after `make build
   mftiko-sym              symbol service: NATS always; SymService over gRPC with -grpc-addr and a bearer token file (docs/operations.md, "SYM 的 gRPC")
   mftiko-migrate          applies the PostgreSQL migrations (a deploy step)
   mftiko-store            the control plane store: its roles, its state, an import from etcd, and what a restore needs
+  mftiko-user             the people who sign in: add one, reset a password, delete
   mftiko-pack             packs a strategy binary into an OCI artifact and pushes it
   mftiko-controller       controller: one leader, derives demands
   mftiko-nats-dev         generates dev NATS operator, accounts and user creds, and checks them
@@ -82,7 +83,7 @@ docs/                     DECISIONS.md, PROTOCOL.md, runbook.md (alerts and oper
 | `make test` / `make test-race` / `make vet` | Go tests / with the race detector, uncached / vet |
 | `make check` | `proto-lint`, `proto-breaking`, `openapi-lint`, `openapi-breaking`, `gen-check`, `vet`, `build`, `cli-dist`, `test-race`, `sdk-conformance`, `web-check`, `web`, `server-dist` (CI runs these from `.github/workflows/ci.yml`) |
 | `make web` / `make web-dev` / `make web-check` | build, dev server, svelte-check |
-| `make dev-up` / `make dev-down` | generate dev NATS credentials and API config (`deploy/dev/data/api`, token in `token`), build Linux binaries (`mftiko-api`, `mftiko-controller`, `mftiko-sts-agent`, `mftiko-shim`, `mftiko-webhook-dev`, `mftiko-latency-exporter`, `mftiko-sym`, and the example strategies in `bin/linux/examples/`) and the console, then start / stop a local PostgreSQL (with the migrations and the control plane's roles applied), NATS, registry, SYM (refreshing `DEV_SYM_FEEDS`, default `BinanceUM/Perp`; gRPC on `127.0.0.1:7450`, token in `deploy/dev/data/sym/token`), the API with the console on `127.0.0.1:8080`, the controller and the STS agent `sts1` (Docker); `dev-up` waits until all are healthy. Sessions with no feeds and no accounts run; `md1` and `td1` are not started (docs/operations.md, "dev"). Alongside: Alloy sends sts1's strategy stderr to Loki (`127.0.0.1:3100`), Prometheus (`127.0.0.1:9090`) scrapes the API and `mftiko-latency-exporter` (no latency alerts; E17-D006), and both the API rules and Loki send alerts to one Alertmanager (`127.0.0.1:9093`), which writes each one to `deploy/dev/data/webhook/received.jsonl` (E16-03; docs/operations.md, "策略 log 與告警") |
+| `make dev-up` / `make dev-down` | generate dev NATS credentials and API config (`deploy/dev/data/api`, the CLI's token in `token`), build Linux binaries (`mftiko-api`, `mftiko-controller`, `mftiko-sts-agent`, `mftiko-shim`, `mftiko-webhook-dev`, `mftiko-latency-exporter`, `mftiko-sym`, and the example strategies in `bin/linux/examples/`) and the console, then start / stop a local PostgreSQL (with the migrations and the control plane's roles applied), NATS, registry, SYM (refreshing `DEV_SYM_FEEDS`, default `BinanceUM/Perp`; gRPC on `127.0.0.1:7450`, token in `deploy/dev/data/sym/token`), the API with the console on `127.0.0.1:8080` (it asks you to make a user the first time), the controller and the STS agent `sts1` (Docker); `dev-up` waits until all are healthy. Sessions with no feeds and no accounts run; `md1` and `td1` are not started (docs/operations.md, "dev"). Alongside: Alloy sends sts1's strategy stderr to Loki (`127.0.0.1:3100`), Prometheus (`127.0.0.1:9090`) scrapes the API and `mftiko-latency-exporter` (no latency alerts; E17-D006), and both the API rules and Loki send alerts to one Alertmanager (`127.0.0.1:9093`), which writes each one to `deploy/dev/data/webhook/received.jsonl` (E16-03; docs/operations.md, "策略 log 與告警") |
 | `make accept-up` / `make accept-down` | start / stop the acceptance stack; the checks themselves, including the end-to-end ones (`accept.sh e2e-up`, `e2e-all`, `console-smoke`) and the SYM gRPC smoke (`accept.sh sym-grpc`), are in `deploy/accept/README.md` |
 | `make dev-nats-smoke` | run the dev NATS permission checks (`deploy/dev/nats-smoke.sh`) against the compose server |
 | `make dev-alert-smoke` | after `make dev-up`, check the strategy log alerts end to end (`deploy/dev/alert-smoke.sh`): R1, R2 and R5 once each and `MftikoAgentDown` once reach the webhook receiver, and the three are inhibited while sts1 is stopped (E16-04; docs/operations.md, "策略 log 與告警"). It stops sts1 for about a minute, so it refuses while sts1 runs a session |
@@ -134,16 +135,35 @@ Nothing is pushed when the directory has an entry the STS would refuse to unpack
 
 ## API authentication
 
-Each person has one static token. The API JSON stores `users[].name` and `users[].token_sha256`, the hex SHA-256 of the token, and never the token itself (E10-D009, E10-D055). The API cannot check the length, so generate at least 32 random bytes and keep the token somewhere the config file does not:
+**People sign in with a username and a password** (E26-D001). Open the console: while there is no user yet it asks you to choose both, and signs you in. Users are in Postgres. The CLI signs in the same way, with `mftiko login`. A sign-in lasts 30 days, until you log out, or until the password changes. The console's Settings page (click your name) changes the password.
+
+The first person to open a new deployment's console gets that first user, so do it right away, or make it on the host before the API is reachable. The same command resets a forgotten password and adds more people:
+
+```sh
+mftiko-user -database "$DATABASE_URL" set yite   # asks for the password twice; also: list, delete NAME
+```
+
+**Google and Discord are optional** (E26-D004). Register an OAuth client with the provider, with the redirect URI `<public_url>/api/v1/auth/oauth/google/callback` (or `discord`), then set in the API JSON:
+
+```json
+"public_url": "https://mftiko.example.com",
+"oauth": {"google": {"client_id": "…"}, "discord": {"client_id": "…"}}
+```
+
+and the client secrets in `MFTIKO_GOOGLE_CLIENT_SECRET` and `MFTIKO_DISCORD_CLIENT_SECRET`. After a restart, link your account under Settings; from then on the login page's button signs you in. An account nobody linked cannot sign in, whatever its email. `public_url` is https, or http on localhost. Details are in [docs/operations.md](docs/operations.md#登入與使用者).
+
+**Programs use a static token** (E26-D005), such as a PMS or a CI job. The API JSON stores `users[].name` and `users[].token_sha256`, the hex SHA-256 of the token, and never the token itself (E10-D055). The API cannot check the length, so generate at least 32 random bytes and keep the token somewhere the config file does not:
 
 ```sh
 token=$(openssl rand -base64 32 | tr -d '\n')
 printf '%s' "$token" | sha256sum
 ```
 
-Put the hex digest in `users[].token_sha256`. Clients send the token string itself. The CLI and other automation send `Authorization: Bearer <token>`. The console posts it to `POST /api/v1/auth/login`, which sets an `HttpOnly`, `Secure`, `SameSite=Strict` cookie named `mftiko_session`. `Secure` is set on plaintext HTTP as well (E10-D050). `POST /api/v1/auth/logout` clears that cookie. There is no login rate limit in this phase (E10-D055).
+The program sends `Authorization: Bearer <token>`.
 
-The cookie HMAC key (`MFTIKO_COOKIE_KEY` or `-cookie-key`) is shared by every replica. The account credential keys (`MFTIKO_ACCOUNT_KEYS` or `-account-keys`) are too (E21-D020): `v<version>:<standard base64 of 32 bytes>`, comma-separated, first key encrypts, the rest only decrypt. A missing or malformed ring stops the process at startup and does not print the key. Every replica rewrites `credentials` rows whose `key_version` is not the current key (E21-D032). `mftiko_account_key_old` counts the rows still on another version; the sample is omitted when the count cannot be read, and a missing sample is not zero. Rotation steps are in `docs/runbook.md`. The Postgres DSN (`MFTIKO_POSTGRES_DSN` or `-postgres-dsn`) is the database of the accounts, the session records, the audit and the control plane's store (E25-D001). The process opens a pool at startup and does not wait for it to connect; `/readyz` is 503 while the store cannot be reached (E10-D048, E25-D002). `GET /metrics` is Prometheus text for this process's own gauges (E12-D038). Apply `migrations/0003_audit` before expecting audit rows. Account create, read, update, and delete use migrations `0008_accounts` and `0009_account_projection`. The store keeps a projection of each live account on its `td_instance` (E21-D022). A failed audit write does not change the HTTP response.
+The console's cookie is `mftiko_session`: `HttpOnly`, `Secure`, `SameSite=Strict`. `Secure` is set on plaintext HTTP as well (E10-D050), so away from localhost the console needs HTTPS. Password checks run one at a time, and a wrong one holds the next back for a second (E26-D003); nobody is locked out.
+
+The account credential keys (`MFTIKO_ACCOUNT_KEYS` or `-account-keys`) are shared by every replica (E21-D020): `v<version>:<standard base64 of 32 bytes>`, comma-separated, first key encrypts, the rest only decrypt. A missing or malformed ring stops the process at startup and does not print the key. Every replica rewrites `credentials` rows whose `key_version` is not the current key (E21-D032). `mftiko_account_key_old` counts the rows still on another version; the sample is omitted when the count cannot be read, and a missing sample is not zero. Rotation steps are in `docs/runbook.md`. The Postgres DSN (`MFTIKO_POSTGRES_DSN` or `-postgres-dsn`) is the database of the accounts, the session records, the audit and the control plane's store (E25-D001). The process opens a pool at startup and does not wait for it to connect; `/readyz` is 503 while the store cannot be reached (E10-D048, E25-D002). `GET /metrics` is Prometheus text for this process's own gauges (E12-D038). Apply `migrations/0003_audit` before expecting audit rows. Account create, read, update, and delete use migrations `0008_accounts` and `0009_account_projection`. The store keeps a projection of each live account on its `td_instance` (E21-D022). A failed audit write does not change the HTTP response.
 
 ## Tests
 
