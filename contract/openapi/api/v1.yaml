@@ -15,13 +15,14 @@
 # 4.0.0 signs people in with a username and a password: LoginRequest is {username, password} instead of {token}, and
 # setup, password, identities and the optional OAuth sign-in are new (E26-D001–E26-D007). In place, path still /api/v1.
 # Bearer requests are as before.
+# 4.0.1 only changes descriptions: a password has 8 characters or more, not 12 (E26-D003).
 # The oasdiff response-property-enum-value-added lines are in api-v1-err-ignore.txt.
 # oasdiff ignores only the lines in contract/openapi/api-v1-err-ignore.txt.
 # console 與 CLI 只認這份契約，不認平台的 proto（E10-D002）。
 openapi: 3.0.3
 info:
   title: mftiko API
-  version: 4.0.0
+  version: 4.0.1
   description: |
     mftiko API server 的對外契約（DECISIONS E10-D001、E10-D002）。
 
@@ -1170,7 +1171,7 @@ components:
           type: string
           minLength: 1
           writeOnly: true
-          description: 建立時要 12 個字元以上、72 bytes 以下（E26-D003）。
+          description: 建立時要 8 個字元以上、72 bytes 以下（E26-D003）。
     AuthMethods:
       type: object
       required: [setup_required, providers]
@@ -1205,7 +1206,7 @@ components:
           type: string
           minLength: 1
           writeOnly: true
-          description: 12 個字元以上、72 bytes 以下。
+          description: 8 個字元以上、72 bytes 以下。
     Identity:
       type: object
       required: [provider, label, linked_at]

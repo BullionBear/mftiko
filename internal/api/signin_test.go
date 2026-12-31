@@ -124,7 +124,7 @@ func TestSetup(t *testing.T) {
 		{"yi te", testPassword, "/username"},
 		{"-yite", testPassword, "/username"},
 		{strings.Repeat("y", 65), testPassword, "/username"},
-		{"yite", "eleven char", "/password"},
+		{"yite", "seven77", "/password"},
 		{"yite", strings.Repeat("x", 73), "/password"},
 	} {
 		code, _, body := e.post("setup", loginJSON(tc.name, tc.password))

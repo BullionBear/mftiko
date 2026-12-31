@@ -110,7 +110,7 @@
 			/>
 			{#if setup}
 				<Field label="Password again" name="again" type="password" autocomplete="new-password" bind:value={again} error={againError} />
-				<p class="status">At least 12 characters.</p>
+				<p class="status">At least 8 characters.</p>
 			{/if}
 			{#if formError}
 				<p class="status error" role="alert">{formError}</p>
