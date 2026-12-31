@@ -120,6 +120,7 @@ systemctl restart mftiko-<md|td|sts>-agent      # 或 mftiko-controller
 | NATS 的 user creds | `/etc/mftiko/md-agent/nats.creds`、`/etc/mftiko/sym/nats.creds`（0600，屬該服務的使用者） | `systemctl restart mftiko-md-agent`、`mftiko-sym`。worker 照跑，下次重連用新的 |
 | registry 的帳密 | `MFTIKO_REGISTRY_CREDS` 指的同一份 `config.json`（0600）。多個 host 各做一次 `docker login <host>`，寫進這份檔的 `auths` | 該 agent，或 API（`registry_creds`） |
 | 某個人的登入密碼 | 不是檔案。知道舊密碼在 console 的 Settings 改；忘記了在主機上 `mftiko-user set <名字>` | 不用重啟。那個人在其他地方全部登出，見[登入與使用者](operations.md#登入與使用者) |
+| 在 console 發的 token | 不是檔案。Settings 的「Access tokens」：發新的、換掉程式的設定、撤銷舊的 | 不用重啟 API，見[給程式用的 token](operations.md#給程式用的-token) |
 | OAuth 的 client secret | `/etc/mftiko/api/env` 的 `MFTIKO_GOOGLE_CLIENT_SECRET`、`MFTIKO_DISCORD_CLIENT_SECRET` | `mftiko-api`。已登入的不受影響 |
 | API 的帳號金鑰 | `/etc/mftiko/api/env` 的 `MFTIKO_ACCOUNT_KEYS` | `mftiko-api`。所有 replica 同一份。步驟見 [§2.6.1](#261-輪換-api-的帳號金鑰)。備份要跟 Postgres 分開，見 [operations.md](operations.md#api-的帳號金鑰)。整把遺失要重新輸入帳號（E21-D003） |
 | Postgres 擁有者的密碼 | API 的 `MFTIKO_POSTGRES_DSN`、SYM 與 `mftiko-release` 的 `DATABASE_URL` | 先在 Postgres 改密碼，再改 env、重啟 `mftiko-api`、`mftiko-sym`。agent 用自己的角色，見 [§2.5](#25-postgres-角色的密碼)。中間的空窗長過 `for` 時 `MftikoPostgresDown` 會響 |

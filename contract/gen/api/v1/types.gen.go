@@ -10,6 +10,30 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for AuditEntryAuth.
+const (
+	AuditEntryAuthCli     AuditEntryAuth = "cli"
+	AuditEntryAuthConfig  AuditEntryAuth = "config"
+	AuditEntryAuthConsole AuditEntryAuth = "console"
+	AuditEntryAuthToken   AuditEntryAuth = "token"
+)
+
+// Valid indicates whether the value is a known member of the AuditEntryAuth enum.
+func (e AuditEntryAuth) Valid() bool {
+	switch e {
+	case AuditEntryAuthCli:
+		return true
+	case AuditEntryAuthConfig:
+		return true
+	case AuditEntryAuthConsole:
+		return true
+	case AuditEntryAuthToken:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DemandStatusKind.
 const (
 	DemandStatusKindAccount DemandStatusKind = "account"
@@ -379,8 +403,68 @@ func (e WorkerPhase) Valid() bool {
 	}
 }
 
+// Defines values for ListAuditParamsAuth.
+const (
+	ListAuditParamsAuthCli     ListAuditParamsAuth = "cli"
+	ListAuditParamsAuthConfig  ListAuditParamsAuth = "config"
+	ListAuditParamsAuthConsole ListAuditParamsAuth = "console"
+	ListAuditParamsAuthNone    ListAuditParamsAuth = "none"
+	ListAuditParamsAuthToken   ListAuditParamsAuth = "token"
+)
+
+// Valid indicates whether the value is a known member of the ListAuditParamsAuth enum.
+func (e ListAuditParamsAuth) Valid() bool {
+	switch e {
+	case ListAuditParamsAuthCli:
+		return true
+	case ListAuditParamsAuthConfig:
+		return true
+	case ListAuditParamsAuthConsole:
+		return true
+	case ListAuditParamsAuthNone:
+		return true
+	case ListAuditParamsAuthToken:
+		return true
+	default:
+		return false
+	}
+}
+
 // APIIDValue API 隨機配發，1 到 2⁵³−1（E10-D008）。
 type APIIDValue = int64
+
+// AccessToken defines model for AccessToken.
+type AccessToken struct {
+	CreatedAt time.Time `json:"created_at"`
+	Id        int64     `json:"id"`
+
+	// LastUsedAt 精度是 30 秒。沒用過就省略。
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	Name       string     `json:"name"`
+}
+
+// AccessTokenCreate defines model for AccessTokenCreate.
+type AccessTokenCreate struct {
+	// Name 1 到 64 個字元，自己的 token 之間不重複。稽核以它分辨是哪一把。
+	Name string `json:"name"`
+}
+
+// AccessTokenCreated defines model for AccessTokenCreated.
+type AccessTokenCreated struct {
+	CreatedAt time.Time `json:"created_at"`
+	Id        int64     `json:"id"`
+	Name      string    `json:"name"`
+
+	// Token 當 `Authorization: Bearer` 送的值。資料庫只有它的 SHA-256。
+	Token string `json:"token"`
+}
+
+// AccessTokenList defines model for AccessTokenList.
+type AccessTokenList struct {
+	// ConfigTokens API 設定檔 `users[]` 裡的靜態 token 的名稱。它們也有效，但只能改設定檔（E26-D005）。
+	ConfigTokens []string      `json:"config_tokens"`
+	Items        []AccessToken `json:"items"`
+}
 
 // Account 不含憑證、密文或指紋（E10-D063）。沒有 `td_instance`：同一個帳號可以在多個 TD instance 上各有一份副本（E21-D052、E21-D006）。
 // 沒有 `region`：它以前是單一 `td_instance` 的 region（E21-D054）。
@@ -561,6 +645,54 @@ type Assignment struct {
 	IssuedAt  time.Time  `json:"issued_at"`
 	Start     bool       `json:"start"`
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+}
+
+// AuditEntry defines model for AuditEntry.
+type AuditEntry struct {
+	// ApiId API 隨機配發，1 到 2⁵³−1（E10-D008）。
+	ApiId *APIIDValue `json:"api_id,omitempty"`
+
+	// At 請求抵達的時間。
+	At time.Time `json:"at"`
+
+	// Auth `console` 是瀏覽器的登入，`cli` 是 `mftiko login`，`token` 是使用者發的 token，`config` 是設定檔裡的靜態 token。
+	// 沒有通過認證就省略，`4.1.0` 以前的紀錄也沒有。
+	Auth *AuditEntryAuth `json:"auth,omitempty"`
+
+	// Body 請求的 body，密碼與憑證已遮蔽。太大或不是 JSON 就省略。
+	Body          *json.RawMessage `json:"body,omitempty"`
+	BodyTruncated bool             `json:"body_truncated"`
+
+	// Detail 失敗時是錯誤的說明。OAuth 的 callback 是 `signed_in`、`linked` 或失敗的原因；撤銷 token 是它的名稱。
+	Detail     *string `json:"detail,omitempty"`
+	DurationMs float64 `json:"duration_ms"`
+	Id         int64   `json:"id"`
+	Method     string  `json:"method"`
+	Path       string  `json:"path"`
+	RemoteAddr string  `json:"remote_addr"`
+	RequestId  string  `json:"request_id"`
+
+	// SessionId 對象，包含這個請求建立的。
+	SessionId *string `json:"session_id,omitempty"`
+
+	// Status 回應的 HTTP 狀態碼。OAuth 的 callback 成功與否都是 302，看 `detail`。
+	Status int `json:"status"`
+
+	// TokenName `token` 與 `config` 才有。撤銷之後仍在。
+	TokenName *string `json:"token_name,omitempty"`
+
+	// User 使用者名稱；靜態 token 是它的名稱。沒有通過認證就是空字串，登入例外：成功時是登入的人。
+	User string `json:"user"`
+}
+
+// AuditEntryAuth `console` 是瀏覽器的登入，`cli` 是 `mftiko login`，`token` 是使用者發的 token，`config` 是設定檔裡的靜態 token。
+// 沒有通過認證就省略，`4.1.0` 以前的紀錄也沒有。
+type AuditEntryAuth string
+
+// AuditList defines model for AuditList.
+type AuditList struct {
+	Items      []AuditEntry `json:"items"`
+	NextCursor *string      `json:"next_cursor,omitempty"`
 }
 
 // AuthMethods defines model for AuthMethods.
@@ -862,7 +994,7 @@ type LoginRequest struct {
 
 // Me defines model for Me.
 type Me struct {
-	// ExpiresAt session 的到期時間；以部署設定的靜態 token 認證時是 null。
+	// ExpiresAt session 的到期時間；以 token 認證時是 null。
 	ExpiresAt *time.Time `json:"expires_at"`
 	Name      string     `json:"name"`
 }
@@ -1255,6 +1387,9 @@ type Provider = string
 // SessionID 6 個小寫 hex，API 隨機配發（E10-D007）。
 type SessionID = SessionIDValue
 
+// TokenID defines model for TokenID.
+type TokenID = int64
+
 // Conflict RFC 9457。`code` 是給程式判斷的穩定值（E10-D036）。
 type Conflict = Problem
 
@@ -1297,6 +1432,23 @@ type GetAccountParams struct {
 	// IncludeDeleted 為 true 時，已軟刪除的帳號也回 200，並帶 `deleted_at`（E21-D012）。省略是 false。
 	IncludeDeleted *bool `form:"include_deleted,omitempty" json:"include_deleted,omitempty"`
 }
+
+// ListAuditParams defines parameters for ListAudit.
+type ListAuditParams struct {
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor 上一頁回應的 `next_cursor`，對呼叫端不透明。
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// Auth 只留以這種方式認證的。`none` 是沒有通過認證的請求，登入也是。
+	Auth *ListAuditParamsAuth `form:"auth,omitempty" json:"auth,omitempty"`
+
+	// TokenName 只留用這個名稱的 token 送的；配合 `auth` 分辨是自己發的還是設定檔裡的。
+	TokenName *string `form:"token_name,omitempty" json:"token_name,omitempty"`
+}
+
+// ListAuditParamsAuth defines parameters for ListAudit.
+type ListAuditParamsAuth string
 
 // FinishOAuthParams defines parameters for FinishOAuth.
 type FinishOAuthParams struct {
@@ -1414,6 +1566,9 @@ type ChangePasswordJSONRequestBody = PasswordChange
 
 // SetupJSONRequestBody defines body for Setup for application/json ContentType.
 type SetupJSONRequestBody = LoginRequest
+
+// CreateTokenJSONRequestBody defines body for CreateToken for application/json ContentType.
+type CreateTokenJSONRequestBody = AccessTokenCreate
 
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = SessionCreate

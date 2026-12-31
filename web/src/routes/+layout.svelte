@@ -16,7 +16,8 @@
 		{ href: '/sessions', label: 'Sessions' },
 		{ href: '/accounts', label: 'Accounts' },
 		{ href: '/agents', label: 'Agents' },
-		{ href: '/market', label: 'Market' }
+		{ href: '/market', label: 'Market' },
+		{ href: '/audit', label: 'Audit' }
 	];
 
 	function current(href: string, path: string): boolean {

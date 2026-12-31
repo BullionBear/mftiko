@@ -158,11 +158,9 @@ func (s *Server) StartOAuth(w http.ResponseWriter, r *http.Request, provider api
 	var err error
 	if link {
 		// The cookie is SameSite=Strict: another site's link to here does not carry it, so only the console can start this.
-		var session string
-		if cookie, err := r.Cookie(cookieName); err == nil {
-			session = cookie.Value
-		}
-		p.LinkUser, _, err = s.session(r.Context(), session)
+		var got credential
+		got, err = s.credential(r.Context(), cookieSession(r))
+		p.LinkUser = got.name
 		if errors.Is(err, users.ErrNotFound) {
 			http.Redirect(w, r, "/login?next=/settings", http.StatusFound)
 			return
@@ -201,12 +199,16 @@ func (s *Server) FinishOAuth(w http.ResponseWriter, r *http.Request, provider ap
 	}
 	p, reason := s.finishOAuth(w, r, c, params)
 	setOAuthCookie(w, "", -1)
+	// The status is 302 whatever happened, so the audit is told (E26-D009).
 	switch {
 	case reason != "":
+		setAuditResult(w, reason)
 		oauthEnd(w, r, c, p.LinkUser != "", reason)
 	case p.LinkUser != "":
+		setAuditResult(w, "linked")
 		http.Redirect(w, r, "/settings?linked="+c.id, http.StatusFound)
 	default:
+		setAuditResult(w, "signed_in")
 		http.Redirect(w, r, p.Next, http.StatusFound)
 	}
 }

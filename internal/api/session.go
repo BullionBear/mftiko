@@ -69,7 +69,7 @@ func (s *Server) CreateSession(w http.ResponseWriter, r *http.Request, params ap
 					s.writeSessionProblem(w, err)
 					return
 				}
-				s.writeCreated(w, row, cur.Value, cur.ModRevision)
+				s.writeCreated(w, r, row, cur.Value, cur.ModRevision)
 				return
 			}
 		}
@@ -81,12 +81,15 @@ func (s *Server) CreateSession(w http.ResponseWriter, r *http.Request, params ap
 			s.writeSessionProblem(w, err)
 			return
 		}
-		s.writeCreated(w, rec, rec.Spec, *rec.CreateRevision)
+		s.writeCreated(w, r, rec, rec.Spec, *rec.CreateRevision)
 		return
 	}
 }
 
-func (s *Server) writeCreated(w http.ResponseWriter, rec *sessionRecord, spec []byte, rev int64) {
+func (s *Server) writeCreated(w http.ResponseWriter, r *http.Request, rec *sessionRecord, spec []byte, rev int64) {
+	if st := accessFrom(r.Context()); st != nil {
+		st.sessionID = rec.SessionID
+	}
 	sess, err := s.sessionView(rec.STS, rec.SessionID, spec, rev, rec)
 	if err != nil {
 		s.writeSessionProblem(w, err)

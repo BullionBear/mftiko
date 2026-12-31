@@ -747,6 +747,10 @@ func TestSessionIdempotency(t *testing.T) {
 	if again.Id != first.Id {
 		t.Fatalf("replay %s then %s", first.Id, again.Id)
 	}
+	// The audit names the session, which the request could not (E26-D009).
+	if row := waitAuditID(t, se.e.server.Conn(t), hdr.Get(headerRequestID)); stringOr(row.SessionID) != first.Id {
+		t.Fatalf("audit row %+v", row)
+	}
 	spaced := strings.Replace(body, `"name":"n"`, `"name": "n"`, 1)
 	code, hdr, raw = se.post(t, spaced, keyHeader("same-body-key"))
 	if mustSession(t, code, hdr, raw).Id != first.Id {

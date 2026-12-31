@@ -16,27 +16,28 @@
 # setup, password, identities and the optional OAuth sign-in are new (E26-D001–E26-D007). In place, path still /api/v1.
 # Bearer requests are as before.
 # 4.0.1 only changes descriptions: a password has 8 characters or more, not 12 (E26-D003).
+# 4.1.0 adds /auth/tokens, tokens people make in the console, and GET /audit (E26-D008, E26-D009). Compatible: new paths.
 # The oasdiff response-property-enum-value-added lines are in api-v1-err-ignore.txt.
 # oasdiff ignores only the lines in contract/openapi/api-v1-err-ignore.txt.
 # console 與 CLI 只認這份契約，不認平台的 proto（E10-D002）。
 openapi: 3.0.3
 info:
   title: mftiko API
-  version: 4.0.1
+  version: 4.1.0
   description: |
     mftiko API server 的對外契約（DECISIONS E10-D001、E10-D002）。
 
     **慣例（E10-D036）**
-    - 路徑都在 `/api/v1` 底下。`2.0.0` 這一次在原地拿掉策略 `id`（E10-D118）。`2.1.0` 加上 session log 的讀取與匯出（E14-D011–E14-D015）。`2.2.0` 加上策略事件紀錄的開關（E20-D007）。`2.3.0` 加上帳號的 `exchange`、`exch_account_uid`、`deleted_at` 與 `include_deleted`（E21-D010、E21-D027）。`2.4.0` 加上錯誤碼 `td_pubkey_unavailable`（E21-D039）。`3.0.0` 在原地拿掉帳號請求與回應的 `td_instance`、拿掉帳號回應的 `region`，並把建立 session 的 `td_instance` 改成必填（E21-D052、E21-D054、E21-D005）。`3.1.0` 加上 `GET /scopes`（E21-D010、E21-D068）。`3.2.0` 加上 `GET /session-records` 的選填 query `api_id`（E21-D072）。`4.0.0` 在原地把登入改成帳號密碼（E26-D007）。讀取端忽略不認得的欄位。
+    - 路徑都在 `/api/v1` 底下。`2.0.0` 這一次在原地拿掉策略 `id`（E10-D118）。`2.1.0` 加上 session log 的讀取與匯出（E14-D011–E14-D015）。`2.2.0` 加上策略事件紀錄的開關（E20-D007）。`2.3.0` 加上帳號的 `exchange`、`exch_account_uid`、`deleted_at` 與 `include_deleted`（E21-D010、E21-D027）。`2.4.0` 加上錯誤碼 `td_pubkey_unavailable`（E21-D039）。`3.0.0` 在原地拿掉帳號請求與回應的 `td_instance`、拿掉帳號回應的 `region`，並把建立 session 的 `td_instance` 改成必填（E21-D052、E21-D054、E21-D005）。`3.1.0` 加上 `GET /scopes`（E21-D010、E21-D068）。`3.2.0` 加上 `GET /session-records` 的選填 query `api_id`（E21-D072）。`4.0.0` 在原地把登入改成帳號密碼（E26-D007）。`4.1.0` 加上 `/auth/tokens` 與 `GET /audit`（E26-D008、E26-D009）。讀取端忽略不認得的欄位。
     - 時間是 RFC 3339 字串（UTC，奈秒精度可省略）。
     - enum 是 API 自己的小寫字串，不是 proto 的名稱。
     - 錯誤一律是 `application/problem+json`（RFC 9457），另帶穩定的 `code`；驗證錯誤的 `errors[].path` 是 JSON Pointer（RFC 6901），指向請求 body 裡的欄位（E10-D004）。
     - 列表以 `limit`、`cursor` 分頁，回應帶 `next_cursor`，沒有下一頁就省略（E10-D004）。
     - 控制面的狀態（spec、status、demand、agent）在 store，整個部署只有一份（E25-D002）。讀取來自 API 自己的副本（E10-D014）。store 不可用時，列表回應的 `freshness` 列出每個 region，讀單一資源回 503 `region_unavailable`。帳號的讀取不看副本，store 不可用仍回該帳號（E21-D029）。
 
-    **認證（E26-D001–E26-D005）**：人以帳號密碼登入（`POST /auth/login`），或以已連結的 Google、Discord 帳號登入（部署有設定才有）。登入發一個 session token，放在 cookie；同一個值也可以當 `Authorization: Bearer` 送，CLI 就是這樣用。程式用部署設定裡的靜態 token，也是 Bearer。只有一個角色，通過認證就能使用所有資源。以 cookie 認證的寫入（POST、PUT、PATCH、DELETE，沒有 body 的也算）與不需認證的寫入另要求 `Content-Type: application/json`，防 CSRF；Bearer 不檢查（E10-D110）。
+    **認證（E26-D001–E26-D005、E26-D008）**：人以帳號密碼登入（`POST /auth/login`），或以已連結的 Google、Discord 帳號登入（部署有設定才有）。登入發一個 session token，放在 cookie；同一個值也可以當 `Authorization: Bearer` 送，CLI 就是這樣用。程式用使用者自己發的 token（`POST /auth/tokens`）或部署設定裡的靜態 token，都是 Bearer。只有一個角色，通過認證就能使用所有資源。以 cookie 認證的寫入（POST、PUT、PATCH、DELETE，沒有 body 的也算）與不需認證的寫入另要求 `Content-Type: application/json`，防 CSRF；Bearer 不檢查（E10-D110）。
 
-    **稽核（E10-D010）**：每個請求在回覆時寫一列到 Postgres 的 `audit`；帳號的憑證欄位不記。
+    **稽核（E10-D010）**：每個請求在回覆時寫一列到 Postgres 的 `audit`；帳號的憑證欄位不記。`GET /audit` 列出其中的操作，不含讀取（E26-D009）。
 servers:
   - url: /api/v1
 security:
@@ -44,7 +45,7 @@ security:
   - bearerAuth: []
 tags:
   - name: auth
-    description: 帳號密碼登入、session，以及可選的 Google、Discord 登入（E26-D001–E26-D005）。
+    description: 帳號密碼登入、session、可選的 Google、Discord 登入，以及給程式用的 token（E26-D001–E26-D005、E26-D008）。
   - name: strategies
     description: 一個策略 repository 的 tag。`repository` 是完整路徑，必須在 allow 清單裡（E10-D118、E10-D119、E10-D121）。
   - name: sessions
@@ -57,6 +58,8 @@ tags:
     description: 帳號在商品上開始交易的時間，給 PMS（E21-D009、E21-D010）。
   - name: instances
     description: 三個平面的 instance 與 controller（E10-D014）。
+  - name: audit
+    description: 什麼時間、誰用什麼認證、做了什麼操作（E26-D009）。
   - name: events
     description: 狀態的即時更新（E10-D005、E10-D038）。
 
@@ -193,6 +196,71 @@ paths:
       responses:
         '204':
           description: 已解除。
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /auth/tokens:
+    get:
+      tags: [auth]
+      operationId: listTokens
+      summary: 自己發給程式用的 token
+      description: |
+        不含 token 本身：它只在建立時回一次（E26-D008）。這三個端點要登入才能用；以 token 認證的請求回 404，拿到一把 token 的人才不能再發一把。
+      responses:
+        '200':
+          description: 依 `name` 排序，不分頁。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessTokenList'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    post:
+      tags: [auth]
+      operationId: createToken
+      summary: 發一把 token
+      description: 以自己的身分使用所有資源，沒有到期時間，撤銷才失效。改密碼不影響它。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccessTokenCreate'
+      responses:
+        '201':
+          description: 已建立。`token` 只有這一次看得到。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessTokenCreated'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /auth/tokens/{token_id}:
+    delete:
+      tags: [auth]
+      operationId: revokeToken
+      summary: 撤銷一把 token
+      description: 立刻失效；有多個 API 副本時，其他副本最慢 30 秒後失效。
+      parameters:
+        - $ref: '#/components/parameters/TokenID'
+      responses:
+        '204':
+          description: 已撤銷。
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '404':
@@ -897,6 +965,39 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
 
+  /audit:
+    get:
+      tags: [audit]
+      operationId: listAudit
+      summary: 列出操作紀錄
+      description: 由新到舊。只有操作：寫入、登入與登出，包含被拒絕的；讀取也在 Postgres 的 `audit`，但不在這裡（E26-D009）。
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: auth
+          in: query
+          description: 只留以這種方式認證的。`none` 是沒有通過認證的請求，登入也是。
+          schema:
+            type: string
+            enum: [console, cli, token, config, none]
+        - name: token_name
+          in: query
+          description: 只留用這個名稱的 token 送的；配合 `auth` 分辨是自己發的還是設定檔裡的。
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 操作紀錄。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditList'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /events:
     get:
       tags: [events]
@@ -976,6 +1077,14 @@ components:
       description: '`google` 或 `discord`。沒有設定的回 404。'
       schema:
         type: string
+    TokenID:
+      name: token_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
     Limit:
       name: limit
       in: query
@@ -1227,6 +1336,117 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Identity'
+    AccessToken:
+      type: object
+      required: [id, name, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+          description: 精度是 30 秒。沒用過就省略。
+    AccessTokenList:
+      type: object
+      required: [items, config_tokens]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccessToken'
+        config_tokens:
+          type: array
+          description: API 設定檔 `users[]` 裡的靜態 token 的名稱。它們也有效，但只能改設定檔（E26-D005）。
+          items:
+            type: string
+    AccessTokenCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: 1 到 64 個字元，自己的 token 之間不重複。稽核以它分辨是哪一把。
+    AccessTokenCreated:
+      type: object
+      required: [id, name, created_at, token]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        token:
+          type: string
+          description: '當 `Authorization: Bearer` 送的值。資料庫只有它的 SHA-256。'
+    AuditEntry:
+      type: object
+      required: [id, at, user, method, path, status, duration_ms, request_id, remote_addr, body_truncated]
+      properties:
+        id:
+          type: integer
+          format: int64
+        at:
+          type: string
+          format: date-time
+          description: 請求抵達的時間。
+        user:
+          type: string
+          description: 使用者名稱；靜態 token 是它的名稱。沒有通過認證就是空字串，登入例外：成功時是登入的人。
+        auth:
+          type: string
+          enum: [console, cli, token, config]
+          description: |
+            `console` 是瀏覽器的登入，`cli` 是 `mftiko login`，`token` 是使用者發的 token，`config` 是設定檔裡的靜態 token。
+            沒有通過認證就省略，`4.1.0` 以前的紀錄也沒有。
+        token_name:
+          type: string
+          description: '`token` 與 `config` 才有。撤銷之後仍在。'
+        method:
+          type: string
+        path:
+          type: string
+        status:
+          type: integer
+          description: 回應的 HTTP 狀態碼。OAuth 的 callback 成功與否都是 302，看 `detail`。
+        duration_ms:
+          type: number
+          format: double
+        request_id:
+          type: string
+        remote_addr:
+          type: string
+        session_id:
+          type: string
+          description: 對象，包含這個請求建立的。
+        api_id:
+          $ref: '#/components/schemas/APIIDValue'
+        detail:
+          type: string
+          description: 失敗時是錯誤的說明。OAuth 的 callback 是 `signed_in`、`linked` 或失敗的原因；撤銷 token 是它的名稱。
+        body:
+          description: 請求的 body，密碼與憑證已遮蔽。太大或不是 JSON 就省略。
+          x-go-type: json.RawMessage
+        body_truncated:
+          type: boolean
+    AuditList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEntry'
+        next_cursor:
+          type: string
     Me:
       type: object
       required: [name, expires_at]
@@ -1236,7 +1456,7 @@ components:
         expires_at:
           type: string
           format: date-time
-          description: session 的到期時間；以部署設定的靜態 token 認證時是 null。
+          description: session 的到期時間；以 token 認證時是 null。
           nullable: true
 
     # ---------- 策略 ----------

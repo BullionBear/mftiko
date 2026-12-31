@@ -47,11 +47,11 @@ type Server struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	// sessions, guessing and guessDelay belong to auth.go; oauthHTTP to oauth.go.
-	sessions   sessionCache
-	guessing   sync.Mutex
-	guessDelay time.Duration // wrongPasswordDelay; tests shorten it
-	oauthHTTP  *http.Client
+	// credentials, guessing and guessDelay belong to auth.go; oauthHTTP to oauth.go.
+	credentials credentialCache
+	guessing    sync.Mutex
+	guessDelay  time.Duration // wrongPasswordDelay; tests shorten it
+	oauthHTTP   *http.Client
 
 	catalog         tagCatalog
 	strategyOnce    sync.Once

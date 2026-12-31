@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
+	"maps"
 	"mime"
 	"net/http"
 	"regexp"
@@ -31,13 +32,22 @@ const (
 	headerRequestID = "X-Request-Id"
 )
 
-// identity is who this request authenticated as. token and expires are those of the session, and empty for a static token
-// of the config, which has no user and no expiry (E26-D005).
+// What a request was authenticated with, in the audit (E26-D009). It is empty when nothing was, as for a sign-in.
+const (
+	viaConsole = "console" // a session, as the cookie
+	viaCLI     = "cli"     // a session, as a bearer
+	viaToken   = "token"   // a token somebody made in the console
+	viaConfig  = "config"  // a static token of the API JSON
+)
+
+// identity is who this request authenticated as.
 type identity struct {
-	name    string
-	token   string
-	expires time.Time
-	cookie  bool
+	name      string
+	auth      string
+	tokenName string    // of a token, made or static
+	session   string    // the session token; empty for the other two, which cannot look after an account
+	expires   time.Time // of the session
+	cookie    bool
 }
 
 func (s *Server) clock() time.Time {
@@ -140,113 +150,120 @@ func clearSessionCookie(w http.ResponseWriter) {
 	})
 }
 
-// sessionCache is the sessions this replica has checked lately, by token. While Postgres is away the ones in it still
-// hold, so that the console can show what the mirror has (E10-D014).
-type sessionCache struct {
+// credentialCache is the sessions and the tokens this replica has checked lately, by themselves. While Postgres is away
+// the ones in it still hold, so that the console can show what the mirror has (E10-D014).
+type credentialCache struct {
 	mu sync.Mutex
-	m  map[string]cachedSession
+	m  map[string]credential
 }
 
-type cachedSession struct {
-	name             string
+// credential is whose a session or a token is. tokenName is empty for a session, and expires is zero for a token.
+type credential struct {
+	name, tokenName  string
 	expires, checked time.Time
 }
 
-func (c *sessionCache) get(token string) (cachedSession, bool) {
+func (c credential) expired(now time.Time) bool { return !c.expires.IsZero() && !now.Before(c.expires) }
+
+func (c *credentialCache) get(secret string) (credential, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	got, ok := c.m[token]
+	got, ok := c.m[secret]
 	return got, ok
 }
 
-func (c *sessionCache) put(token string, v cachedSession) {
+func (c *credentialCache) put(secret string, v credential) {
+	c.drop(func(_ string, old credential) bool { return old.expired(v.checked) })
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.m == nil {
-		c.m = map[string]cachedSession{}
+		c.m = map[string]credential{}
 	}
-	for t, old := range c.m {
-		if !v.checked.Before(old.expires) {
-			delete(c.m, t)
-		}
-	}
-	c.m[token] = v
+	c.m[secret] = v
 }
 
-func (c *sessionCache) drop(token string) {
+// drop forgets the ones f says, so that the next request asks Postgres.
+func (c *credentialCache) drop(f func(secret string, v credential) bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.m, token)
+	maps.DeleteFunc(c.m, f)
 }
 
-// dropUser forgets name's sessions but keep.
-func (c *sessionCache) dropUser(name, keep string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for t, v := range c.m {
-		if v.name == name && t != keep {
-			delete(c.m, t)
-		}
-	}
+func (c *credentialCache) dropSecret(secret string) {
+	c.drop(func(s string, _ credential) bool { return s == secret })
 }
 
-// session is who token signed in and until when, or users.ErrNotFound.
-func (s *Server) session(ctx context.Context, token string) (string, time.Time, error) {
-	if !users.IsToken(token) {
-		return "", time.Time{}, users.ErrNotFound
+// credential is whose secret is, a session or a token, or users.ErrNotFound.
+func (s *Server) credential(ctx context.Context, secret string) (credential, error) {
+	if !users.IsSession(secret) && !users.IsToken(secret) {
+		return credential{}, users.ErrNotFound
 	}
 	now := s.clock()
-	had, ok := s.sessions.get(token)
-	ok = ok && now.Before(had.expires)
+	had, ok := s.credentials.get(secret)
+	ok = ok && !had.expired(now)
 	if ok && now.Sub(had.checked) < sessionRecheck {
-		return had.name, had.expires, nil
+		return had, nil
 	}
-	got := cachedSession{checked: now}
+	got := credential{checked: now}
 	err := s.withUsers(ctx, func(ctx context.Context, db users.DB) (err error) {
-		got.name, got.expires, err = users.Session(ctx, db, token, now)
+		if users.IsToken(secret) {
+			got.name, got.tokenName, err = users.UseToken(ctx, db, secret, now)
+		} else {
+			got.name, got.expires, err = users.Session(ctx, db, secret, now)
+		}
 		return err
 	})
 	switch {
 	case err == nil:
-		s.sessions.put(token, got)
-		return got.name, got.expires, nil
+		s.credentials.put(secret, got)
+		return got, nil
 	case errors.Is(err, users.ErrNotFound):
-		s.sessions.drop(token)
-		return "", time.Time{}, err
+		s.credentials.dropSecret(secret)
+		return credential{}, err
 	case ok:
-		return had.name, had.expires, nil
+		return had, nil
 	default:
-		return "", time.Time{}, err
+		return credential{}, err
 	}
 }
 
-// authenticate accepts a bearer token or, when no bearer is present, the session cookie (E10-D051). A bearer is a static
-// token of the config or a session token; one that is neither is 401 even if the cookie would have passed.
+// cookieSession is the session token in the cookie, or "". A token is a bearer only.
+func cookieSession(r *http.Request) string {
+	if c, err := r.Cookie(cookieName); err == nil && users.IsSession(c.Value) {
+		return c.Value
+	}
+	return ""
+}
+
+// authenticate accepts a bearer or, when there is none, the session cookie (E10-D051). A bearer is a static token of the
+// config, a token somebody made, or a session; one that is none of them is 401 even if the cookie would have passed.
 func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, st *accessState) bool {
-	token, isBearer := bearer(r)
-	if isBearer {
-		if user, ok := s.userForToken(token); ok {
-			st.actor = &identity{name: user.Name}
-			return true
-		}
-	} else if c, err := r.Cookie(cookieName); err == nil {
-		token = c.Value
+	secret, isBearer := bearer(r)
+	if !isBearer {
+		secret = cookieSession(r)
+	} else if user, ok := s.userForToken(secret); ok {
+		st.actor = &identity{name: user.Name, auth: viaConfig, tokenName: user.Name}
+		return true
 	}
-	if token == "" && !isBearer {
-		unauthenticated(w, "authentication required")
-		return false
-	}
-	name, expires, err := s.session(r.Context(), token)
+	got, err := s.credential(r.Context(), secret)
 	switch {
+	case err == nil && got.tokenName != "":
+		st.actor = &identity{name: got.name, auth: viaToken, tokenName: got.tokenName}
+		return true
 	case err == nil:
-		st.actor = &identity{name: name, token: token, expires: expires, cookie: !isBearer}
+		st.actor = &identity{name: got.name, auth: viaConsole, session: secret, expires: got.expires, cookie: !isBearer}
+		if isBearer {
+			st.actor.auth = viaCLI
+		}
 		return true
 	case !errors.Is(err, users.ErrNotFound):
 		s.usersUnavailable(w, err)
-	case isBearer && !users.IsToken(token):
+	case users.IsSession(secret):
+		unauthenticated(w, "the session has ended; sign in again")
+	case isBearer:
 		unauthenticated(w, "invalid bearer token")
 	default:
-		unauthenticated(w, "the session has ended; sign in again")
+		unauthenticated(w, "authentication required")
 	}
 	return false
 }
@@ -325,7 +342,7 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request, name string) err
 		}
 		setSessionCookie(w, token, expires, now)
 		if st := accessFrom(r.Context()); st != nil {
-			st.actor = &identity{name: name, token: token, expires: expires, cookie: true}
+			st.actor = &identity{name: name, session: token, expires: expires, cookie: true}
 		}
 		return nil
 	})
@@ -399,24 +416,24 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Logout ends the session and clears the cookie. A static token has no session to end.
+// Logout ends the session and clears the cookie. A token has no session to end.
 func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {
-	if st := accessFrom(r.Context()); st != nil && st.actor != nil && st.actor.token != "" {
+	if st := accessFrom(r.Context()); st != nil && st.actor != nil && st.actor.session != "" {
 		err := s.withUsers(r.Context(), func(ctx context.Context, db users.DB) error {
-			return users.EndSession(ctx, db, st.actor.token)
+			return users.EndSession(ctx, db, st.actor.session)
 		})
 		if err != nil {
 			s.usersUnavailable(w, err)
 			return
 		}
-		s.sessions.drop(st.actor.token)
+		s.credentials.dropSecret(st.actor.session)
 	}
 	clearSessionCookie(w)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// GetMe returns the authenticated user. expires_at is null for a static token (the generated Me type has no omitempty on
-// that field).
+// GetMe returns the authenticated user. expires_at is null for a token (the generated Me type has no omitempty on that
+// field).
 func (s *Server) GetMe(w http.ResponseWriter, r *http.Request) {
 	st := accessFrom(r.Context())
 	if st == nil || st.actor == nil {
@@ -431,11 +448,12 @@ func (s *Server) GetMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, me)
 }
 
-// ownUser is who is signed in, for the routes about themselves. A static token has none, and gets 404.
+// ownUser is who is signed in, for the routes about themselves. A token gets 404, one they made too: whoever finds it must
+// not be able to make another, or to change the password (E26-D008).
 func ownUser(w http.ResponseWriter, r *http.Request) (*identity, bool) {
 	st := accessFrom(r.Context())
-	if st == nil || st.actor == nil || st.actor.token == "" {
-		writeProblem(w, http.StatusNotFound, apiv1.ErrorCodeNotFound, http.StatusText(http.StatusNotFound), "this token does not belong to a user", nil)
+	if st == nil || st.actor == nil || st.actor.session == "" {
+		writeProblem(w, http.StatusNotFound, apiv1.ErrorCodeNotFound, http.StatusText(http.StatusNotFound), "only somebody who is signed in can do this, not a token", nil)
 		return nil, false
 	}
 	return st.actor, true
@@ -458,12 +476,12 @@ func (s *Server) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.guess(r.Context(), func(ctx context.Context, db users.DB) error {
-		return users.ChangePassword(ctx, db, me.name, current, next, me.token, s.clock())
+		return users.ChangePassword(ctx, db, me.name, current, next, me.session, s.clock())
 	})
 	var bad *users.InvalidError
 	switch {
 	case err == nil:
-		s.sessions.dropUser(me.name, me.token)
+		s.credentials.drop(func(secret string, v credential) bool { return v.name == me.name && secret != me.session })
 		w.WriteHeader(http.StatusNoContent)
 	case errors.As(err, &bad):
 		writeFields(w, []apiv1.FieldError{{Path: "/new_password", Reason: bad.Reason}})

@@ -353,6 +353,9 @@ func TestAccounts(t *testing.T) {
 	if f.env.get(t, state.AccountKey("td-tw-1", 2)) != nil {
 		t.Fatal("creating an account wrote to the store")
 	}
+	if row := waitAuditID(t, f.env.server.Conn(t), hdr.Get(headerRequestID)); row.APIID == nil || *row.APIID != 2 {
+		t.Fatalf("audit row %+v", row)
+	}
 	f.project(t, 2, "td-tw-1")
 	rec := f.stored(t, "td-tw-1", 2)
 	if !rec.GetEnabled() {

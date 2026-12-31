@@ -35,16 +35,18 @@ var auditQueueCap = auditQueueCapDefault
 const auditInsertSQL = `
 INSERT INTO audit (
     at_ns, user_name, method, path, query, status, duration_ns, request_id, remote_addr,
-    session_id, api_id, body, body_len, body_truncated, detail
+    session_id, api_id, body, body_len, body_truncated, detail, auth, token_name
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9,
-    $10, $11, $12::jsonb, $13, $14, $15
+    $10, $11, $12::jsonb, $13, $14, $15, $16, $17
 )`
 
 // auditRow is one request. body is redacted JSON, or nil when there is nothing to store.
 type auditRow struct {
 	at        time.Time
 	user      string
+	auth      string // viaConsole and so on, or ""
+	tokenName string
 	method    string
 	path      string
 	query     string
@@ -214,7 +216,7 @@ func (a *auditor) insert(row auditRow) {
 	_, err := a.pool.Exec(ctx, auditInsertSQL,
 		row.at.UnixNano(), row.user, row.method, row.path, row.query, row.status, row.duration.Nanoseconds(),
 		row.requestID, row.remote, row.sessionID, row.apiID, jsonbArg(row.body), int64Arg(row.bodyLen),
-		row.truncated, row.detail,
+		row.truncated, row.detail, row.auth, row.tokenName,
 	)
 	if err != nil {
 		a.fail(row, err)
@@ -251,17 +253,25 @@ func (s *Server) auditRow(r *http.Request, st *accessState, cw *capture) auditRo
 	if dur < 0 {
 		dur = 0
 	}
-	user := ""
+	var who identity
 	if st.actor != nil {
-		user = st.actor.name
+		who = *st.actor
 	}
 	stored, n, truncated, parsed := redactedBody(st.body, st.tooBig, isWrite(r.Method))
 	sessionID, apiID := pathTargets(requestPath(r))
 	sessionID, apiID = queryTargets(r.URL.RawQuery, sessionID, apiID)
 	sessionID, apiID = bodyTargets(parsed, sessionID, apiID)
+	if st.sessionID != "" {
+		sessionID = st.sessionID
+	}
+	if st.apiID != 0 {
+		apiID = &st.apiID
+	}
 	return auditRow{
 		at:        st.start,
-		user:      user,
+		user:      who.name,
+		auth:      who.auth,
+		tokenName: who.tokenName,
 		method:    r.Method,
 		path:      clip(requestPath(r), maxAuditText),
 		query:     auditQuery(r.URL.RawQuery),
