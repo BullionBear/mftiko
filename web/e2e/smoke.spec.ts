@@ -4,7 +4,8 @@
 // out. Needs the acceptance stack (deploy/accept/accept.sh e2e-up).
 //
 //   MFTIKO_E2E_URL     the console, default http://127.0.0.1:18080
-//   MFTIKO_E2E_TOKEN   file with the API token, default ../deploy/accept/data/work/e2e/token
+//   MFTIKO_E2E_USER, MFTIKO_E2E_PASSWORD   who signs in and the file with the password, default accept and
+//                      ../deploy/accept/data/work/e2e/password
 //   MFTIKO_E2E_CREDS   account credentials JSON, default ../deploy/accept/data/work/binanceum.creds.json
 //   MFTIKO_E2E_KIND, MFTIKO_E2E_TICKER   default BinanceUM, BinanceUM_Perp_BTCUSDT
 import { readFileSync } from 'node:fs';
@@ -12,7 +13,8 @@ import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 
 const work = '../deploy/accept/data/work';
-const token = readFileSync(process.env.MFTIKO_E2E_TOKEN ?? `${work}/e2e/token`, 'utf8').trim();
+const user = process.env.MFTIKO_E2E_USER ?? 'accept';
+const password = readFileSync(process.env.MFTIKO_E2E_PASSWORD ?? `${work}/e2e/password`, 'utf8').trim();
 const creds = JSON.parse(readFileSync(process.env.MFTIKO_E2E_CREDS ?? `${work}/binanceum.creds.json`, 'utf8')) as {
 	key_type: string;
 	key: string;
@@ -32,7 +34,8 @@ test('console main flow', async ({ page }) => {
 	const name = `smoke-${Date.now()}`;
 
 	await page.goto('/login');
-	await page.getByLabel('Token').fill(token);
+	await page.getByLabel('Username').fill(user);
+	await page.getByLabel('Password').fill(password);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(page).not.toHaveURL(/\/login/);
 

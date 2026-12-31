@@ -6,6 +6,8 @@ import type { components, paths } from './gen/api/v1';
 export type Problem = components['schemas']['Problem'];
 export type Freshness = components['schemas']['Freshness'];
 export type Me = components['schemas']['Me'];
+export type AuthMethods = components['schemas']['AuthMethods'];
+export type Identity = components['schemas']['Identity'];
 export type Session = components['schemas']['Session'];
 export type SessionDetail = components['schemas']['SessionDetail'];
 export type Instance = components['schemas']['Instance'];
@@ -26,7 +28,7 @@ export type EventTopic = components['schemas']['EventTopic'];
 export type ResetEvent = components['schemas']['ResetEvent'];
 export type SessionRemovedEvent = components['schemas']['SessionRemovedEvent'];
 
-// Same-origin cookies (E10-D009). Dev reaches the API through the Vite proxy (E10-D078).
+// Same-origin cookies (E26-D002). Dev reaches the API through the Vite proxy (E10-D078).
 export const api = createClient<paths>({
 	baseUrl: '/api/v1',
 	credentials: 'same-origin'
@@ -90,7 +92,7 @@ export function failureOf(error: unknown, response: Response): ApiFailure | unde
 	return { status: response.status, problem, message };
 }
 
-/** Reason for a JSON Pointer field (E10-D004). `pointer` is `/token` or `token`. */
+/** Reason for a JSON Pointer field (E10-D004). `pointer` is `/username` or `username`. */
 export function reasonFor(problem: Problem | null | undefined, pointer: string): string | undefined {
 	if (!problem?.errors?.length) return undefined;
 	const want = pointer.startsWith('/') ? pointer : `/${pointer}`;

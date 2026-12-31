@@ -14,8 +14,8 @@ import (
 	"github.com/BullionBear/mftiko/internal/platform/sealbox"
 )
 
-// setup writes api-a.json and api-b.json (the replicas differ only in their port), the token, the cookie and account
-// keys and the session-log token, which it keeps across runs.
+// setup writes api-a.json and api-b.json (the replicas differ only in their port), the token, the console
+// password, the account keys and the session-log token, which it keeps across runs.
 func setup() error {
 	out := flag.String("out", "/work/e2e", "directory for api-*.json and token")
 	sealKey := flag.String("td-seal-key", "/work/td-seal.key", "td1's private key; the agent publishes its public half, and the API reads that from the store")
@@ -32,8 +32,8 @@ func setup() error {
 	if err != nil {
 		return err
 	}
-	// Both replicas sign the console cookie with this key (E10-D009); accept.sh passes it in the environment.
-	if _, err := ensureToken(filepath.Join(*out, "cookie-key")); err != nil {
+	// The console smoke signs in with this (E26-D001); accept.sh gives it to mftiko-user.
+	if _, err := ensureToken(filepath.Join(*out, "password")); err != nil {
 		return err
 	}
 	// Both replicas encrypt account credentials with this ring (E21-D020); accept.sh passes it in the environment.
@@ -66,7 +66,7 @@ func setup() error {
 			return err
 		}
 	}
-	say("wrote %s: api-a.json, api-b.json, token, cookie-key, account-keys, log-token, log-token.sha256", *out)
+	say("wrote %s: api-a.json, api-b.json, token, password, account-keys, log-token, log-token.sha256", *out)
 	return nil
 }
 

@@ -12,25 +12,28 @@
 # 3.4.0 adds sources and FeedDecl.source to sessions, and worker and exchange to accounts (E24-D002, E24-D023,
 # E24-D024). Compatible: optional request fields and response fields.
 # 3.4.1 only changes descriptions: a session and its record are written in one transaction (E25-D017).
+# 4.0.0 signs people in with a username and a password: LoginRequest is {username, password} instead of {token}, and
+# setup, password, identities and the optional OAuth sign-in are new (E26-D001–E26-D007). In place, path still /api/v1.
+# Bearer requests are as before.
 # The oasdiff response-property-enum-value-added lines are in api-v1-err-ignore.txt.
 # oasdiff ignores only the lines in contract/openapi/api-v1-err-ignore.txt.
 # console 與 CLI 只認這份契約，不認平台的 proto（E10-D002）。
 openapi: 3.0.3
 info:
   title: mftiko API
-  version: 3.4.1
+  version: 4.0.0
   description: |
     mftiko API server 的對外契約（DECISIONS E10-D001、E10-D002）。
 
     **慣例（E10-D036）**
-    - 路徑都在 `/api/v1` 底下。`2.0.0` 這一次在原地拿掉策略 `id`（E10-D118）。`2.1.0` 加上 session log 的讀取與匯出（E14-D011–E14-D015）。`2.2.0` 加上策略事件紀錄的開關（E20-D007）。`2.3.0` 加上帳號的 `exchange`、`exch_account_uid`、`deleted_at` 與 `include_deleted`（E21-D010、E21-D027）。`2.4.0` 加上錯誤碼 `td_pubkey_unavailable`（E21-D039）。`3.0.0` 在原地拿掉帳號請求與回應的 `td_instance`、拿掉帳號回應的 `region`，並把建立 session 的 `td_instance` 改成必填（E21-D052、E21-D054、E21-D005）。`3.1.0` 加上 `GET /scopes`（E21-D010、E21-D068）。`3.2.0` 加上 `GET /session-records` 的選填 query `api_id`（E21-D072）。讀取端忽略不認得的欄位。
+    - 路徑都在 `/api/v1` 底下。`2.0.0` 這一次在原地拿掉策略 `id`（E10-D118）。`2.1.0` 加上 session log 的讀取與匯出（E14-D011–E14-D015）。`2.2.0` 加上策略事件紀錄的開關（E20-D007）。`2.3.0` 加上帳號的 `exchange`、`exch_account_uid`、`deleted_at` 與 `include_deleted`（E21-D010、E21-D027）。`2.4.0` 加上錯誤碼 `td_pubkey_unavailable`（E21-D039）。`3.0.0` 在原地拿掉帳號請求與回應的 `td_instance`、拿掉帳號回應的 `region`，並把建立 session 的 `td_instance` 改成必填（E21-D052、E21-D054、E21-D005）。`3.1.0` 加上 `GET /scopes`（E21-D010、E21-D068）。`3.2.0` 加上 `GET /session-records` 的選填 query `api_id`（E21-D072）。`4.0.0` 在原地把登入改成帳號密碼（E26-D007）。讀取端忽略不認得的欄位。
     - 時間是 RFC 3339 字串（UTC，奈秒精度可省略）。
     - enum 是 API 自己的小寫字串，不是 proto 的名稱。
     - 錯誤一律是 `application/problem+json`（RFC 9457），另帶穩定的 `code`；驗證錯誤的 `errors[].path` 是 JSON Pointer（RFC 6901），指向請求 body 裡的欄位（E10-D004）。
     - 列表以 `limit`、`cursor` 分頁，回應帶 `next_cursor`，沒有下一頁就省略（E10-D004）。
     - 控制面的狀態（spec、status、demand、agent）在 store，整個部署只有一份（E25-D002）。讀取來自 API 自己的副本（E10-D014）。store 不可用時，列表回應的 `freshness` 列出每個 region，讀單一資源回 503 `region_unavailable`。帳號的讀取不看副本，store 不可用仍回該帳號（E21-D029）。
 
-    **認證（E10-D009）**：`POST /auth/login` 以 token 換 cookie；其他端點接受 cookie 或 `Authorization: Bearer <token>`。只有一個角色，通過認證就能使用所有資源。以 cookie 認證的寫入（POST、PUT、PATCH、DELETE，沒有 body 的也算）與 `POST /auth/login` 另要求 `Content-Type: application/json`，防 CSRF；Bearer 不檢查（E10-D110）。
+    **認證（E26-D001–E26-D005）**：人以帳號密碼登入（`POST /auth/login`），或以已連結的 Google、Discord 帳號登入（部署有設定才有）。登入發一個 session token，放在 cookie；同一個值也可以當 `Authorization: Bearer` 送，CLI 就是這樣用。程式用部署設定裡的靜態 token，也是 Bearer。只有一個角色，通過認證就能使用所有資源。以 cookie 認證的寫入（POST、PUT、PATCH、DELETE，沒有 body 的也算）與不需認證的寫入另要求 `Content-Type: application/json`，防 CSRF；Bearer 不檢查（E10-D110）。
 
     **稽核（E10-D010）**：每個請求在回覆時寫一列到 Postgres 的 `audit`；帳號的憑證欄位不記。
 servers:
@@ -40,7 +43,7 @@ security:
   - bearerAuth: []
 tags:
   - name: auth
-    description: 每人一個靜態 token，console 換成 cookie（E10-D009）。
+    description: 帳號密碼登入、session，以及可選的 Google、Discord 登入（E26-D001–E26-D005）。
   - name: strategies
     description: 一個策略 repository 的 tag。`repository` 是完整路徑，必須在 allow 清單裡（E10-D118、E10-D119、E10-D121）。
   - name: sessions
@@ -57,11 +60,30 @@ tags:
     description: 狀態的即時更新（E10-D005、E10-D038）。
 
 paths:
-  /auth/login:
+  /auth/methods:
+    get:
+      tags: [auth]
+      operationId: getAuthMethods
+      summary: 可以怎麼登入
+      description: 給登入頁用，不需要認證。還沒有任何帳號時 `setup_required` 是 true，先以 `POST /auth/setup` 建立（E26-D001）。
+      security: []
+      responses:
+        '200':
+          description: 登入方式。帳號密碼一定有，不列在裡面。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthMethods'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /auth/setup:
     post:
       tags: [auth]
-      operationId: login
-      summary: 以 token 換 cookie
+      operationId: setup
+      summary: 建立第一個帳號，並登入
+      description: |
+        只在還沒有任何帳號時可用，不需要認證；已經有帳號就回 409 `conflict`（E26-D001）。
+        之後的帳號與忘記密碼，在主機上以 `mftiko-user` 處理。
       security: []
       requestBody:
         required: true
@@ -71,20 +93,41 @@ paths:
               $ref: '#/components/schemas/LoginRequest'
       responses:
         '204':
-          description: 已登入。cookie 是 `HttpOnly`、`Secure`、`SameSite=Strict`，預設 12 小時到期（E10-D009）。
-          headers:
-            Set-Cookie:
-              schema:
-                type: string
+          $ref: '#/components/responses/SignedIn'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: 以帳號密碼登入
+      description: 帳號不分大小寫。帳號不存在與密碼錯誤的回應相同，而且至少過一秒才回（E26-D003）。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '204':
+          $ref: '#/components/responses/SignedIn'
         '400':
           $ref: '#/components/responses/ValidationFailed'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /auth/logout:
     post:
       tags: [auth]
       operationId: logout
-      summary: 清掉 cookie
+      summary: 登出
+      description: 結束這個 session 並清掉 cookie。以部署設定的靜態 token 呼叫時什麼都不做。
       responses:
         '204':
           description: 已登出。
@@ -94,6 +137,123 @@ paths:
                 type: string
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /auth/password:
+    put:
+      tags: [auth]
+      operationId: changePassword
+      summary: 改自己的密碼
+      description: |
+        其他裝置與 CLI 的 session 全部結束，這一個留著。目前的密碼不對回 400，`errors[].path` 是 `/current_password`。
+        以部署設定的靜態 token 呼叫回 404：它不屬於任何帳號。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordChange'
+      responses:
+        '204':
+          description: 已更改。
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /auth/identities:
+    get:
+      tags: [auth]
+      operationId: listIdentities
+      summary: 自己連結的 Google、Discord 帳號
+      responses:
+        '200':
+          description: 每個 provider 最多一個。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdentityList'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /auth/identities/{provider}:
+    delete:
+      tags: [auth]
+      operationId: unlinkIdentity
+      summary: 解除連結
+      parameters:
+        - $ref: '#/components/parameters/Provider'
+      responses:
+        '204':
+          description: 已解除。
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /auth/oauth/{provider}/start:
+    get:
+      tags: [auth]
+      operationId: startOAuth
+      summary: 轉到 provider 登入
+      description: |
+        給瀏覽器導頁用，不是給程式呼叫。`link=true` 是把 provider 的帳號連結到目前登入的使用者，要有 session cookie；否則是登入（E26-D004）。
+        失敗時轉回 `/login` 或 `/settings`，query 的 `error` 是原因。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Provider'
+        - name: link
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: next
+          in: query
+          required: false
+          description: 登入之後回到 console 的哪一頁。不是站內路徑就當作 `/`。
+          schema:
+            type: string
+      responses:
+        '302':
+          $ref: '#/components/responses/Redirect'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /auth/oauth/{provider}/callback:
+    get:
+      tags: [auth]
+      operationId: finishOAuth
+      summary: 從 provider 回來
+      description: provider 的 redirect URI。登入成功會發 session cookie；沒有連結過的帳號不能登入（E26-D004）。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Provider'
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: error
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '302':
+          $ref: '#/components/responses/Redirect'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /auth/me:
     get:
       tags: [auth]
@@ -801,13 +961,20 @@ components:
       type: apiKey
       in: cookie
       name: mftiko_session
-      description: '`POST /auth/login` 發的 cookie，`{name, exp}` 以 HMAC-SHA256 簽章（E10-D009）。以它認證的寫入要帶 `Content-Type: application/json`（E10-D110）。'
+      description: '登入發的 session token，30 天到期（E26-D002）。以它認證的寫入要帶 `Content-Type: application/json`（E10-D110）。'
     bearerAuth:
       type: http
       scheme: bearer
-      description: 部署設定裡的使用者 token（E10-D009）。給 CLI 與自動化。
+      description: 部署設定裡的靜態 token（E10-D009、E26-D005），給程式用；或登入發的 session token，給 CLI 用（E26-D006）。
 
   parameters:
+    Provider:
+      name: provider
+      in: path
+      required: true
+      description: '`google` 或 `discord`。沒有設定的回 404。'
+      schema:
+        type: string
     Limit:
       name: limit
       in: query
@@ -836,6 +1003,21 @@ components:
         $ref: '#/components/schemas/APIIDValue'
 
   responses:
+    SignedIn:
+      description: 已登入。cookie 是 `HttpOnly`、`Secure`、`SameSite=Strict`，30 天到期（E26-D002）。
+      headers:
+        Set-Cookie:
+          schema:
+            type: string
+    Redirect:
+      description: 轉址。
+      headers:
+        Location:
+          schema:
+            type: string
+        Set-Cookie:
+          schema:
+            type: string
     ValidationFailed:
       description: 請求不合法。`code` 是 `validation_failed`，`errors` 指出欄位。
       content:
@@ -843,7 +1025,7 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     Unauthenticated:
-      description: 沒有認證，或 cookie 過期、簽章不符。`code` 是 `unauthenticated`。
+      description: 沒有認證、session 已結束，或帳號密碼不對。`code` 是 `unauthenticated`。
       content:
         application/problem+json:
           schema:
@@ -977,12 +1159,73 @@ components:
     # ---------- 認證 ----------
     LoginRequest:
       type: object
-      required: [token]
+      required: [username, password]
       properties:
-        token:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: 1 到 64 個英數字或 `. _ @ -`，以英數字開頭。
+        password:
           type: string
           minLength: 1
           writeOnly: true
+          description: 建立時要 12 個字元以上、72 bytes 以下（E26-D003）。
+    AuthMethods:
+      type: object
+      required: [setup_required, providers]
+      properties:
+        setup_required:
+          type: boolean
+          description: 還沒有任何帳號。
+        providers:
+          type: array
+          description: 部署有設定的 OAuth provider。
+          items:
+            $ref: '#/components/schemas/AuthProvider'
+    AuthProvider:
+      type: object
+      required: [id, label]
+      properties:
+        id:
+          type: string
+          description: '`google` 或 `discord`。'
+        label:
+          type: string
+          description: 顯示用的名稱。
+    PasswordChange:
+      type: object
+      required: [current_password, new_password]
+      properties:
+        current_password:
+          type: string
+          minLength: 1
+          writeOnly: true
+        new_password:
+          type: string
+          minLength: 1
+          writeOnly: true
+          description: 12 個字元以上、72 bytes 以下。
+    Identity:
+      type: object
+      required: [provider, label, linked_at]
+      properties:
+        provider:
+          type: string
+        label:
+          type: string
+          description: 連結當時的 email（Google）或使用者名稱（Discord），只供顯示。
+        linked_at:
+          type: string
+          format: date-time
+    IdentityList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Identity'
     Me:
       type: object
       required: [name, expires_at]
@@ -992,7 +1235,7 @@ components:
         expires_at:
           type: string
           format: date-time
-          description: cookie 的到期時間；以 bearer token 認證時不填。
+          description: session 的到期時間；以部署設定的靜態 token 認證時是 null。
           nullable: true
 
     # ---------- 策略 ----------

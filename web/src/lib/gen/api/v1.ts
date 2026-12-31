@@ -4,6 +4,47 @@
  */
 
 export interface paths {
+    "/auth/methods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 可以怎麼登入
+         * @description 給登入頁用，不需要認證。還沒有任何帳號時 `setup_required` 是 true，先以 `POST /auth/setup` 建立（E26-D001）。
+         */
+        get: operations["getAuthMethods"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 建立第一個帳號，並登入
+         * @description 只在還沒有任何帳號時可用，不需要認證；已經有帳號就回 409 `conflict`（E26-D001）。
+         *     之後的帳號與忘記密碼，在主機上以 `mftiko-user` 處理。
+         */
+        post: operations["setup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/login": {
         parameters: {
             query?: never;
@@ -13,7 +54,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 以 token 換 cookie */
+        /**
+         * 以帳號密碼登入
+         * @description 帳號不分大小寫。帳號不存在與密碼錯誤的回應相同，而且至少過一秒才回（E26-D003）。
+         */
         post: operations["login"];
         delete?: never;
         options?: never;
@@ -30,8 +74,107 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 清掉 cookie */
+        /**
+         * 登出
+         * @description 結束這個 session 並清掉 cookie。以部署設定的靜態 token 呼叫時什麼都不做。
+         */
         post: operations["logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * 改自己的密碼
+         * @description 其他裝置與 CLI 的 session 全部結束，這一個留著。目前的密碼不對回 400，`errors[].path` 是 `/current_password`。
+         *     以部署設定的靜態 token 呼叫回 404：它不屬於任何帳號。
+         */
+        put: operations["changePassword"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/identities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 自己連結的 Google、Discord 帳號 */
+        get: operations["listIdentities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/identities/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 解除連結 */
+        delete: operations["unlinkIdentity"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/oauth/{provider}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 轉到 provider 登入
+         * @description 給瀏覽器導頁用，不是給程式呼叫。`link=true` 是把 provider 的帳號連結到目前登入的使用者，要有 session cookie；否則是登入（E26-D004）。
+         *     失敗時轉回 `/login` 或 `/settings`，query 的 `error` 是原因。
+         */
+        get: operations["startOAuth"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/oauth/{provider}/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 從 provider 回來
+         * @description provider 的 redirect URI。登入成功會發 session cookie；沒有連結過的帳號不能登入（E26-D004）。
+         */
+        get: operations["finishOAuth"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -498,13 +641,43 @@ export interface components {
             [key: string]: string;
         };
         LoginRequest: {
-            token: string;
+            /** @description 1 到 64 個英數字或 `. _ @ -`，以英數字開頭。 */
+            username: string;
+            /** @description 建立時要 12 個字元以上、72 bytes 以下（E26-D003）。 */
+            password: string;
+        };
+        AuthMethods: {
+            /** @description 還沒有任何帳號。 */
+            setup_required: boolean;
+            /** @description 部署有設定的 OAuth provider。 */
+            providers: components["schemas"]["AuthProvider"][];
+        };
+        AuthProvider: {
+            /** @description `google` 或 `discord`。 */
+            id: string;
+            /** @description 顯示用的名稱。 */
+            label: string;
+        };
+        PasswordChange: {
+            current_password: string;
+            /** @description 12 個字元以上、72 bytes 以下。 */
+            new_password: string;
+        };
+        Identity: {
+            provider: string;
+            /** @description 連結當時的 email（Google）或使用者名稱（Discord），只供顯示。 */
+            label: string;
+            /** Format: date-time */
+            linked_at: string;
+        };
+        IdentityList: {
+            items: components["schemas"]["Identity"][];
         };
         Me: {
             name: string;
             /**
              * Format: date-time
-             * @description cookie 的到期時間；以 bearer token 認證時不填。
+             * @description session 的到期時間；以部署設定的靜態 token 認證時是 null。
              */
             expires_at: string | null;
         };
@@ -1084,6 +1257,23 @@ export interface components {
         };
     };
     responses: {
+        /** @description 已登入。cookie 是 `HttpOnly`、`Secure`、`SameSite=Strict`，30 天到期（E26-D002）。 */
+        SignedIn: {
+            headers: {
+                "Set-Cookie"?: string;
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
+        /** @description 轉址。 */
+        Redirect: {
+            headers: {
+                Location?: string;
+                "Set-Cookie"?: string;
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
         /** @description 請求不合法。`code` 是 `validation_failed`，`errors` 指出欄位。 */
         ValidationFailed: {
             headers: {
@@ -1093,7 +1283,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description 沒有認證，或 cookie 過期、簽章不符。`code` 是 `unauthenticated`。 */
+        /** @description 沒有認證、session 已結束，或帳號密碼不對。`code` 是 `unauthenticated`。 */
         Unauthenticated: {
             headers: {
                 [name: string]: unknown;
@@ -1152,6 +1342,8 @@ export interface components {
         };
     };
     parameters: {
+        /** @description `google` 或 `discord`。沒有設定的回 404。 */
+        Provider: string;
         Limit: number;
         /** @description 上一頁回應的 `next_cursor`，對呼叫端不透明。 */
         Cursor: string;
@@ -1164,6 +1356,46 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getAuthMethods: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 登入方式。帳號密碼一定有，不列在裡面。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthMethods"];
+                };
+            };
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    setup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        responses: {
+            204: components["responses"]["SignedIn"];
+            400: components["responses"]["ValidationFailed"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     login: {
         parameters: {
             query?: never;
@@ -1177,16 +1409,10 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 已登入。cookie 是 `HttpOnly`、`Secure`、`SameSite=Strict`，預設 12 小時到期（E10-D009）。 */
-            204: {
-                headers: {
-                    "Set-Cookie"?: string;
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
+            204: components["responses"]["SignedIn"];
             400: components["responses"]["ValidationFailed"];
             401: components["responses"]["Unauthenticated"];
+            503: components["responses"]["Unavailable"];
         };
     };
     logout: {
@@ -1207,6 +1433,120 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["Unauthenticated"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    changePassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordChange"];
+            };
+        };
+        responses: {
+            /** @description 已更改。 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ValidationFailed"];
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listIdentities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 每個 provider 最多一個。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityList"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    unlinkIdentity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `google` 或 `discord`。沒有設定的回 404。 */
+                provider: components["parameters"]["Provider"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已解除。 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    startOAuth: {
+        parameters: {
+            query?: {
+                link?: boolean;
+                /** @description 登入之後回到 console 的哪一頁。不是站內路徑就當作 `/`。 */
+                next?: string;
+            };
+            header?: never;
+            path: {
+                /** @description `google` 或 `discord`。沒有設定的回 404。 */
+                provider: components["parameters"]["Provider"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            302: components["responses"]["Redirect"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    finishOAuth: {
+        parameters: {
+            query?: {
+                code?: string;
+                state?: string;
+                error?: string;
+            };
+            header?: never;
+            path: {
+                /** @description `google` 或 `discord`。沒有設定的回 404。 */
+                provider: components["parameters"]["Provider"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            302: components["responses"]["Redirect"];
+            404: components["responses"]["NotFound"];
         };
     };
     getMe: {

@@ -119,7 +119,7 @@ func (s *Server) serveAudited(w http.ResponseWriter, r *http.Request, st *access
 }
 
 // serveAPI authenticates before it looks at Content-Type, so an anonymous client gets 401 rather
-// than 400. POST /api/v1/auth/login is the only route that skips authentication (E10-D009).
+// than 400. Only what somebody needs in order to sign in skips authentication (publicRoute).
 func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request, st *accessState) {
 	if isWrite(r.Method) {
 		body, tooBig, err := readBody(w, r)
@@ -131,7 +131,7 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request, st *accessStat
 		st.tooBig = tooBig
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	if !isLogin(r) {
+	if !publicRoute(r) {
 		if !s.authenticate(w, r, st) {
 			return
 		}

@@ -6,7 +6,9 @@
 // Settings come in three kinds (E10-D023). -in is the deployment JSON that mftiko-store roles reads (E10-D012, E13-D012);
 // "-" reads stdin. -config is the API JSON, a file, or "-" when -in is not stdin:
 //
-//	users[].name, users[].token_sha256   one static token per user, stored as SHA-256 (E10-D009, E10-D055)
+//	users[].name, users[].token_sha256   static tokens for programs, stored as SHA-256 (E10-D009, E10-D055, E26-D005)
+//	public_url                            where browsers reach the console; needed with oauth (E26-D004)
+//	oauth.google.client_id, oauth.discord.client_id   optional sign-in providers (E26-D004)
 //	allow                                 strategy repository allowlist; "*" or host plus path prefix (E10-D122)
 //	registry_creds                        Docker config.json; one file, one auth entry per host (E10-D123)
 //	plain_http_hosts                      hosts that use http; empty uses https (E10-D124)
@@ -22,8 +24,9 @@
 // A TD instance's public key is not in the JSON. The process reads /td/{inst}/pubkey from the store and
 // does not keep a fallback (E21-D004, E21-D064). td_keys in -config fails startup.
 // A zero or omitted duration takes the default. Secrets are environment variables, and the matching flag
-// overrides, as for the controller: the cookie HMAC key ($MFTIKO_COOKIE_KEY, -cookie-key), the account key ring ($MFTIKO_ACCOUNT_KEYS, -account-keys;
-// E21-D020) and the Postgres DSN ($MFTIKO_POSTGRES_DSN, -postgres-dsn). Account keys are
+// overrides, as for the controller: the account key ring ($MFTIKO_ACCOUNT_KEYS, -account-keys; E21-D020), the Postgres
+// DSN ($MFTIKO_POSTGRES_DSN, -postgres-dsn) and, for a provider in oauth, its client secret ($MFTIKO_GOOGLE_CLIENT_SECRET,
+// -google-client-secret; $MFTIKO_DISCORD_CLIENT_SECRET, -discord-client-secret). Account keys are
 // v<version>:<standard base64 of 32 bytes>, comma-separated. The first key encrypts; the rest only decrypt.
 // A missing or malformed ring fails startup and does not quote the key.
 //
@@ -31,13 +34,15 @@
 // and does not wait for the connection; readiness follows the control plane's store, which is in the same Postgres
 // (E10-D048, E25-D002). A strategy catalog request dials the registry. Every replica's reconcile deletes
 // terminal sessions past retention (W5, E10-D017, E10-D083). One Mirror watches the whole /mftiko/v1/
-// keyspace (E10-D025). Authentication is one static token per user,
-// sent as a bearer token or exchanged for the console cookie (E10-D009). A token should be at least 32 random bytes;
-// the config stores only its SHA-256, so the API cannot check the length (E10-D055):
+// keyspace (E10-D025).
+//
+// People sign in with a username and a password (E26-D001). Their accounts are in Postgres: the console creates the first
+// one, and mftiko-user makes others and resets a forgotten password. Programs send a static token of users[] as a bearer.
+// It should be at least 32 random bytes; the config stores only its SHA-256, so the API cannot check the length (E10-D055):
 //
 //	token=$(openssl rand -base64 32 | tr -d '\n'); printf '%s' "$token" | sha256sum
 //
-// Put the hex digest in users[].token_sha256. Clients send the token string itself.
+// Put the hex digest in users[].token_sha256. The program sends the token string itself.
 //
 // -log-token is a file holding the session-log bearer (E14-D026). It is read once at startup and trimmed.
 // The file must contain at least 32 bytes and no whitespace or control bytes. Deployments use
@@ -96,7 +101,8 @@ func main() {
 
 type options struct {
 	in, config, web, cert, key string
-	cookieKey, accountKeys     string
+	accountKeys                string
+	google, discord            string
 	postgres, logToken         string
 }
 
@@ -109,13 +115,14 @@ func parseArgs(args []string, getenv func(string) string) (options, bool, error)
 	fs.SetOutput(io.Discard)
 	version := fs.Bool("version", false, "print the release and exit")
 	fs.StringVar(&opt.in, "in", "", "deployment JSON, the same file as mftiko-store roles; - for stdin")
-	fs.StringVar(&opt.config, "config", "", "API JSON (users, allow, registry, td keys, retention, thresholds); - for stdin")
+	fs.StringVar(&opt.config, "config", "", "API JSON (tokens, allow, registry, oauth, retention, thresholds); - for stdin")
 	fs.StringVar(&opt.web, "web", "", "console build directory, served from disk; empty serves the API only")
 	fs.StringVar(&opt.cert, "tls-cert", "", "TLS certificate; with -tls-key, serve HTTPS and HTTP/2")
 	fs.StringVar(&opt.key, "tls-key", "", "TLS private key; with -tls-cert, serve HTTPS and HTTP/2")
-	fs.StringVar(&opt.cookieKey, "cookie-key", getenv(api.EnvCookieKey), "HMAC key of the console cookie (default $"+api.EnvCookieKey+")")
 	fs.StringVar(&opt.accountKeys, "account-keys", getenv(api.EnvAccountKeys), "account credential keys, v<version>:<base64>, first encrypts (default $"+api.EnvAccountKeys+")")
 	fs.StringVar(&opt.postgres, "postgres-dsn", getenv(api.EnvPostgresDSN), "Postgres DSN; a pool is opened at startup and not waited on (default $"+api.EnvPostgresDSN+")")
+	fs.StringVar(&opt.google, "google-client-secret", getenv(api.EnvGoogleSecret), "OAuth client secret of oauth.google (default $"+api.EnvGoogleSecret+")")
+	fs.StringVar(&opt.discord, "discord-client-secret", getenv(api.EnvDiscordSecret), "OAuth client secret of oauth.discord (default $"+api.EnvDiscordSecret+")")
 	fs.StringVar(&opt.logToken, "log-token", "", "file holding the session-log bearer; empty disables the log routes")
 	if err := fs.Parse(args); err != nil {
 		return options{}, false, err
@@ -145,14 +152,14 @@ func run(ctx context.Context, opt options, stdin io.Reader, log zerolog.Logger) 
 	}
 	defer conf.Close()
 	cfg, err := api.Load(dep, conf, api.Input{
-		CookieKey:   opt.cookieKey,
-		AccountKeys: opt.accountKeys,
-		PostgresDSN: opt.postgres,
-		WebDir:      opt.web,
-		TLSCert:     opt.cert,
-		TLSKey:      opt.key,
-		Log:         log,
-		LogToken:    logToken,
+		AccountKeys:  opt.accountKeys,
+		PostgresDSN:  opt.postgres,
+		WebDir:       opt.web,
+		TLSCert:      opt.cert,
+		TLSKey:       opt.key,
+		Log:          log,
+		LogToken:     logToken,
+		OAuthSecrets: map[string]string{"google": opt.google, "discord": opt.discord},
 	})
 	if err != nil {
 		return err

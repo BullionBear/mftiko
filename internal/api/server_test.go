@@ -153,7 +153,6 @@ func offlineConfig(t *testing.T, log zerolog.Logger, cert, key string) Config {
 	)
 	conf := `{"listen": "127.0.0.1:0", "allow": ["*"]}`
 	return loadWithin(t, deploy, conf, Input{
-		CookieKey:   "cookie-key",
 		AccountKeys: testAccountKeys,
 		PostgresDSN: "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
 		TLSCert:     cert,
@@ -221,7 +220,6 @@ func TestMirrorFollowsCutAndDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, err := Load(bytes.NewReader(dep), bytes.NewReader(conf), Input{
-		CookieKey:   "cookie-key",
 		AccountKeys: testAccountKeys,
 		PostgresDSN: proxy.DSN(server),
 		Mirror: state.MirrorOptions{

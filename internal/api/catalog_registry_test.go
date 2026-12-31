@@ -24,6 +24,7 @@ import (
 
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
 	sessionv1 "github.com/BullionBear/mftiko/contract/gen/mftiko/session/v1"
+	"github.com/BullionBear/mftiko/internal/api/users"
 	"github.com/BullionBear/mftiko/internal/platform/artifact"
 	"github.com/BullionBear/mftiko/internal/platform/kv/kvtest"
 )
@@ -52,6 +53,7 @@ var (
 var shared kvtest.Shared
 
 func TestMain(m *testing.M) {
+	users.PasswordCost = 4 // bcrypt's lowest: the race detector makes 12 take seconds
 	code := m.Run()
 	shared.Close()
 	if stopRegistry != nil {

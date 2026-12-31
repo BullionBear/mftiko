@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	apiv1 "github.com/BullionBear/mftiko/contract/gen/api/v1"
+	"github.com/BullionBear/mftiko/internal/cli/tty"
 )
 
 const maxCred = 1 << 20
@@ -202,8 +203,8 @@ func readWhole(path string, stdin io.Reader) ([]byte, error) {
 // untilEOF is the ed25519 secret: the value is the bytes through EOF, including
 // newlines. Otherwise one line is read and the caller strips one newline.
 func readHidden(r io.Reader, untilEOF bool) ([]byte, error) {
-	if f, ok := r.(*os.File); ok && stdinIsTerminal(f) {
-		restore, err := withoutEcho(f)
+	if f, ok := r.(*os.File); ok && tty.IsTerminal(f) {
+		restore, err := tty.WithoutEcho(f)
 		if err != nil {
 			return nil, err
 		}

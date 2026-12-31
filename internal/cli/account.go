@@ -702,6 +702,7 @@ func (a *App) unexpectedFlags(allow ...string) string {
 		name string
 		set  bool
 	}{
+		{"username", a.opt.username.set},
 		{"name", a.opt.name.set},
 		{"kind", a.opt.kind.set},
 		{"td-instance", a.opt.tdInstance.set},

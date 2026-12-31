@@ -111,7 +111,6 @@ func (e *env) startAPI(conf map[string]any) string {
 	buf := &syncBuf{}
 	log := zerolog.New(buf).Level(zerolog.InfoLevel)
 	cfg, err := api.Load(bytes.NewReader(dep), bytes.NewReader(raw), api.Input{
-		CookieKey:   "cookie-key",
 		AccountKeys: "v1:ERERERERERERERERERERERERERERERERERERERERERE=",
 		PostgresDSN: e.s.DSN(),
 		Mirror:      state.MirrorOptions{Poll: 50 * time.Millisecond, Log: &log},

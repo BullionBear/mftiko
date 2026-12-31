@@ -5,12 +5,14 @@
 		name,
 		error = undefined,
 		type = 'text',
+		autocomplete = 'off',
 		value = $bindable('')
 	}: {
 		label: string;
 		name: string;
 		error?: string;
 		type?: 'text' | 'password';
+		autocomplete?: 'off' | 'username' | 'current-password' | 'new-password';
 		value?: string;
 	} = $props();
 
@@ -24,7 +26,7 @@
 		{name}
 		{type}
 		bind:value
-		autocomplete="off"
+		{autocomplete}
 		autocapitalize="off"
 		spellcheck="false"
 		aria-invalid={error ? 'true' : undefined}

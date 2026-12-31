@@ -24,7 +24,8 @@ const usageLine = "usage: mftiko [flags] <command> [arguments]\n       mftiko [f
 const generalHelp = usageLine + `
 
 commands:
-  login         read a token from stdin, verify it with GET /auth/me, and store it
+  login         sign in with a username and a password, and store the session
+  logout        end that session and forget it
   whoami        call GET /auth/me and print the user
   strategy      list the tags of one strategy repository
   instance      list instances, show one, and retire one
@@ -55,9 +56,10 @@ than 0600. It holds named contexts:
       url: http://127.0.0.1:8080/api/v1
       insecure_http: true
 
-url is the API client's server and includes /api/v1. The token comes from
-MFTIKO_TOKEN or the context, and the environment variable wins. login is the
-exception: its token is only the line on stdin. There is no token flag.
+url is the API client's server and includes /api/v1. login writes a session
+into the context. A program uses a static token from the API's config instead,
+in MFTIKO_TOKEN, which wins over the context. Neither a token nor a password is
+a flag.
 Plain HTTP is refused unless the context sets insecure_http: true.
 
 strategy list follows next_cursor until the list ends.
@@ -102,11 +104,21 @@ const accountKindHelp = `usage: mftiko account-kind list
 Call GET /account-kinds. The table shows trades, key_types, passphrase, and supported.
 `
 
-const loginHelp = `usage: mftiko login
+const loginHelp = `usage: mftiko login [-username NAME]
 
-Read one token from stdin, call GET /auth/me with Authorization: Bearer, and
-write the token into the selected context only when that call succeeds.
-The token is not a flag. The context's url must already be in the config file.
+Ask for a username and a password, the same as in the console, and write the
+session into the selected context. It lasts 30 days, or until logout or a new
+password. The password is not shown, and it is not stored. The context's url
+must already be in the config file.
+
+With -username and a stdin that is not a terminal, the password is the first
+line of stdin. Without -username, such a stdin is one static token of the API's
+config, which is stored when GET /auth/me accepts it.
+`
+
+const logoutHelp = `usage: mftiko logout
+
+End the session of the selected context and remove it from the config file.
 `
 
 const versionHelp = `usage: mftiko version
@@ -294,6 +306,7 @@ A record stays readable after the session spec is deleted.
 `
 
 type options struct {
+	username       stringOpt
 	context        string
 	contextSet     bool
 	timeout        time.Duration
@@ -522,7 +535,7 @@ func parseArgs(args []string) (options, []string, error) {
 	var timeout durationOpt
 	var output stringOpt
 	var outputLong stringOpt
-	var name, kind, tdInstance, exchAccountUid stringOpt
+	var username, name, kind, tdInstance, exchAccountUid stringOpt
 	var exchange, worker, workerParams stringOpt
 	var includeDeleted boolOpt
 	var keyFile, secretFile, passFile, keyType, cursor stringOpt
@@ -551,6 +564,7 @@ func parseArgs(args []string) (options, []string, error) {
 	verboseLong := fs.Bool("verbose", false, "print X-Request-Id on success")
 	yes := fs.Bool("yes", false, "confirm a destructive command off a terminal")
 	version := fs.Bool("version", false, "print the release and exit")
+	fs.Var(&username, "username", "who to log in as")
 	fs.Var(&name, "name", "account name")
 	fs.Var(&kind, "kind", "account kind")
 	fs.Var(&tdInstance, "td-instance", "TD instance")
@@ -603,6 +617,7 @@ func parseArgs(args []string) (options, []string, error) {
 		verbose:        *verbose || *verboseLong,
 		yes:            *yes,
 		version:        *version,
+		username:       username,
 		name:           name,
 		kind:           kind,
 		tdInstance:     tdInstance,
@@ -672,7 +687,7 @@ func parseArgs(args []string) (options, []string, error) {
 var (
 	valueFlags = map[string]bool{
 		"context": true, "timeout": true, "o": true, "output": true,
-		"name": true, "kind": true, "td-instance": true, "exch-account-uid": true,
+		"username": true, "name": true, "kind": true, "td-instance": true, "exch-account-uid": true,
 		"include-deleted": true,
 		"key-file":        true, "secret-file": true, "passphrase-file": true, "key-type": true,
 		"exchange": true, "worker": true, "worker-params": true,

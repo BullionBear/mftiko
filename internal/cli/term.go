@@ -3,6 +3,8 @@ package cli
 import (
 	"io"
 	"os"
+
+	"github.com/BullionBear/mftiko/internal/cli/tty"
 )
 
 // stdoutIsTerminal reports whether a writer is a terminal. Tests replace it.
@@ -14,5 +16,5 @@ func fileIsTerminal(w io.Writer) bool {
 	if !ok {
 		return false
 	}
-	return stdinIsTerminal(f)
+	return tty.IsTerminal(f)
 }

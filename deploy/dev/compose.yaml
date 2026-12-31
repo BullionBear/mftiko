@@ -106,14 +106,15 @@ services:
 
   # The API server and the console (E10-19). bin/linux/mftiko-api from `make dev-up`, the console from
   # web/build (E10-D028), plain HTTP (E10-D029). deploy/dev/api-init.sh writes ./data/api: the deployment
-  # (one region, controller, md1, td1, sts1), the API JSON, the token to sign in with, the cookie key,
-  # the account key ring, the session-log token, td1's seal key and td1.pub.
+  # (one region, controller, md1, td1, sts1), the API JSON, a static token for the CLI and scripts, the
+  # account key ring, the session-log token, td1's seal key and td1.pub. The console asks for a user and
+  # a password the first time (E26-D001); they are in postgres.
   api:
     image: alpine:3.22
     command:
       - sh
       - -c
-      - MFTIKO_COOKIE_KEY=$$(cat /api/cookie-key) MFTIKO_ACCOUNT_KEYS=$$(cat /api/account-keys) exec /mftiko/mftiko-api -in /api/deployment.json -config /api/api.json -web /web/build -log-token /api/log-token
+      - MFTIKO_ACCOUNT_KEYS=$$(cat /api/account-keys) exec /mftiko/mftiko-api -in /api/deployment.json -config /api/api.json -web /web/build -log-token /api/log-token
     environment:
       MFTIKO_POSTGRES_DSN: postgres://mftiko@postgres:5432/mftiko?sslmode=disable
     ports:

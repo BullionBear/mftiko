@@ -82,8 +82,8 @@ func tokenHash(s string) string {
 func TestParseArgs(t *testing.T) {
 	getenv := func(k string) string {
 		switch k {
-		case api.EnvCookieKey:
-			return "cookie-env"
+		case api.EnvGoogleSecret:
+			return "google-env"
 		case api.EnvAccountKeys:
 			return "keys-env"
 		case api.EnvPostgresDSN:
@@ -96,11 +96,11 @@ func TestParseArgs(t *testing.T) {
 	if err != nil || version {
 		t.Fatal(err)
 	}
-	if opt.cookieKey != "cookie-env" || opt.accountKeys != "keys-env" || opt.postgres != "dsn-env" {
+	if opt.google != "google-env" || opt.accountKeys != "keys-env" || opt.postgres != "dsn-env" {
 		t.Fatalf("%+v", opt)
 	}
 	opt, version, err = parseArgs([]string{"-version", "-in", "deploy.json", "-postgres-dsn", "from-flag", "-account-keys", "keys-flag"}, getenv)
-	if err != nil || !version || opt.postgres != "from-flag" || opt.cookieKey != "cookie-env" || opt.accountKeys != "keys-flag" || opt.in != "deploy.json" {
+	if err != nil || !version || opt.postgres != "from-flag" || opt.google != "google-env" || opt.accountKeys != "keys-flag" || opt.in != "deploy.json" {
 		t.Fatalf("version %v err %v opt %+v", version, err, opt)
 	}
 	if _, _, err := parseArgs([]string{"-no-such"}, nil); err == nil {
@@ -203,7 +203,7 @@ func TestRunCanceled(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- run(ctx, options{
-			in: deploy, config: "-", cookieKey: "cookie-key",
+			in: deploy, config: "-",
 			accountKeys: testAccountKeys,
 			postgres:    "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
 		}, strings.NewReader(conf), zerolog.Nop())
@@ -259,7 +259,7 @@ func TestRunRejectsAccountKeys(t *testing.T) {
 	runKeys := func(keys string) error {
 		t.Helper()
 		return run(context.Background(), options{
-			in: deploy, config: "-", cookieKey: "cookie-key",
+			in: deploy, config: "-",
 			accountKeys: keys,
 			postgres:    "postgres://mftiko@127.0.0.1:1/mftiko?sslmode=disable",
 		}, strings.NewReader(conf), zerolog.Nop())
@@ -485,7 +485,6 @@ func TestChildFollowsAndShutsDown(t *testing.T) {
 	c := startChild(t,
 		"-in", deployPath,
 		"-config", configPath,
-		"-cookie-key", "cookie-key",
 		"-account-keys", testAccountKeys,
 		"-postgres-dsn", server.DSN(),
 	)

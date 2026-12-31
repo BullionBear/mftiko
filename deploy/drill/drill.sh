@@ -123,7 +123,7 @@ EOF
 
 # configure writes every /etc/mftiko/<service>/ file (E12-D004) on both hosts. NATS is the layout
 # mftiko-nats-dev wrote to NATSDIR, plus a SYM user. Secrets are made on host A and never printed:
-# the Postgres roles' passwords by mftiko-store roles -apply, the seal key by mftiko-seal, the API token, cookie key
+# the Postgres roles' passwords by mftiko-store roles -apply, the seal key by mftiko-seal, the API token
 # and account keys here. Host B gets only sts-jp2-1's files. Running it again keeps every secret that exists.
 configure() {
 	local natsdir=$1 rel=/opt/mftiko/releases/$2/bin
@@ -218,7 +218,6 @@ MFTIKO_NATS_ACCOUNT=\$acct
 ENV
 
 test -s api-token || openssl rand -hex 32 >api-token
-test -s cookie-key || openssl rand -hex 32 >cookie-key
 test -s account-keys || printf 'v1:%s\n' "\$(openssl rand -base64 32 | tr -d '\n')" >account-keys
 sha=\$(tr -d '\n' <api-token | sha256sum | cut -d' ' -f1)
 cat >/root/e12-12/api.json <<JSON
@@ -234,7 +233,6 @@ JSON
 install -o root -g mftiko-api -m 0640 /root/e12-12/api.json /etc/mftiko/api/api.json
 dsn=\$DATABASE_URL
 cat >/etc/mftiko/api/env <<ENV
-MFTIKO_COOKIE_KEY=\$(cat cookie-key)
 MFTIKO_ACCOUNT_KEYS=\$(cat account-keys)
 MFTIKO_POSTGRES_DSN=\$dsn
 ENV

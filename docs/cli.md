@@ -55,10 +55,10 @@ make cli-dist     # bin/dist/：與 Release 相同的四個 tarball 與 SHA256SU
 ```sh
 $ mftiko version
 mftiko v0.2.0 (commit 12c62e6, built 2026-10-24T11:22:25Z)
-api.v1 3.4.0
+api.v1 4.0.0
 ```
 
-第一行是 CLI 的版本：Makefile 或 release 注入的 `git describe`（符合 `vX.Y.Z` 的 tag）、短 commit 與 UTC build 時間。第二行是這個 CLI 編譯時所用 `api.v1` 的 `info.version`（E10-D116、E10-D118）。`2.0.0` 在原地拿掉策略 `id`。對著 `1.x` 編譯的 CLI 不能在 `2.0.0` 的 API 上建立 session 或列出策略。`2.1.0` 在契約加上 session log 的讀取與匯出（E14-D011–E14-D015）。`2.2.0` 加上 session spec 的 `event_log`（E20-D007）。`2.3.0` 加上帳號的 `exchange`、`exch_account_uid`、`deleted_at` 與 `include_deleted`（E21-D027）。`2.4.0` 加上 `td_pubkey_unavailable`（E21-D039）。`3.0.0` 在原地拿掉帳號的 `td_instance` 與 `region`，並把建立 session 的 `td_instance` 改成必填（E21-D052、E21-D054）。對著 `2.x` 編譯的 CLI 不能在 `3.0.0` 的 API 上建立帳號或建立帶帳號的 session。`3.1.0` 加上 `GET /scopes`（E21-D068）。CLI 沒有對應的子命令；PMS 直接呼叫 API。`3.2.0` 加上 `record list -api-id`，對應 `GET /session-records?api_id=`（E21-D072）。`3.3.0` 加上 session 紀錄的 `sts_retired_at`（E21-D083）。`3.4.0` 加上 session 的 `sources` 與帳號的 `worker`（E24-D002、E24-D023）。`3.0.0` 之後，同一個 major 只加相容欄位，直到下一次打破另開 v2。`-version` 印一樣的內容。`-o json` 印 `{"version","commit","built","api_version"}`。這個命令不讀設定檔，也不呼叫 API。每個請求的 `User-Agent` 是 `mftiko-cli/<版本>`。
+第一行是 CLI 的版本：Makefile 或 release 注入的 `git describe`（符合 `vX.Y.Z` 的 tag）、短 commit 與 UTC build 時間。第二行是這個 CLI 編譯時所用 `api.v1` 的 `info.version`（E10-D116、E10-D118）。`2.0.0` 在原地拿掉策略 `id`。對著 `1.x` 編譯的 CLI 不能在 `2.0.0` 的 API 上建立 session 或列出策略。`2.1.0` 在契約加上 session log 的讀取與匯出（E14-D011–E14-D015）。`2.2.0` 加上 session spec 的 `event_log`（E20-D007）。`2.3.0` 加上帳號的 `exchange`、`exch_account_uid`、`deleted_at` 與 `include_deleted`（E21-D027）。`2.4.0` 加上 `td_pubkey_unavailable`（E21-D039）。`3.0.0` 在原地拿掉帳號的 `td_instance` 與 `region`，並把建立 session 的 `td_instance` 改成必填（E21-D052、E21-D054）。對著 `2.x` 編譯的 CLI 不能在 `3.0.0` 的 API 上建立帳號或建立帶帳號的 session。`3.1.0` 加上 `GET /scopes`（E21-D068）。CLI 沒有對應的子命令；PMS 直接呼叫 API。`3.2.0` 加上 `record list -api-id`，對應 `GET /session-records?api_id=`（E21-D072）。`3.3.0` 加上 session 紀錄的 `sts_retired_at`（E21-D083）。`3.4.0` 加上 session 的 `sources` 與帳號的 `worker`（E24-D002、E24-D023）。`4.0.0` 把登入改成帳號密碼（E26-D007）；對著 `3.x` 編譯的 CLI 照樣能用，它不呼叫 `POST /auth/login`。同一個 major 只加相容欄位，直到下一次打破另開 v2。`-version` 印一樣的內容。`-o json` 印 `{"version","commit","built","api_version"}`。這個命令不讀設定檔，也不呼叫 API。每個請求的 `User-Agent` 是 `mftiko-cli/<版本>`。
 
 ## 設定與認證
 
@@ -85,17 +85,25 @@ chmod 600 ~/.config/mftiko/config.yaml
 export MFTIKO_CONTEXT=dev
 ```
 
-token 由 API 的設定發放（README「API authentication」；`make dev-up` 的 token 在 `deploy/dev/data/api/token`）。token 有兩種給法，環境變數優先：
+登入用的帳號密碼和 console 是同一組（E26-D006）。還沒有使用者時，先打開 console 建立一個（README「API authentication」）。
 
-- `MFTIKO_TOKEN`：適合 CI 與腳本。
-- `mftiko login`：從 stdin 讀一行 token，`GET /auth/me` 成功之後才寫進所選 context（E11-D006）。
+```sh
+$ mftiko login
+Username: yite
+Password:
+$ mftiko whoami
+$ mftiko logout
+```
+
+`login` 把 session 寫進所選 context，30 天到期；`logout`、改密碼都會讓它失效。密碼不會顯示，也不會存下來。密碼要從檔案來時加 `-username`：`mftiko login -username yite < 密碼檔`，讀的是第一行。
+
+CI 與腳本用 API 設定裡的靜態 token（E26-D005；`make dev-up` 的在 `deploy/dev/data/api/token`），放在 `MFTIKO_TOKEN`，它優先於 context。也可以存進 context：stdin 不是終端機、又沒有 `-username` 時，`login` 讀的是一行 token。
 
 ```sh
 mftiko login < deploy/dev/data/api/token
-mftiko whoami
 ```
 
-token 不能當旗標傳入，也不會出現在輸出與錯誤訊息裡。
+密碼與 token 都不能當旗標傳入，也不會出現在輸出與錯誤訊息裡。
 
 ## 第一個 session：hello
 

@@ -70,7 +70,7 @@ up() {
 		./cmd/mftiko-md-agent ./cmd/mftiko-md-conn ./cmd/mftiko-shim ./cmd/mftiko-sym ./cmd/mftiko-md-accept \
 		./cmd/mftiko-td-agent ./cmd/mftiko-td-account ./cmd/mftiko-td-accept ./cmd/mftiko-seal \
 		./cmd/mftiko-controller ./cmd/mftiko-sts-agent ./cmd/mftiko-api ./cmd/mftiko-api-accept ./cmd/mftiko-pack ./cmd/mftiko \
-		./cmd/mftiko-migrate ./cmd/mftiko-store ./cmd/mftiko-pms-sim &&
+		./cmd/mftiko-migrate ./cmd/mftiko-store ./cmd/mftiko-user ./cmd/mftiko-pms-sim &&
 		GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -o bin/linux/examples/ ./examples/strategies/hello ./examples/strategies/chatter \
 			./examples/strategies/pmsprobe)
 	mkdir -p "$here/data/work"
@@ -185,7 +185,7 @@ api() {
 		return 1
 	fi
 	n=$(nth "api-$r")
-	run sh -c "MFTIKO_COOKIE_KEY=\$(cat /work/e2e/cookie-key) MFTIKO_ACCOUNT_KEYS=\$(cat /work/e2e/account-keys) MFTIKO_POSTGRES_DSN=\$DATABASE_URL nohup /mftiko/mftiko-api \
+	run sh -c "MFTIKO_ACCOUNT_KEYS=\$(cat /work/e2e/account-keys) MFTIKO_POSTGRES_DSN=\$DATABASE_URL nohup /mftiko/mftiko-api \
 		-in /deployment.json -config /work/e2e/api-$r.json -web /web/build -log-token /work/e2e/log-token \
 		>/work/e2e/api-$r-$n.log 2>&1 &"
 	run sh -c "i=0; until wget -q -O /dev/null http://127.0.0.1:$port/readyz 2>/dev/null; do i=\$((i+1)); [ \$i -lt 60 ] || exit 1; sleep 0.5; done"
@@ -208,6 +208,8 @@ e2e_up() {
 		-repo registry:5000/strategies/pmsprobe -tag accept -plain-http'
 	td_up
 	e2etool setup
+	# Who the console smoke signs in as (E26-D001).
+	run sh -c '/mftiko/mftiko-user set accept </work/e2e/password'
 	running /mftiko/mftiko-md-agent || agent
 	running /mftiko/mftiko-td-agent || td_agent
 	running /mftiko/mftiko-controller || controller
@@ -221,7 +223,7 @@ e2e_up() {
 		fi
 		api "$r"
 	done
-	echo "console: http://127.0.0.1:${ACCEPT_API_PORT:-18080}/  token: data/work/e2e/token"
+	echo "console: http://127.0.0.1:${ACCEPT_API_PORT:-18080}/  user accept, password in data/work/e2e/password; token for the CLI: data/work/e2e/token"
 }
 
 # e2e_all runs every flow in order and stops at the first that fails. The controller and Postgres
