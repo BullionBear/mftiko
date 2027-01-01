@@ -60,6 +60,11 @@
 	box-sizing: border-box;
 }
 
+/* What a link or the keyboard goes to is not under the bar that stays on top. */
+html {
+	scroll-padding-top: 5rem;
+}
+
 body {
 	margin: 0;
 	background: var(--canvas);

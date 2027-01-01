@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import CredentialsFields from '#lib/CredentialsFields.svelte';
+	import ExchangeMark from '#lib/ExchangeMark.svelte';
 	import FeedStatus from '#lib/FeedStatus.svelte';
 	import {
 		applyAccountProblem,
@@ -332,7 +333,10 @@
 					{@render fieldError('/kind')}
 				</dd>
 				<dt>Exchange</dt>
-				<dd>{detail.account.exchange ?? '—'}</dd>
+				<dd>
+					{#if detail.account.exchange}<ExchangeMark exchange={detail.account.exchange} />{/if}
+					{detail.account.exchange ?? '—'}
+				</dd>
 				<dt>Exchange account UID</dt>
 				<dd>
 					{detail.account.exch_account_uid ?? '—'}

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ExchangeMark from '#lib/ExchangeMark.svelte';
 	import FeedStatus from '#lib/FeedStatus.svelte';
 	import { AccountFeed } from '#lib/live.svelte.ts';
 	import { onMount } from 'svelte';
@@ -41,7 +42,10 @@
 				{#each feed.items as account (account.api_id)}
 					<tr>
 						<td class="mono"><a href="/accounts/{account.api_id}">{account.api_id}</a></td>
-						<td class="nowrap">{account.name}</td>
+						<td class="nowrap">
+							{#if account.exchange}<ExchangeMark exchange={account.exchange} alone />{/if}
+							{account.name}
+						</td>
 						<td>{account.kind}</td>
 						<td>{account.exchange ?? '—'}</td>
 						<td>{account.exch_account_uid ?? '—'}</td>

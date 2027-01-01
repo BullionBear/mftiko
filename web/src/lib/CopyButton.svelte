@@ -1,4 +1,6 @@
 <script lang="ts">
+	import Icon from '#lib/Icon.svelte';
+
 	let { value, label }: { value: string; label: string } = $props();
 
 	let note = $state<'copied' | 'failed' | ''>('');
@@ -35,7 +37,7 @@
 	}
 </script>
 
-<button type="button" class="small" aria-label={label} onclick={() => void copy()}>Copy</button>
+<button type="button" class="small" aria-label={label} onclick={() => void copy()}><Icon name={note === 'copied' ? 'check' : 'copy'} /></button>
 {#if note === 'copied'}
 	<span class="status" role="status">Copied</span>
 {:else if note === 'failed'}

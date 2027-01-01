@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { openPageStream } from '#lib/events.svelte.ts';
+	import Feed from '#lib/Feed.svelte';
 	import FeedStatus from '#lib/FeedStatus.svelte';
 	import State from '#lib/State.svelte';
 	import type { DemandStatus } from '#lib/api.ts';
@@ -66,7 +67,7 @@
 						<tbody>
 							{#each rows as demand (`${demand.session_id}:${demand.feed ?? ''}`)}
 								<tr>
-									<td class="mono">{demand.feed ?? '—'}</td>
+									<td>{#if demand.feed}<Feed feed={demand.feed} />{:else}—{/if}</td>
 									<td><State value={demand.state} /></td>
 									<td>{demand.reason || '—'}</td>
 									<td><a class="mono" href="/sessions/{demand.session_id}">{demand.session_id}</a></td>

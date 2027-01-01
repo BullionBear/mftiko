@@ -36,6 +36,16 @@ The console is dark only. Tokens live in `src/app.css`; a component names a toke
 | `bad` | red, and red text | Somebody has to look | `failed`, `rejected`, `dead`, `lost` |
 | `off` | grey | Not running, as intended | `done`, `exited` |
 
+## Icons and marks
+
+`Icon.svelte` has our own line icons, drawn on a 24px grid with a 1.75 stroke in the colour of the text. An icon goes with its word, in the top bar above all. Two stand alone, and their buttons have a label: copy, and log out on a narrow screen.
+
+`ExchangeMark.svelte` shows an exchange: a tile with two letters, from `src/lib/assets/exchanges/<exchange>.svg`, named as an account's `exchange`. They are our marks in the exchanges' colours, not their logos: Binance is black on yellow, Bybit orange on black, OKX black on white. Yellow and orange are near `--warning`, so a mark is always a tile with letters and a state always a dot with a word. To use a logo, put the file from the exchange's brand kit under the same name. An exchange without a file, such as a third party's `ibkr`, gets its first two letters. `alone` is for a mark with no name beside it.
+
+`Feed.svelte` shows a feed with its exchange's mark, and breaks the line after the topic where the column is narrow. The text is still the whole feed.
+
+`src/lib/assets/favicon.svg` is our own mark, and `static/apple-touch-icon.png` the same one for a phone's home screen. It is made from mftik's: the three woven bands stay, one for each plane, and close around a round opening, the o. White on `--primary`.
+
 ## Type
 
 Inter for everything, JetBrains Mono for ids, digests, paths, feeds, JSON and logs. Both come from npm and are served by `mftiko-api`: the deployment has no CDN to load them from. Their licence (OFL-1.1) goes out with them, in `static/licenses`.
@@ -48,5 +58,5 @@ Text is 14px, tables' headings and mono 13px. A page's title is 24px at weight 5
 - Radius: 12px for a card, a table and the log, 8px for a control, 6px for a link in the top bar.
 - Controls are 36px high, 28px in a table row, and 8px more on a touch screen.
 - Every `table.data` sits in a `.scroll`, so a wide table scrolls by itself and the page does not.
-- Under 960px the links in the top bar get their own line and scroll sideways.
+- Under 1088px the links in the top bar get a line of their own, each an icon over its name, and only that line stays when the page scrolls. All seven fit from 360px; they scroll sideways where they do not, such as with large text.
 - `button.danger` is for the step that ends, deletes or revokes something, not for the button that asks first.

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import Feed from '#lib/Feed.svelte';
 	import FeedStatus from '#lib/FeedStatus.svelte';
 	import { api, collectPages, createSession, failureOf, isProblem, type Account, type StrategyTag } from '#lib/api.ts';
 	import { AccountFeed, InstanceFeed, RepositoryFeed } from '#lib/live.svelte.ts';
@@ -722,7 +723,7 @@
 					<ul>
 						{#each draft.feeds as row, i (row.key)}
 							<li>
-								<span class="mono">{row.feed || '—'}</span>
+								{#if row.feed}<Feed feed={row.feed} />{:else}—{/if}
 								· {row.mdInstance || '—'}
 								{@render fieldError(`/feeds/${i}`)}
 								{@render fieldError(`/feeds/${i}/feed`)}

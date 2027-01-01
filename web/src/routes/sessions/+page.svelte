@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { openPageStream } from '#lib/events.svelte.ts';
+	import ExchangeMark from '#lib/ExchangeMark.svelte';
+	import { exchangesOf } from '#lib/exchanges.ts';
 	import FeedStatus from '#lib/FeedStatus.svelte';
 	import State from '#lib/State.svelte';
 	import { SessionFeed } from '#lib/live.svelte.ts';
@@ -53,7 +55,10 @@
 				{#each feed.items as session (session.id)}
 					<tr>
 						<td>
-							<a class="mono" href="/sessions/{session.id}">{session.id}</a>
+							<span class="id">
+								<a class="mono" href="/sessions/{session.id}">{session.id}</a>
+								{#each exchangesOf(session.spec.feeds) as exchange (exchange)}<ExchangeMark {exchange} alone />{/each}
+							</span>
 							<div class="nowrap">{session.spec.name}</div>
 						</td>
 						<td><State value={session.status?.phase} /></td>
@@ -67,3 +72,11 @@
 		</table>
 	</div>
 {/if}
+
+<style>
+	.id {
+		display: flex;
+		gap: 0.375rem;
+		align-items: center;
+	}
+</style>
