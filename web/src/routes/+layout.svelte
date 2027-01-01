@@ -13,15 +13,19 @@
 
 	let { children }: LayoutProps = $props();
 
-	const nav: { href: string; label: string; icon: IconName }[] = [
-		{ href: '/', label: 'Overview', icon: 'overview' },
+	/** `tab`: has a place in the tab bar of a narrow screen. That holds four and More, which has the others. */
+	const nav: { href: string; label: string; icon: IconName; tab?: true }[] = [
+		{ href: '/', label: 'Overview', icon: 'overview', tab: true },
 		{ href: '/strategies', label: 'Strategies', icon: 'strategies' },
-		{ href: '/sessions', label: 'Sessions', icon: 'sessions' },
-		{ href: '/accounts', label: 'Accounts', icon: 'accounts' },
+		{ href: '/sessions', label: 'Sessions', icon: 'sessions', tab: true },
+		{ href: '/accounts', label: 'Accounts', icon: 'accounts', tab: true },
 		{ href: '/agents', label: 'Agents', icon: 'agents' },
-		{ href: '/market', label: 'Market', icon: 'market' },
+		{ href: '/market', label: 'Market', icon: 'market', tab: true },
 		{ href: '/audit', label: 'Audit', icon: 'audit' }
 	];
+	const tabs = nav.filter((item) => item.tab);
+	const others = nav.filter((item) => !item.tab);
+	let more: HTMLElement | undefined = $state();
 
 	function current(href: string, path: string): boolean {
 		if (href === '/') return path === '/';
@@ -40,12 +44,6 @@
 		void goto(`/login?next=${encodeURIComponent(next)}`, { replaceState: true });
 	});
 
-	// The links scroll sideways where they do not fit, such as with large text; keep the current one in view.
-	let links: HTMLElement | undefined = $state();
-	$effect(() => {
-		if (page.url.pathname) links?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
-	});
-
 	const liveLabel = $derived(
 		pageStream.phase === 'open'
 			? 'Live'
@@ -62,17 +60,21 @@
 	<title>mftiko</title>
 </svelte:head>
 
+{#snippet link(item: (typeof nav)[number])}
+	<a href={item.href} aria-current={current(item.href, page.url.pathname) ? 'page' : undefined} onclick={() => more?.hidePopover()}>
+		<Icon name={item.icon} />
+		<span>{item.label}</span>
+	</a>
+{/snippet}
+
 {#if page.url.pathname === '/login'}
 	{@render children()}
 {:else if consoleState.auth === 'in'}
 	<header class="top">
 		<a class="brand" href="/">mftiko</a>
-		<nav aria-label="Primary" bind:this={links}>
+		<nav class="links" aria-label="Primary">
 			{#each nav as item (item.href)}
-				<a href={item.href} aria-current={current(item.href, page.url.pathname) ? 'page' : undefined}>
-					<Icon name={item.icon} />
-					{item.label}
-				</a>
+				{@render link(item)}
 			{/each}
 		</nav>
 		<div class="user">
@@ -89,6 +91,26 @@
 			</button>
 		</div>
 	</header>
+
+	<!-- A narrow screen has this one in place of the links above. -->
+	<nav class="tabs" aria-label="Primary">
+		{#each tabs as item (item.href)}
+			{@render link(item)}
+		{/each}
+		<button type="button" class:current={others.some((item) => current(item.href, page.url.pathname))} popovertarget="more">
+			<Icon name="more" />
+			<span>More</span>
+		</button>
+		<div id="more" popover bind:this={more}>
+			{#each others as item (item.href)}
+				{@render link(item)}
+			{/each}
+			<button type="button" onclick={() => consoleState.logout()}>
+				<Icon name="logout" />
+				<span>Log out</span>
+			</button>
+		</div>
+	</nav>
 
 	{#if consoleState.meError}
 		<p class="banner error" role="alert">{consoleState.meError}</p>
@@ -138,16 +160,10 @@
 		text-decoration: none;
 	}
 
-	nav {
-		display: flex;
-		gap: 0.125rem;
-	}
-
 	nav a {
 		display: flex;
 		gap: 0.5rem;
 		align-items: center;
-		padding: 0.375rem 0.75rem;
 		color: var(--body);
 		font-weight: 500;
 		text-decoration: none;
@@ -158,9 +174,19 @@
 		color: var(--ink);
 	}
 
-	nav a[aria-current='page'] {
+	nav a[aria-current='page'],
+	.tabs > .current {
 		color: var(--ink);
 		background: var(--surface-raised);
+	}
+
+	.links {
+		display: flex;
+		gap: 0.125rem;
+	}
+
+	.links a {
+		padding: 0.375rem 0.75rem;
 	}
 
 	.user {
@@ -168,12 +194,14 @@
 		display: flex;
 		gap: 1rem;
 		align-items: center;
+		min-width: 0;
 	}
 
 	.me {
 		display: flex;
 		gap: 0.375rem;
 		align-items: center;
+		min-width: 0;
 		min-height: var(--control-height);
 		color: var(--ink);
 		text-decoration: none;
@@ -183,8 +211,19 @@
 		text-decoration: underline;
 	}
 
+	/* A long name is cut, so the bar stays one line. */
+	.me span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
 	.logout {
 		gap: 0.5rem;
+	}
+
+	.tabs {
+		display: none;
 	}
 
 	.banner {
@@ -205,76 +244,116 @@
 		padding: 2rem 1.5rem 4rem;
 	}
 
-	/* A line of its own for the links, each an icon over its name. Only that line stays when the page scrolls. */
-	@media (max-width: 68rem) {
+	/* The names still fit in the bar; their icons do not. */
+	@media (max-width: 76rem) {
+		.links a {
+			padding-inline: 0.5625rem;
+		}
+
+		.links :global(svg) {
+			display: none;
+		}
+	}
+
+	/* A tab bar at the bottom, in reach of a thumb: five places of one width. The bar on top scrolls away. */
+	@media (max-width: 62rem) {
 		.top {
-			top: -3rem;
-			flex-wrap: wrap;
-			gap: 0 1rem;
+			position: static;
+			min-height: 3rem;
 			padding: 0 1rem;
 		}
 
-		.brand,
-		.user {
+		.links,
+		.logout {
+			display: none;
+		}
+
+		.tabs {
+			position: fixed;
+			inset: auto 0 0;
+			z-index: 1;
+			display: grid;
+			grid-template-columns: repeat(5, minmax(0, 1fr));
+			height: var(--tab-bar);
+			padding: 0.25rem max(0.25rem, env(safe-area-inset-right)) calc(0.25rem + env(safe-area-inset-bottom)) max(0.25rem, env(safe-area-inset-left));
+			background: var(--canvas);
+			border-top: 1px solid var(--hairline-strong);
+		}
+
+		.tabs > a,
+		.tabs > button {
 			display: flex;
-			align-items: center;
-			height: 3rem;
-		}
-
-		nav {
-			order: 1;
-			/* Grows into the margins. */
-			flex: 1 0 100%;
-			margin: 0 -0.75rem;
-			padding-bottom: 0.25rem;
-			overflow-x: auto;
-		}
-
-		nav a {
-			flex: 1 0 auto;
 			flex-direction: column;
 			gap: 0.125rem;
 			justify-content: center;
-			min-height: 3rem;
-			padding: 0.25rem 0.125rem;
+			min-width: 0;
+			min-height: 0;
+			padding: 0;
+			color: var(--muted);
 			font-size: 0.6875rem;
 			line-height: 1.25;
-			/* Inside the line, which clips what is outside. */
 			outline-offset: -2px;
+			/* The place lights up by itself. */
+			-webkit-tap-highlight-color: transparent;
 		}
 
-		.logout {
-			min-width: var(--control-height);
-			padding: 0;
+		.tabs > button {
 			background: none;
 			border: 0;
+			border-radius: var(--radius-sm);
 		}
 
-		.logout span {
-			position: absolute;
-			width: 1px;
-			height: 1px;
-			overflow: hidden;
-			clip-path: inset(50%);
+		.tabs > a[aria-current='page'],
+		.tabs > .current,
+		.tabs > button:has(+ :popover-open) {
+			color: var(--ink);
 		}
 
-		.user {
-			flex: 1 1 0;
-			justify-content: flex-end;
-			gap: 0.75rem;
-			min-width: 0;
-			margin-right: -0.5rem;
+		.tabs > .current {
+			background: var(--surface-raised);
 		}
 
-		/* A long name is cut, so this line stays one line. */
-		.me {
-			min-width: 0;
-		}
-
-		.me span {
+		.tabs > * > span {
+			max-width: 100%;
 			overflow: hidden;
 			text-overflow: ellipsis;
 			white-space: nowrap;
+		}
+
+		/* What More opens, above the bar. */
+		#more {
+			inset: auto 0.5rem calc(var(--tab-bar) + 0.5rem) auto;
+			width: 14rem;
+			margin: 0;
+			padding: 0.5rem;
+			background: var(--surface-raised);
+			border: 1px solid var(--hairline-strong);
+			border-radius: var(--radius-lg);
+		}
+
+		#more > a,
+		#more > button {
+			display: flex;
+			gap: 0.75rem;
+			justify-content: flex-start;
+			width: 100%;
+			min-height: 2.75rem;
+			padding: 0 0.75rem;
+			color: var(--ink);
+			font-size: 0.9375rem;
+		}
+
+		#more > a[aria-current='page'] {
+			background: var(--surface-strong);
+			outline: 1px solid var(--hairline-strong);
+		}
+
+		#more > button {
+			margin-top: 0.5rem;
+			background: none;
+			border: 0;
+			border-top: 1px solid var(--hairline-strong);
+			border-radius: 0;
 		}
 
 		.banner {
@@ -282,7 +361,7 @@
 		}
 
 		main {
-			padding: 1.25rem 1rem 3rem;
+			padding: 1.25rem 1rem calc(var(--tab-bar) + 2rem);
 		}
 	}
 </style>

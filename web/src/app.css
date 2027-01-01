@@ -45,6 +45,14 @@
 	--radius-lg: 12px;
 
 	--control-height: 2.25rem;
+	/* What the tab bar covers at the bottom of a narrow screen, the phone's own bar included. */
+	--tab-bar: 0px;
+}
+
+@media (max-width: 62rem) {
+	:root {
+		--tab-bar: calc(3.5rem + env(safe-area-inset-bottom));
+	}
 }
 
 /* A finger needs more than a mouse does. */
@@ -60,13 +68,15 @@
 	box-sizing: border-box;
 }
 
-/* What a link or the keyboard goes to is not under the bar that stays on top. */
+/* What a link or the keyboard goes to is not under a bar that stays. */
 html {
-	scroll-padding-top: 5rem;
+	scroll-padding-block: 5rem calc(var(--tab-bar) + 1rem);
 }
 
 body {
 	margin: 0;
+	/* The page reaches under a phone's notch; what it says does not. */
+	padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 	background: var(--canvas);
 	color: var(--body);
 	font-family: var(--font);
