@@ -157,6 +157,8 @@ FROM audit WHERE auth = 'token' AND token_name = 'pms' ORDER BY id DESC LIMIT 50
 
 `0017` 以前的列沒有 `auth`，頁面顯示「Not recorded」。
 
+建立帳號與更換憑證的那一列有新的 API key 的頭尾；更新帳號而沒有這一段，就是沒換憑證（E21-D088）。`0018` 以前的列一律沒有，分不出來。
+
 ### Google 與 Discord 登入（可省略）
 
 1. 在 provider 註冊一個 OAuth client（Google 是「Web application」），redirect URI 填 `<public_url>/api/v1/auth/oauth/google/callback`，Discord 是 `…/discord/callback`。

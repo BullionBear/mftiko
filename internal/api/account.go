@@ -157,7 +157,7 @@ func (s *Server) CreateAccount(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			row, err := s.insertAccount(r.Context(), accountInsert{
-				ID: id, Kind: kind.Name, Name: body.Name, Credentials: ct, KeyVersion: ver,
+				ID: id, Kind: kind.Name, Name: body.Name, Credentials: ct, KeyVersion: ver, KeyHint: keyHint(body.Credentials.Key),
 				Cancel: settings.GetCancelOnDisconnectS(), UID: uid, At: now, Exchange: ownExchange, Worker: worker,
 			})
 			if err != nil {
@@ -175,6 +175,7 @@ func (s *Server) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	if st := accessFrom(r.Context()); st != nil {
 		st.apiID = created.ID
 	}
+	setAuditResult(w, created.KeyHint) // the body is kept without the credentials
 	s.decorate(&created)
 	w.Header().Set("Location", "/api/v1/accounts/"+strconv.FormatInt(created.ID, 10))
 	writeJSON(w, http.StatusCreated, accountJSON(created, nil))
@@ -300,7 +301,7 @@ func (s *Server) UpdateAccount(w http.ResponseWriter, r *http.Request, apiID api
 			s.writeAccountErr(w, err)
 			return
 		}
-		next.Creds = &accountCipher{AEAD: ct, Version: ver}
+		next.Creds = &accountCipher{AEAD: ct, Version: ver, Hint: keyHint(body.Credentials.Key)}
 		next.Plain, next.Pubs = body.Credentials, pubs
 	}
 	stored, err := s.updateAccount(r.Context(), cur.ID, int64(body.Revision), next)
@@ -310,6 +311,9 @@ func (s *Server) UpdateAccount(w http.ResponseWriter, r *http.Request, apiID api
 	if err != nil {
 		s.writeAccountErr(w, err)
 		return
+	}
+	if next.Creds != nil {
+		setAuditResult(w, next.Creds.Hint) // or nobody could tell this from a new name
 	}
 	s.decorate(&stored)
 	view := s.read().view
@@ -602,6 +606,11 @@ func accountJSON(row accountPublic, refs []string) apiv1.Account {
 			raw := json.RawMessage(w.Params)
 			out.Worker.Params = &raw
 		}
+	}
+	out.ApiKeyHint = ptrOrNil(row.KeyHint)
+	if row.KeySet != nil {
+		t := row.KeySet.UTC()
+		out.CredentialsChangedAt = &t
 	}
 	if row.Deleted != nil {
 		t := row.Deleted.UTC()

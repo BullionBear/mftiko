@@ -17,18 +17,19 @@
 # Bearer requests are as before.
 # 4.0.1 only changes descriptions: a password has 8 characters or more, not 12 (E26-D003).
 # 4.1.0 adds /auth/tokens, tokens people make in the console, and GET /audit (E26-D008, E26-D009). Compatible: new paths.
+# 4.2.0 adds Account.api_key_hint and credentials_changed_at (E21-D088). Compatible: response fields.
 # The oasdiff response-property-enum-value-added lines are in api-v1-err-ignore.txt.
 # oasdiff ignores only the lines in contract/openapi/api-v1-err-ignore.txt.
 # console 與 CLI 只認這份契約，不認平台的 proto（E10-D002）。
 openapi: 3.0.3
 info:
   title: mftiko API
-  version: 4.1.0
+  version: 4.2.0
   description: |
     mftiko API server 的對外契約（DECISIONS E10-D001、E10-D002）。
 
     **慣例（E10-D036）**
-    - 路徑都在 `/api/v1` 底下。`2.0.0` 這一次在原地拿掉策略 `id`（E10-D118）。`2.1.0` 加上 session log 的讀取與匯出（E14-D011–E14-D015）。`2.2.0` 加上策略事件紀錄的開關（E20-D007）。`2.3.0` 加上帳號的 `exchange`、`exch_account_uid`、`deleted_at` 與 `include_deleted`（E21-D010、E21-D027）。`2.4.0` 加上錯誤碼 `td_pubkey_unavailable`（E21-D039）。`3.0.0` 在原地拿掉帳號請求與回應的 `td_instance`、拿掉帳號回應的 `region`，並把建立 session 的 `td_instance` 改成必填（E21-D052、E21-D054、E21-D005）。`3.1.0` 加上 `GET /scopes`（E21-D010、E21-D068）。`3.2.0` 加上 `GET /session-records` 的選填 query `api_id`（E21-D072）。`4.0.0` 在原地把登入改成帳號密碼（E26-D007）。`4.1.0` 加上 `/auth/tokens` 與 `GET /audit`（E26-D008、E26-D009）。讀取端忽略不認得的欄位。
+    - 路徑都在 `/api/v1` 底下。`2.0.0` 這一次在原地拿掉策略 `id`（E10-D118）。`2.1.0` 加上 session log 的讀取與匯出（E14-D011–E14-D015）。`2.2.0` 加上策略事件紀錄的開關（E20-D007）。`2.3.0` 加上帳號的 `exchange`、`exch_account_uid`、`deleted_at` 與 `include_deleted`（E21-D010、E21-D027）。`2.4.0` 加上錯誤碼 `td_pubkey_unavailable`（E21-D039）。`3.0.0` 在原地拿掉帳號請求與回應的 `td_instance`、拿掉帳號回應的 `region`，並把建立 session 的 `td_instance` 改成必填（E21-D052、E21-D054、E21-D005）。`3.1.0` 加上 `GET /scopes`（E21-D010、E21-D068）。`3.2.0` 加上 `GET /session-records` 的選填 query `api_id`（E21-D072）。`4.0.0` 在原地把登入改成帳號密碼（E26-D007）。`4.1.0` 加上 `/auth/tokens` 與 `GET /audit`（E26-D008、E26-D009）。`4.2.0` 加上帳號的 `api_key_hint` 與 `credentials_changed_at`（E21-D088）。讀取端忽略不認得的欄位。
     - 時間是 RFC 3339 字串（UTC，奈秒精度可省略）。
     - enum 是 API 自己的小寫字串，不是 proto 的名稱。
     - 錯誤一律是 `application/problem+json`（RFC 9457），另帶穩定的 `code`；驗證錯誤的 `errors[].path` 是 JSON Pointer（RFC 6901），指向請求 body 裡的欄位（E10-D004）。
@@ -53,7 +54,7 @@ tags:
   - name: session-records
     description: session 的歷史紀錄，來自 Postgres，包含 store 已刪除的（E10-D031）。
   - name: accounts
-    description: 交易所帳號；憑證只寫不讀（E10-D011、E10-D034）。
+    description: 交易所帳號；憑證只寫不讀，只看得到 API key 的頭尾（E10-D011、E10-D034、E21-D088）。
   - name: scopes
     description: 帳號在商品上開始交易的時間，給 PMS（E21-D009、E21-D010）。
   - name: instances
@@ -778,7 +779,7 @@ paths:
       tags: [accounts]
       operationId: getAccount
       summary: 取得帳號
-      description: 讀 Postgres（E21-D029）。不含憑證、密文或指紋（E10-D063）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。
+      description: 讀 Postgres（E21-D029）。不含憑證或密文，只有 `api_key_hint`（E10-D063、E21-D088）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。
       parameters:
         - $ref: '#/components/parameters/APIID'
         - name: include_deleted
@@ -788,7 +789,7 @@ paths:
             type: boolean
       responses:
         '200':
-          description: 帳號。不含憑證、密文或指紋（E10-D063）。
+          description: 帳號。不含憑證或密文（E10-D063）。
           content:
             application/json:
               schema:
@@ -1431,7 +1432,7 @@ components:
           $ref: '#/components/schemas/APIIDValue'
         detail:
           type: string
-          description: 失敗時是錯誤的說明。OAuth 的 callback 是 `signed_in`、`linked` 或失敗的原因；撤銷 token 是它的名稱。
+          description: 失敗時是錯誤的說明。OAuth 的 callback 是 `signed_in`、`linked` 或失敗的原因；撤銷 token 是它的名稱；建立帳號與更換憑證是新的 `api_key_hint`，更新時沒有就是沒換（E21-D088）。
         body:
           description: 請求的 body，密碼與憑證已遮蔽。太大或不是 JSON 就省略。
           x-go-type: json.RawMessage
@@ -2071,7 +2072,7 @@ components:
     Credentials:
       type: object
       writeOnly: true
-      description: 只寫不讀（E10-D011、E10-D063）。回應、log、`audit` 都不含明文或密文。
+      description: 只寫不讀（E10-D011、E10-D063）。回應、log、`audit` 都不含明文或密文，只有 `key` 的頭尾（E21-D088）。
       required: [key_type, key, secret]
       properties:
         key_type:
@@ -2079,6 +2080,7 @@ components:
         key:
           type: string
           minLength: 1
+          description: 識別碼，不是祕密：讀取帳號看得到頭尾，見 `Account.api_key_hint`（E21-D088）。自己實作的種類要把祕密放在 `secret`。
         secret:
           type: string
           minLength: 1
@@ -2183,7 +2185,7 @@ components:
       type: object
       required: [api_id, name, kind, settings, revision, referenced_by]
       description: |
-        不含憑證、密文或指紋（E10-D063）。沒有 `td_instance`：同一個帳號可以在多個 TD instance 上各有一份副本（E21-D052、E21-D006）。
+        不含憑證或密文，只有 `api_key_hint`（E10-D063、E21-D088）。沒有 `td_instance`：同一個帳號可以在多個 TD instance 上各有一份副本（E21-D052、E21-D006）。
         沒有 `region`：它以前是單一 `td_instance` 的 region（E21-D054）。
         `revision` 是 Postgres 的 CAS 序號，從 1 起，成功的更新與軟刪除加 1，不是 store 的 revision（E21-D027）。
         `exchange` 由 kind 的 registry 推出，不另存（E21-D008、E21-D031）；平台不認得的 kind 是建立時寫的（E24-D024）。
@@ -2202,6 +2204,16 @@ components:
         exch_account_uid:
           type: string
           description: 交易所帳戶識別（E21-D008、E21-D025）。回應會帶。
+        api_key_hint:
+          type: string
+          example: vmPU…X9q4
+          description: |
+            現在用的是哪一把 API key：頭尾各 4 個字元，中間是 `…`（E21-D088）。不到 16 個字元的 key 露得更少，至少遮住一半。
+            印不出來的字元是 `�`，例如一起貼上的換行。憑證解不開時省略。
+        credentials_changed_at:
+          type: string
+          format: date-time
+          description: 憑證最後一次設定的時間（UTC），建立也算。`4.2.0` 以前更新過的帳號沒有紀錄，省略，直到下一次更換。
         settings:
           $ref: '#/components/schemas/AccountSettings'
         worker:

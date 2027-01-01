@@ -88,6 +88,7 @@ func TestLoadEmbedded(t *testing.T) {
 		"0015_control_plane",
 		"0016_users",
 		"0017_tokens",
+		"0018_account_key_hint",
 	}
 	if len(files) != len(want) {
 		t.Fatalf("loaded %d files, want %d", len(files), len(want))
@@ -148,6 +149,7 @@ func TestUpEmptyAndRerun(t *testing.T) {
 		"0015_control_plane",
 		"0016_users",
 		"0017_tokens",
+		"0018_account_key_hint",
 	}
 	if len(res.Applied) != len(want) {
 		t.Fatalf("applied %v", res.Applied)
@@ -178,7 +180,7 @@ func TestUpEmptyAndRerun(t *testing.T) {
 	if err := conn.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 17 {
+	if n != 18 {
 		t.Fatalf("schema_migrations rows = %d", n)
 	}
 	before := appliedAt(t, ctx, conn)
@@ -197,7 +199,7 @@ func TestUpEmptyAndRerun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lines) != 17 {
+	if len(lines) != 18 {
 		t.Fatalf("status %d lines", len(lines))
 	}
 	for _, line := range lines {
@@ -228,7 +230,7 @@ func TestDropHistoryDownRecreates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lines) != 17 {
+	if len(lines) != 18 {
 		t.Fatalf("status %d lines", len(lines))
 	}
 	for _, line := range lines {

@@ -345,7 +345,7 @@ func TestAccounts(t *testing.T) {
 		t.Fatalf("created fields %+v", created)
 	}
 	if strings.Contains(string(body), secret) || strings.Contains(string(body), key) ||
-		bytes.Contains(body, []byte("fingerprint")) || bytes.Contains(body, []byte("credentials")) ||
+		bytes.Contains(body, []byte("fingerprint")) || bytes.Contains(body, []byte(`"credentials"`)) ||
 		bytes.Contains(body, []byte("td_instance")) || bytes.Contains(body, []byte(`"region"`)) ||
 		!bytes.Contains(body, []byte(`"referenced_by":[]`)) || !bytes.Contains(body, []byte(`"cancel_on_disconnect_s":0`)) {
 		t.Fatalf("create body %s", body)

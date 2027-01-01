@@ -3,6 +3,7 @@ package migrations
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -279,5 +280,34 @@ func TestAccountReplicasMigration(t *testing.T) {
 	}
 	if left != 0 {
 		t.Fatal("down kept an account that had no replica")
+	}
+}
+
+// An account that was never updated has the credentials it was made with. What an update changed is not known (E21-D088).
+func TestAccountKeyHintMigration(t *testing.T) {
+	srv := pgtest.Start(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := Up(ctx, srv.DSN()); err != nil {
+		t.Fatal(err)
+	}
+	conn := connect(t, srv.DSN())
+	apply(t, ctx, conn, "0018_account_key_hint.down.sql")
+	for id, revision := range map[int]int{1: 1, 2: 3} {
+		if _, err := conn.Exec(ctx, `
+INSERT INTO accounts (api_id, kind, name, credentials, key_version, settings, enabled, exch_account_uid, created_at, updated_at, revision)
+VALUES ($1::bigint, 'Binance', 'a' || ($1::bigint)::text, decode(repeat('ab', 44), 'hex'), 1, '{}', true, 'uid-1', '2026-11-05', '2026-11-06', $2)`, id, revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(t, ctx, conn, "0018_account_key_hint.up.sql")
+	rows, err := conn.Query(ctx, `SELECT coalesce(credentials_changed_at = created_at, false), api_key_hint IS NULL FROM accounts ORDER BY api_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row struct{ Made, NoHint bool }
+	got, err := pgx.CollectRows(rows, pgx.RowToStructByPos[row])
+	if err != nil || !slices.Equal(got, []row{{true, true}, {false, true}}) {
+		t.Fatalf("%+v %v", got, err)
 	}
 }

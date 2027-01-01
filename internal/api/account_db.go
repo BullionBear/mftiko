@@ -25,9 +25,10 @@ const minSealedCredentials = 57
 // store goes through it: one that left a column out would quietly take, say, the declared worker off an account.
 const accountCols = `a.api_id, a.kind, a.name, a.settings, a.enabled, a.exch_account_uid, a.created_at, a.updated_at,
        a.deleted_at, a.revision, coalesce(a.exchange, ''),
-       coalesce(a.worker_repository, ''), coalesce(a.worker_code, ''), coalesce(a.worker_params, '')`
+       coalesce(a.worker_repository, ''), coalesce(a.worker_code, ''), coalesce(a.worker_params, ''),
+       coalesce(a.api_key_hint, ''), a.credentials_changed_at`
 
-// accountPublic is one accounts row without credential material (E10-D063).
+// accountPublic is one accounts row without its credentials (E10-D063). KeyHint is all it says of them (E21-D088).
 // Exchange is filled from the registry (E21-D031), and from the table for a kind the registry does not have (E24-D024).
 // The row has no td_instance and no region (E21-D052, E21-D054).
 type accountPublic struct {
@@ -43,6 +44,8 @@ type accountPublic struct {
 	Deleted  *time.Time
 	Revision int64
 	Worker   *accountWorker // the declared TD implementation; nil is the built-in one (E24-D023)
+	KeyHint  string         // "" until runKeyHints has been there
+	KeySet   *time.Time     // when the credentials were last set; nil is not recorded
 }
 
 // accountWorker is AccountWorkerSelector with the ref resolved. Params is the author's JSON object, compact; "" is none.
@@ -71,6 +74,7 @@ type accountInsert struct {
 	Name        string
 	Credentials []byte
 	KeyVersion  int64
+	KeyHint     string
 	Cancel      uint32
 	UID         string
 	Exchange    string // "" when the registry says it
@@ -83,6 +87,7 @@ type accountInsert struct {
 type accountCipher struct {
 	AEAD    []byte
 	Version int64
+	Hint    string // of the key in it
 }
 
 // accountChange is one update. Plain is set only when credentials change, so that the transaction can seal every replica
@@ -130,6 +135,7 @@ func scanAccount(row pgx.Row, more ...any) (accountPublic, error) {
 		&p.ID, &p.Kind, &p.Name, &settings, &p.Enabled, &p.UID,
 		&p.Created, &p.Updated, &p.Deleted, &p.Revision, &p.Exchange,
 		&w.Repository, &w.Code, &w.Params,
+		&p.KeyHint, &p.KeySet,
 	}, more...)...)
 	if err != nil {
 		return accountPublic{}, err
@@ -209,15 +215,17 @@ func (s *Server) insertAccount(ctx context.Context, in accountInsert) (accountPu
 INSERT INTO accounts (
     api_id, kind, name, credentials, key_version, settings, enabled,
     exch_account_uid, created_at, updated_at, revision,
-    exchange, worker_repository, worker_code, worker_params
+    exchange, worker_repository, worker_code, worker_params,
+    api_key_hint, credentials_changed_at
 ) VALUES (
     $1, $2, $3, $4, $5, $6, true,
     $7, $8, $8, 1,
-    nullif($9, ''), $10, $11, $12
+    nullif($9, ''), $10, $11, $12,
+    $13, $8
 )
 RETURNING revision, created_at, updated_at`,
 		in.ID, in.Kind, in.Name, in.Credentials, in.KeyVersion, settings,
-		in.UID, in.At, in.Exchange, repository, code, params,
+		in.UID, in.At, in.Exchange, repository, code, params, in.KeyHint,
 	).Scan(&rev, &created, &updated)
 	if err != nil {
 		if name, ok := pgConstraint(err); ok {
@@ -237,6 +245,7 @@ RETURNING revision, created_at, updated_at`,
 		ID: in.ID, Kind: in.Kind, Name: in.Name, Cancel: in.Cancel, Enabled: true,
 		UID: in.UID, Created: created, Updated: updated, Revision: rev,
 		Exchange: in.Exchange, Worker: in.Worker,
+		KeyHint: in.KeyHint, KeySet: &created,
 	}, nil
 }
 
@@ -388,14 +397,18 @@ func writeAccount(ctx context.Context, tx pgx.Tx, cur accountPublic, next accoun
 	var version *int64
 	if next.Creds != nil {
 		creds, version = next.Creds.AEAD, &next.Creds.Version
+		at := next.At.Truncate(time.Microsecond) // as the next read has it
+		cur.KeyHint, cur.KeySet = next.Creds.Hint, &at
 	}
 	err = tx.QueryRow(ctx, `
 UPDATE accounts SET
     name = $2, settings = $3, enabled = true, revision = revision + 1, updated_at = $4,
     worker_repository = $5, worker_code = $6, worker_params = $7,
-    credentials = COALESCE($8, credentials), key_version = COALESCE($9, key_version)
+    credentials = COALESCE($8, credentials), key_version = COALESCE($9, key_version),
+    api_key_hint = nullif($10, ''), credentials_changed_at = $11
 WHERE api_id = $1
-RETURNING revision`, cur.ID, next.Name, settings, next.At, repository, code, params, creds, version).Scan(&cur.Revision)
+RETURNING revision`, cur.ID, next.Name, settings, next.At, repository, code, params, creds, version,
+		cur.KeyHint, cur.KeySet).Scan(&cur.Revision)
 	if name, ok := pgConstraint(err); ok && name == "accounts_name_live" {
 		return accountPublic{}, errNameTaken
 	}

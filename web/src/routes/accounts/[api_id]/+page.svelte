@@ -342,6 +342,10 @@
 					{detail.account.exch_account_uid ?? '—'}
 					{@render fieldError('/exch_account_uid')}
 				</dd>
+				<dt>API key</dt>
+				<dd class="mono">{detail.account.api_key_hint ?? '—'}</dd>
+				<dt>Credentials changed</dt>
+				<dd>{detail.account.credentials_changed_at ? new Date(detail.account.credentials_changed_at).toLocaleString() : 'Not recorded'}</dd>
 				<dt>TD worker</dt>
 				<dd>
 					{#if detail.account.worker}
