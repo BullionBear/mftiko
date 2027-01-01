@@ -362,7 +362,7 @@
 					{detail.account.revision}
 					{@render fieldError('/revision')}
 				</dd>
-				<dt>Referenced by</dt>
+				<dt>Used by</dt>
 				<dd>
 					{#if detail.account.referenced_by.length === 0}
 						—
