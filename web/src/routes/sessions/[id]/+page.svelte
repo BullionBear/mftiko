@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import CopyButton from '#lib/CopyButton.svelte';
+	import Feed from '#lib/Feed.svelte';
 	import FeedStatus from '#lib/FeedStatus.svelte';
 	import SessionLogs from '#lib/SessionLogs.svelte';
 	import State from '#lib/State.svelte';
-	import type { Dependency, SessionDetail } from '#lib/api.ts';
+	import type { SessionDetail } from '#lib/api.ts';
 	import { SessionDetailFeed } from '#lib/live.svelte.ts';
 	import { openPageStream } from '#lib/events.svelte.ts';
 
@@ -41,12 +42,6 @@
 		if (session.spec.desired_state === 'ended') return false;
 		const phase = session.status?.phase;
 		return phase !== 'done' && phase !== 'failed';
-	}
-
-	function dependencyName(dep: Dependency): string {
-		if (dep.kind === 'feed') return dep.feed ?? '—';
-		if (dep.api_id !== undefined) return String(dep.api_id);
-		return '—';
 	}
 
 	async function runEnd(): Promise<void> {
@@ -146,7 +141,7 @@
 					{#each detail.session.dependencies as dep (`${dep.kind}:${dep.feed ?? ''}:${dep.api_id ?? ''}:${dep.provider_instance}`)}
 						<tr>
 							<td>{dep.kind}</td>
-							<td class="mono">{dependencyName(dep)}</td>
+							<td>{#if dep.feed}<Feed feed={dep.feed} />{:else}<span class="mono">{dep.api_id ?? '—'}</span>{/if}</td>
 							<td>{dep.provider_instance}</td>
 							<td><State value={dep.state} /></td>
 							<td>{dep.reason || '—'}</td>

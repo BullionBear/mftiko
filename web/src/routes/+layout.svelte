@@ -7,19 +7,20 @@
 	import { page } from '$app/state';
 	import { consoleState } from '#lib/console.svelte.ts';
 	import { pageStream } from '#lib/events.svelte.ts';
+	import Icon, { type IconName } from '#lib/Icon.svelte';
 	import { onMount } from 'svelte';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
 
-	const nav = [
-		{ href: '/', label: 'Overview' },
-		{ href: '/strategies', label: 'Strategies' },
-		{ href: '/sessions', label: 'Sessions' },
-		{ href: '/accounts', label: 'Accounts' },
-		{ href: '/agents', label: 'Agents' },
-		{ href: '/market', label: 'Market' },
-		{ href: '/audit', label: 'Audit' }
+	const nav: { href: string; label: string; icon: IconName }[] = [
+		{ href: '/', label: 'Overview', icon: 'overview' },
+		{ href: '/strategies', label: 'Strategies', icon: 'strategies' },
+		{ href: '/sessions', label: 'Sessions', icon: 'sessions' },
+		{ href: '/accounts', label: 'Accounts', icon: 'accounts' },
+		{ href: '/agents', label: 'Agents', icon: 'agents' },
+		{ href: '/market', label: 'Market', icon: 'market' },
+		{ href: '/audit', label: 'Audit', icon: 'audit' }
 	];
 
 	function current(href: string, path: string): boolean {
@@ -39,7 +40,7 @@
 		void goto(`/login?next=${encodeURIComponent(next)}`, { replaceState: true });
 	});
 
-	// On a narrow screen the links scroll sideways; keep the current one in view.
+	// The links scroll sideways where they do not fit, such as with large text; keep the current one in view.
 	let links: HTMLElement | undefined = $state();
 	$effect(() => {
 		if (page.url.pathname) links?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
@@ -69,6 +70,7 @@
 		<nav aria-label="Primary" bind:this={links}>
 			{#each nav as item (item.href)}
 				<a href={item.href} aria-current={current(item.href, page.url.pathname) ? 'page' : undefined}>
+					<Icon name={item.icon} />
 					{item.label}
 				</a>
 			{/each}
@@ -78,9 +80,13 @@
 				<span class="state" data-tone={pageStream.phase === 'open' ? 'ok' : pageStream.phase === 'reconnecting' ? 'wait' : 'bad'}>{liveLabel}</span>
 			{/if}
 			<a class="me" href="/settings" aria-current={current('/settings', page.url.pathname) ? 'page' : undefined}>
-				{consoleState.user?.name}
+				<Icon name="user" />
+				<span>{consoleState.user?.name}</span>
 			</a>
-			<button type="button" onclick={() => consoleState.logout()}>Log out</button>
+			<button type="button" class="logout" onclick={() => consoleState.logout()}>
+				<Icon name="logout" />
+				<span>Log out</span>
+			</button>
 		</div>
 	</header>
 
@@ -134,10 +140,13 @@
 
 	nav {
 		display: flex;
-		gap: 0.25rem;
+		gap: 0.125rem;
 	}
 
 	nav a {
+		display: flex;
+		gap: 0.5rem;
+		align-items: center;
 		padding: 0.375rem 0.75rem;
 		color: var(--body);
 		font-weight: 500;
@@ -162,7 +171,20 @@
 	}
 
 	.me {
+		display: flex;
+		gap: 0.375rem;
+		align-items: center;
+		min-height: var(--control-height);
 		color: var(--ink);
+		text-decoration: none;
+	}
+
+	.me:hover {
+		text-decoration: underline;
+	}
+
+	.logout {
+		gap: 0.5rem;
 	}
 
 	.banner {
@@ -183,26 +205,76 @@
 		padding: 2rem 1.5rem 4rem;
 	}
 
-	/* The links get a line of their own, which scrolls sideways. */
-	@media (max-width: 60rem) {
+	/* A line of its own for the links, each an icon over its name. Only that line stays when the page scrolls. */
+	@media (max-width: 68rem) {
 		.top {
+			top: -3rem;
 			flex-wrap: wrap;
 			gap: 0 1rem;
-			padding: 0.5rem 1rem;
+			padding: 0 1rem;
+		}
+
+		.brand,
+		.user {
+			display: flex;
+			align-items: center;
+			height: 3rem;
 		}
 
 		nav {
 			order: 1;
-			flex-basis: 100%;
+			/* Grows into the margins. */
+			flex: 1 0 100%;
+			margin: 0 -0.75rem;
+			padding-bottom: 0.25rem;
 			overflow-x: auto;
-			margin-top: 0.25rem;
 		}
 
-		/* The outline stays inside the strip that scrolls. */
 		nav a {
-			flex: none;
-			padding-block: 0.625rem;
+			flex: 1 0 auto;
+			flex-direction: column;
+			gap: 0.125rem;
+			justify-content: center;
+			min-height: 3rem;
+			padding: 0.25rem 0.125rem;
+			font-size: 0.6875rem;
+			line-height: 1.25;
+			/* Inside the line, which clips what is outside. */
 			outline-offset: -2px;
+		}
+
+		.logout {
+			min-width: var(--control-height);
+			padding: 0;
+			background: none;
+			border: 0;
+		}
+
+		.logout span {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+
+		.user {
+			flex: 1 1 0;
+			justify-content: flex-end;
+			gap: 0.75rem;
+			min-width: 0;
+			margin-right: -0.5rem;
+		}
+
+		/* A long name is cut, so this line stays one line. */
+		.me {
+			min-width: 0;
+		}
+
+		.me span {
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
 		}
 
 		.banner {

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ExchangeMark from '#lib/ExchangeMark.svelte';
 	import FeedStatus from '#lib/FeedStatus.svelte';
 	import { AccountFeed } from '#lib/live.svelte.ts';
 	import { onMount } from 'svelte';
@@ -33,8 +34,7 @@
 					<th>Kind</th>
 					<th>Exchange</th>
 					<th>UID</th>
-					<th>Deleted</th>
-					<th>Referenced by</th>
+					<th>Used by</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -43,9 +43,8 @@
 						<td class="mono"><a href="/accounts/{account.api_id}">{account.api_id}</a></td>
 						<td class="nowrap">{account.name}</td>
 						<td>{account.kind}</td>
-						<td>{account.exchange ?? '—'}</td>
+						<td>{#if account.exchange}<ExchangeMark exchange={account.exchange} alone />{:else}—{/if}</td>
 						<td>{account.exch_account_uid ?? '—'}</td>
-						<td>{account.deleted_at ?? '—'}</td>
 						<td>
 							{#if account.referenced_by.length === 0}
 								—
