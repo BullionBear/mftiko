@@ -38,7 +38,7 @@ The console is dark only. Tokens live in `src/app.css`; a component names a toke
 
 ## Icons and marks
 
-`Icon.svelte` has our own line icons, drawn on a 24px grid with a 1.75 stroke in the colour of the text. An icon goes with its word, in the top bar above all. Two stand alone, and their buttons have a label: copy, and log out on a narrow screen.
+`Icon.svelte` has our own line icons, drawn on a 24px grid with a 1.75 stroke in the colour of the text. An icon goes with its word, in the navigation above all. Copy alone has no word beside it, and its button has a label.
 
 `ExchangeMark.svelte` shows an exchange: a tile with two letters, from `src/lib/assets/exchanges/<exchange>.svg`, named as an account's `exchange`. They are our marks in the exchanges' colours, not their logos: Binance is black on yellow, Bybit orange on black, OKX black on white. Yellow and orange are near `--warning`, so a mark is always a tile with letters and a state always a dot with a word. To use a logo, put the file from the exchange's brand kit under the same name. An exchange without a file, such as a third party's `ibkr`, gets its first two letters. `alone` is for a mark with no name beside it.
 
@@ -58,5 +58,7 @@ Text is 14px, tables' headings and mono 13px. A page's title is 24px at weight 5
 - Radius: 12px for a card, a table and the log, 8px for a control, 6px for a link in the top bar.
 - Controls are 36px high, 28px in a table row, and 8px more on a touch screen.
 - Every `table.data` sits in a `.scroll`, so a wide table scrolls by itself and the page does not.
-- Under 1088px the links in the top bar get a line of their own, each an icon over its name, and only that line stays when the page scrolls. All seven fit from 360px; they scroll sideways where they do not, such as with large text.
+- Under 992px the links move from the top bar to a tab bar at the bottom, in reach of a thumb: five places of one width, an icon over its name. Four are pages and the fifth, More, opens the others and Log out. `tab` in `+layout.svelte` says which four. A sixth place would not fit: the names differ in length, so they would stand unevenly or be cut.
+- Under 1216px the links in the top bar lose their icons.
+- `--tab-bar` is the height the tab bar covers, and 0 where there is none. What is fixed or last on a page keeps clear of it.
 - `button.danger` is for the step that ends, deletes or revokes something, not for the button that asks first.
