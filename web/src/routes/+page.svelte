@@ -1,5 +1,6 @@
 <script lang="ts">
 	import FeedStatus from '#lib/FeedStatus.svelte';
+	import State from '#lib/State.svelte';
 	import { openPageStream } from '#lib/events.svelte.ts';
 	import { InstanceFeed, SessionFeed } from '#lib/live.svelte.ts';
 	import { onMount } from 'svelte';
@@ -61,39 +62,57 @@
 	onretry={reload}
 />
 
-{#if instances.controller}
-	<h2>Controller</h2>
-	<dl class="facts">
-		<dt>Present</dt>
-		<dd>{instances.controller.present ? 'yes' : 'no'}</dd>
-		<dt>Home region</dt>
-		<dd>{instances.controller.home_region}</dd>
-		<dt>Release</dt>
-		<dd>{instances.controller.agent?.release ?? '—'}</dd>
-	</dl>
-{/if}
+<div class="top">
+	{#if instances.controller}
+		<section>
+			<h2>Controller</h2>
+			<div class="card">
+				<dl class="facts">
+					<dt>Present</dt>
+					<dd>
+						<span class="state" data-tone={instances.controller.present ? 'ok' : 'bad'}>{instances.controller.present ? 'yes' : 'no'}</span>
+					</dd>
+					<dt>Home region</dt>
+					<dd>{instances.controller.home_region}</dd>
+					<dt>Release</dt>
+					<dd>{instances.controller.agent?.release ?? '—'}</dd>
+				</dl>
+			</div>
+		</section>
+	{/if}
 
-{#if instances.items}
-	<h2>Planes</h2>
-	<table class="data">
-		<thead>
-			<tr>
-				<th>Plane</th>
-				<th>Instances</th>
-				<th>Regions up</th>
-			</tr>
-		</thead>
-		<tbody>
-			{#each ['sts', 'md', 'td'] as plane (plane)}
-				<tr>
-					<td><a href={plane === 'md' ? '/market' : '/agents'}>{plane}</a></td>
-					<td>{planes[plane as 'sts' | 'md' | 'td'].n}</td>
-					<td>{planes[plane as 'sts' | 'md' | 'td'].up}</td>
-				</tr>
-			{/each}
-		</tbody>
-	</table>
-{/if}
+	{#if instances.items}
+		<section>
+			<h2>Planes</h2>
+			<div class="scroll">
+				<table class="data">
+					<thead>
+						<tr>
+							<th>Plane</th>
+							<th>Instances</th>
+							<th>Regions up</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each ['sts', 'md', 'td'] as const as plane (plane)}
+							<tr>
+								<td><a href={plane === 'md' ? '/market' : '/agents'}>{plane}</a></td>
+								<td>{planes[plane].n}</td>
+								<td>
+									{#if planes[plane].n === 0}
+										0
+									{:else}
+										<span class="state" data-tone={planes[plane].up === planes[plane].n ? 'ok' : 'bad'}>{planes[plane].up}</span>
+									{/if}
+								</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		</section>
+	{/if}
+</div>
 
 {#if sessions.items}
 	<h2>Sessions</h2>
@@ -102,29 +121,58 @@
 		{failing.length === 0 ? 'No failed sessions.' : `${failing.length} failed or rejected.`}
 	</p>
 	{#if failing.length > 0}
-		<table class="data">
-			<thead>
-				<tr>
-					<th>Session</th>
-					<th>Name</th>
-					<th>Phase</th>
-					<th>Reason</th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each failing as session (session.id)}
+		<div class="scroll">
+			<table class="data">
+				<thead>
 					<tr>
-						<td><a class="mono" href="/sessions/{session.id}">{session.id}</a></td>
-						<td>{session.spec.name}</td>
-						<td>{session.status?.phase ?? '—'}</td>
-						<td>
-							{session.dependencies.find(
-								(dependency) => dependency.state === 'rejected' || dependency.state === 'dead'
-							)?.reason ?? session.status?.reason ?? '—'}
-						</td>
+						<th>Session</th>
+						<th>Name</th>
+						<th>Phase</th>
+						<th>Reason</th>
 					</tr>
-				{/each}
-			</tbody>
-		</table>
+				</thead>
+				<tbody>
+					{#each failing as session (session.id)}
+						<tr>
+							<td><a class="mono" href="/sessions/{session.id}">{session.id}</a></td>
+							<td class="nowrap">{session.spec.name}</td>
+							<td><State value={session.status?.phase} /></td>
+							<td>
+								{session.dependencies.find(
+									(dependency) => dependency.state === 'rejected' || dependency.state === 'dead'
+								)?.reason ?? session.status?.reason ?? '—'}
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
 	{/if}
 {/if}
+
+<style>
+	.top {
+		display: grid;
+		gap: 0 1.5rem;
+	}
+
+	@media (min-width: 60rem) {
+		.top {
+			grid-template-columns: 1fr 1fr;
+		}
+	}
+
+	.top h2 {
+		margin-top: 0.5rem;
+	}
+
+	section + section {
+		margin-top: 1.5rem;
+	}
+
+	@media (min-width: 60rem) {
+		section + section {
+			margin-top: 0;
+		}
+	}
+</style>

@@ -179,23 +179,9 @@
 	.bar {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.5rem;
+		gap: 0.5rem 0.75rem;
 		align-items: center;
-		margin: 0.75rem 0;
-	}
-
-	select {
-		font: inherit;
-		color: var(--fg);
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		padding: 0.35rem 0.5rem;
-		max-width: 100%;
-	}
-
-	.scroll {
-		overflow-x: auto;
+		margin: 1rem 0;
 	}
 
 	.time {
@@ -208,7 +194,7 @@
 	}
 
 	.failed {
-		color: var(--danger);
+		color: var(--danger-fg);
 	}
 
 	.more {
@@ -216,20 +202,9 @@
 	}
 
 	pre {
-		margin: 0;
 		max-height: 24rem;
-		overflow: auto;
-		font-family: var(--mono);
-		font-size: 0.85em;
+		margin-bottom: 0.5rem;
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
-	}
-
-	.hidden {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip-path: inset(50%);
 	}
 </style>

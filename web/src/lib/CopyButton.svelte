@@ -35,7 +35,7 @@
 	}
 </script>
 
-<button type="button" aria-label={label} onclick={() => void copy()}>Copy</button>
+<button type="button" class="small" aria-label={label} onclick={() => void copy()}>Copy</button>
 {#if note === 'copied'}
 	<span class="status" role="status">Copied</span>
 {:else if note === 'failed'}

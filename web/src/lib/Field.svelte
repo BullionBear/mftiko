@@ -39,33 +39,3 @@
 		<span id={errorId} class="field-error">{error}</span>
 	{/if}
 </div>
-
-<style>
-	.field {
-		display: flex;
-		flex-direction: column;
-		gap: 0.3rem;
-	}
-
-	label {
-		font-size: 0.9rem;
-	}
-
-	input {
-		font: inherit;
-		color: var(--fg);
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		padding: 0.45rem 0.55rem;
-	}
-
-	input[aria-invalid='true'] {
-		border-color: var(--danger);
-	}
-
-	.field-error {
-		color: var(--danger);
-		font-size: 0.9rem;
-	}
-</style>

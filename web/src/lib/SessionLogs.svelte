@@ -130,9 +130,9 @@
 	.tools {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.75rem 1rem;
+		gap: 0.5rem 1rem;
 		align-items: center;
-		margin: 0.75rem 0 0.5rem;
+		margin: 1rem 0 0.75rem;
 	}
 
 	.tools [role='tablist'] {
@@ -140,53 +140,37 @@
 		gap: 0.25rem;
 	}
 
-	.tools button[aria-selected='true'] {
-		background: var(--accent);
-		color: var(--accent-fg);
-		border-color: transparent;
-	}
-
 	.tools select {
-		font: inherit;
-		color: var(--fg);
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		padding: 0.3rem 0.4rem;
-	}
-
-	.check {
-		display: inline-flex;
-		gap: 0.4rem;
-		align-items: center;
+		margin-left: -0.5rem;
 	}
 
 	p button {
 		margin-left: 0.5rem;
 	}
 
+	/* A terminal: the one place, with pre, that is pure black. */
 	.log {
-		max-height: 24rem;
 		min-height: 8rem;
+		max-height: 32rem;
 		overflow: auto;
-		margin: 0.5rem 0 0;
-		padding: 0.6rem 0.7rem;
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
+		padding: 1rem 1.25rem;
+		background: var(--canvas-deep);
+		border: 1px solid var(--hairline-strong);
+		border-radius: var(--radius-lg);
 		font-family: var(--mono);
-		font-size: 0.8rem;
-		line-height: 1.35;
+		font-size: var(--text-sm);
+		font-variant-ligatures: none;
+		line-height: 1.5;
 	}
 
 	.line {
+		min-height: 1.5em;
 		white-space: pre-wrap;
-		word-break: break-all;
-		min-height: 1.35em;
+		overflow-wrap: anywhere;
 	}
 
 	.gap {
-		color: var(--warning-fg);
-		min-height: 1.35em;
+		min-height: 1.5em;
+		color: var(--warning);
 	}
 </style>

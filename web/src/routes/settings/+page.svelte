@@ -158,9 +158,8 @@
 	form {
 		display: flex;
 		flex-direction: column;
-		align-items: stretch;
-		gap: 0.75rem;
-		max-width: 22rem;
+		gap: 1rem;
+		max-width: 24rem;
 	}
 
 	form p {
@@ -182,12 +181,13 @@
 		display: flex;
 		gap: 0.75rem;
 		align-items: center;
-		padding: 0.45rem 0;
-		border-bottom: 1px solid var(--border);
+		min-height: 3.25rem;
+		border-bottom: 1px solid var(--hairline-strong);
 	}
 
 	.provider {
 		width: 6rem;
+		color: var(--ink);
 	}
 
 	.label {

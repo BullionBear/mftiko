@@ -3,6 +3,7 @@
 	import CopyButton from '#lib/CopyButton.svelte';
 	import FeedStatus from '#lib/FeedStatus.svelte';
 	import SessionLogs from '#lib/SessionLogs.svelte';
+	import State from '#lib/State.svelte';
 	import type { Dependency, SessionDetail } from '#lib/api.ts';
 	import { SessionDetailFeed } from '#lib/live.svelte.ts';
 	import { openPageStream } from '#lib/events.svelte.ts';
@@ -67,7 +68,7 @@
 	<title>Session {id} · mftiko</title>
 </svelte:head>
 
-<p><a href="/sessions">Sessions</a></p>
+<p class="crumb"><a href="/sessions">Sessions</a></p>
 <div class="heading">
 	<h1>Session <span class="mono">{id}</span></h1>
 	{#if detail.session && canEnd(detail.session)}
@@ -75,7 +76,7 @@
 			<div class="confirm" role="group" aria-label="Confirm end">
 				<p>End this session?</p>
 				<div class="actions">
-					<button type="button" onclick={() => void runEnd()} disabled={ending}>
+					<button type="button" class="danger" onclick={() => void runEnd()} disabled={ending}>
 						{ending ? 'Ending…' : 'End'}
 					</button>
 					<button type="button" onclick={() => (confirmEnd = false)} disabled={ending}>Cancel</button>
@@ -101,55 +102,59 @@
 {#if detail.missing}
 	<p class="status" role="status">Not found.</p>
 {:else if detail.session}
-	<dl class="facts">
-		<dt>Name</dt>
-		<dd>{detail.session.spec.name}</dd>
-		<dt>Phase</dt>
-		<dd>{detail.session.status?.phase ?? '—'}</dd>
-		<dt>Incarnation</dt>
-		<dd>{detail.session.status?.incarnation ?? '—'}</dd>
-		<dt>Desired</dt>
-		<dd>{detail.session.spec.desired_state}</dd>
-		<dt>End reason</dt>
-		<dd>{detail.session.assignment?.end_reason ?? '—'}</dd>
-		<dt>Status reason</dt>
-		<dd>{detail.session.status?.reason || '—'}</dd>
-		<dt>STS</dt>
-		<dd>{detail.session.sts_instance}</dd>
-		<dt>Region</dt>
-		<dd>{detail.session.region}</dd>
-		<dt>Revision</dt>
-		<dd>{detail.session.revision}</dd>
-		<dt>Strategy</dt>
-		<dd class="mono">{detail.session.spec.strategy.digest}</dd>
-	</dl>
+	<div class="card">
+		<dl class="facts wide">
+			<dt>Name</dt>
+			<dd>{detail.session.spec.name}</dd>
+			<dt>Phase</dt>
+			<dd><State value={detail.session.status?.phase} /></dd>
+			<dt>Incarnation</dt>
+			<dd>{detail.session.status?.incarnation ?? '—'}</dd>
+			<dt>Desired</dt>
+			<dd>{detail.session.spec.desired_state}</dd>
+			<dt>End reason</dt>
+			<dd>{detail.session.assignment?.end_reason ?? '—'}</dd>
+			<dt>Status reason</dt>
+			<dd>{detail.session.status?.reason || '—'}</dd>
+			<dt>STS</dt>
+			<dd>{detail.session.sts_instance}</dd>
+			<dt>Region</dt>
+			<dd>{detail.session.region}</dd>
+			<dt>Revision</dt>
+			<dd>{detail.session.revision}</dd>
+			<dt>Strategy</dt>
+			<dd class="mono">{detail.session.spec.strategy.digest}</dd>
+		</dl>
+	</div>
 
 	<h2>Dependencies</h2>
 	{#if detail.session.dependencies.length === 0}
 		<p class="status">None.</p>
 	{:else}
-		<table class="data">
-			<thead>
-				<tr>
-					<th>Kind</th>
-					<th>Item</th>
-					<th>Provider</th>
-					<th>State</th>
-					<th>Reason</th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each detail.session.dependencies as dep (`${dep.kind}:${dep.feed ?? ''}:${dep.api_id ?? ''}:${dep.provider_instance}`)}
+		<div class="scroll">
+			<table class="data">
+				<thead>
 					<tr>
-						<td>{dep.kind}</td>
-						<td class="mono">{dependencyName(dep)}</td>
-						<td>{dep.provider_instance}</td>
-						<td class:bad={dep.state === 'rejected' || dep.state === 'dead'}>{dep.state}</td>
-						<td>{dep.reason || '—'}</td>
+						<th>Kind</th>
+						<th>Item</th>
+						<th>Provider</th>
+						<th>State</th>
+						<th>Reason</th>
 					</tr>
-				{/each}
-			</tbody>
-		</table>
+				</thead>
+				<tbody>
+					{#each detail.session.dependencies as dep (`${dep.kind}:${dep.feed ?? ''}:${dep.api_id ?? ''}:${dep.provider_instance}`)}
+						<tr>
+							<td>{dep.kind}</td>
+							<td class="mono">{dependencyName(dep)}</td>
+							<td>{dep.provider_instance}</td>
+							<td><State value={dep.state} /></td>
+							<td>{dep.reason || '—'}</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
 	{/if}
 
 	<h2>Logs</h2>
@@ -196,36 +201,31 @@
 {/if}
 
 <style>
-	.heading {
+	.confirm {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.75rem 1.25rem;
-		align-items: flex-start;
-		justify-content: space-between;
+		gap: 0.5rem 1rem;
+		align-items: center;
 	}
 
-	.actions {
-		display: flex;
-		gap: 0.5rem;
+	.confirm p {
+		margin: 0;
+		color: var(--ink);
 	}
 
 	.path {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.35rem 0.6rem;
+		gap: 0.25rem 0.75rem;
 		align-items: center;
 	}
 
 	.path .mono {
-		word-break: break-all;
+		overflow-wrap: anywhere;
 	}
 
 	.note {
 		margin: 0 0 0.5rem;
-		color: var(--warning-fg);
-	}
-
-	.bad {
-		color: var(--danger);
+		color: var(--warning);
 	}
 </style>

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { openPageStream } from '#lib/events.svelte.ts';
 	import FeedStatus from '#lib/FeedStatus.svelte';
+	import State from '#lib/State.svelte';
 	import type { DemandStatus } from '#lib/api.ts';
 	import { InstanceFeed, type InstanceRow } from '#lib/live.svelte.ts';
 	import { onMount } from 'svelte';
@@ -39,11 +40,11 @@
 		{@const rows = feedsOf(instance)}
 		<section class="card">
 			<h2>{instance.name}</h2>
-			<dl class="facts">
+			<dl class="facts wide">
 				<dt>Region</dt>
 				<dd>{instance.region}</dd>
 				<dt>Availability</dt>
-				<dd>{instance.region_available ? 'up' : 'unavailable'}</dd>
+				<dd><span class="state" data-tone={instance.region_available ? 'ok' : 'bad'}>{instance.region_available ? 'up' : 'unavailable'}</span></dd>
 			</dl>
 			{#if !instance.region_available}
 				<p class="status">Region unavailable.</p>
@@ -52,26 +53,28 @@
 			{:else if rows.length === 0}
 				<p class="status">No feeds.</p>
 			{:else}
-				<table class="data">
-					<thead>
-						<tr>
-							<th>Feed</th>
-							<th>State</th>
-							<th>Reason</th>
-							<th>Session</th>
-						</tr>
-					</thead>
-					<tbody>
-						{#each rows as demand (`${demand.session_id}:${demand.feed ?? ''}`)}
+				<div class="scroll">
+					<table class="data">
+						<thead>
 							<tr>
-								<td class="mono">{demand.feed ?? '—'}</td>
-								<td class:bad={demand.state === 'rejected' || demand.state === 'dead'}>{demand.state}</td>
-								<td>{demand.reason || '—'}</td>
-								<td><a class="mono" href="/sessions/{demand.session_id}">{demand.session_id}</a></td>
+								<th>Feed</th>
+								<th>State</th>
+								<th>Reason</th>
+								<th>Session</th>
 							</tr>
-						{/each}
-					</tbody>
-				</table>
+						</thead>
+						<tbody>
+							{#each rows as demand (`${demand.session_id}:${demand.feed ?? ''}`)}
+								<tr>
+									<td class="mono">{demand.feed ?? '—'}</td>
+									<td><State value={demand.state} /></td>
+									<td>{demand.reason || '—'}</td>
+									<td><a class="mono" href="/sessions/{demand.session_id}">{demand.session_id}</a></td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
 			{/if}
 		</section>
 	{/each}
@@ -79,18 +82,10 @@
 
 <style>
 	.card {
-		margin: 0.75rem 0 1.25rem;
+		margin-top: 1rem;
 	}
 
-	.card h2 {
-		margin-bottom: 0.4rem;
-	}
-
-	.bad {
-		color: var(--danger);
-	}
-
-	.mono {
-		word-break: break-all;
+	.scroll {
+		margin-top: 1rem;
 	}
 </style>
