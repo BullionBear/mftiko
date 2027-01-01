@@ -148,56 +148,50 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.75rem;
-		margin: 0.75rem 0;
+		margin: 1rem 0;
 	}
 
 	/* Beside the input, below its label, with or without an error under it. */
 	form button {
-		align-self: flex-start;
-		margin-top: 1.75rem;
+		margin-top: 1.6875rem;
 	}
 
 	.made {
 		max-width: 44rem;
-		margin: 0.75rem 0;
-		padding: 0.5rem 0.75rem;
-		border: 1px solid var(--accent);
-		border-radius: var(--radius);
+		margin: 1rem 0;
+		padding: 1rem 1.25rem;
 		background: var(--surface);
+		border: 1px solid var(--link);
+		border-radius: var(--radius-lg);
+	}
+
+	.secret {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem 0.75rem;
+		align-items: center;
 	}
 
 	.secret code {
-		font-family: var(--mono);
+		color: var(--ink);
 		overflow-wrap: anywhere;
 	}
 
 	.scroll {
 		max-width: 60rem;
-		overflow-x: auto;
 	}
 
 	.name {
+		color: var(--ink);
 		overflow-wrap: anywhere;
 	}
 
 	.actions {
+		display: table-cell;
 		text-align: right;
 	}
 
 	.actions a {
 		margin-right: 0.5rem;
-	}
-
-	.danger {
-		color: var(--danger);
-		border-color: var(--danger);
-	}
-
-	.hidden {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip-path: inset(50%);
 	}
 </style>

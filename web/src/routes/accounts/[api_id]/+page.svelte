@@ -281,7 +281,7 @@
 	<title>Account {apiId ?? ''} · mftiko</title>
 </svelte:head>
 
-<p><a href="/accounts">Accounts</a></p>
+<p class="crumb"><a href="/accounts">Accounts</a></p>
 <h1>Account {#if apiId !== undefined}<span class="mono">{apiId}</span>{/if}</h1>
 
 {#if banner.length > 0}
@@ -322,52 +322,54 @@
 	/>
 
 	{#if detail.account}
-		<dl class="facts">
-			<dt>Name</dt>
-			<dd>{detail.account.name}</dd>
-			<dt>Kind</dt>
-			<dd>
-				{detail.account.kind}
-				{@render fieldError('/kind')}
-			</dd>
-			<dt>Exchange</dt>
-			<dd>{detail.account.exchange ?? '—'}</dd>
-			<dt>Exchange account UID</dt>
-			<dd>
-				{detail.account.exch_account_uid ?? '—'}
-				{@render fieldError('/exch_account_uid')}
-			</dd>
-			<dt>TD worker</dt>
-			<dd>
-				{#if detail.account.worker}
-					<span class="mono">{detail.account.worker.repository}@{detail.account.worker.digest}</span>
-					{#if detail.account.worker.params}
-						<pre>{JSON.stringify(detail.account.worker.params, null, 2)}</pre>
+		<div class="card">
+			<dl class="facts">
+				<dt>Name</dt>
+				<dd>{detail.account.name}</dd>
+				<dt>Kind</dt>
+				<dd>
+					{detail.account.kind}
+					{@render fieldError('/kind')}
+				</dd>
+				<dt>Exchange</dt>
+				<dd>{detail.account.exchange ?? '—'}</dd>
+				<dt>Exchange account UID</dt>
+				<dd>
+					{detail.account.exch_account_uid ?? '—'}
+					{@render fieldError('/exch_account_uid')}
+				</dd>
+				<dt>TD worker</dt>
+				<dd>
+					{#if detail.account.worker}
+						<span class="mono">{detail.account.worker.repository}@{detail.account.worker.digest}</span>
+						{#if detail.account.worker.params}
+							<pre>{JSON.stringify(detail.account.worker.params, null, 2)}</pre>
+						{/if}
+					{:else}
+						built-in
 					{/if}
-				{:else}
-					built-in
+				</dd>
+				{#if detail.account.deleted_at}
+					<dt>Deleted</dt>
+					<dd>{detail.account.deleted_at}</dd>
 				{/if}
-			</dd>
-			{#if detail.account.deleted_at}
-				<dt>Deleted</dt>
-				<dd>{detail.account.deleted_at}</dd>
-			{/if}
-			<dt>Revision</dt>
-			<dd>
-				{detail.account.revision}
-				{@render fieldError('/revision')}
-			</dd>
-			<dt>Referenced by</dt>
-			<dd>
-				{#if detail.account.referenced_by.length === 0}
-					—
-				{:else}
-					{#each detail.account.referenced_by as id (id)}
-						<a class="mono" href="/sessions/{id}">{id}</a>{' '}
-					{/each}
-				{/if}
-			</dd>
-		</dl>
+				<dt>Revision</dt>
+				<dd>
+					{detail.account.revision}
+					{@render fieldError('/revision')}
+				</dd>
+				<dt>Referenced by</dt>
+				<dd>
+					{#if detail.account.referenced_by.length === 0}
+						—
+					{:else}
+						{#each detail.account.referenced_by as id (id)}
+							<a class="mono" href="/sessions/{id}">{id}</a>{' '}
+						{/each}
+					{/if}
+				</dd>
+			</dl>
+		</div>
 
 		{#if saved}
 			<p class="status" role="status">Saved.</p>
@@ -425,7 +427,7 @@
 			<div class="confirm" role="group" aria-label="Confirm delete">
 				<p>Delete this account?</p>
 				<div class="actions">
-					<button type="button" onclick={() => void runDelete()} disabled={deleting || saving}>Delete</button>
+					<button type="button" class="danger" onclick={() => void runDelete()} disabled={deleting || saving}>Delete</button>
 					<button type="button" onclick={() => (confirmDelete = false)} disabled={deleting || saving}>Cancel</button>
 				</div>
 			</div>
@@ -439,76 +441,16 @@
 	form {
 		display: flex;
 		flex-direction: column;
-		gap: 0.85rem;
+		gap: 1.25rem;
 		max-width: 46rem;
-		margin-top: 1rem;
+		margin-top: 1.5rem;
 	}
 
-	.field {
-		display: flex;
-		flex-direction: column;
-		gap: 0.3rem;
-	}
-
-	label {
-		font-size: 0.9rem;
-	}
-
-	.check {
-		display: flex;
-		gap: 0.45rem;
-		align-items: center;
-	}
-
-	input {
-		font: inherit;
-		color: var(--fg);
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		padding: 0.45rem 0.55rem;
-	}
-
-	.check input {
-		padding: 0;
-	}
-
-	input[aria-invalid='true'] {
-		border-color: var(--danger);
-	}
-
-	.field-error {
-		color: var(--danger);
-		font-size: 0.9rem;
+	form > button {
+		align-self: flex-start;
 	}
 
 	dd pre {
-		margin: 0.3rem 0 0;
-		overflow-x: auto;
-	}
-
-	dd .mono {
-		overflow-wrap: anywhere;
-	}
-
-	.banner-error {
-		margin: 0 0 0.75rem;
-		padding: 0.55rem 0.75rem;
-		background: var(--danger-bg);
-		color: var(--danger);
-	}
-
-	.banner-error p {
-		margin: 0.15rem 0;
-	}
-
-	.banner-error ul {
-		margin: 0.35rem 0 0;
-		padding-left: 1.2rem;
-	}
-
-	.actions {
-		display: flex;
-		gap: 0.5rem;
+		margin-top: 0.5rem;
 	}
 </style>

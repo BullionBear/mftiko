@@ -137,7 +137,7 @@
 	<title>New account · mftiko</title>
 </svelte:head>
 
-<p><a href="/accounts">Accounts</a></p>
+<p class="crumb"><a href="/accounts">Accounts</a></p>
 <h1>New account</h1>
 
 {#if banner.length > 0}
@@ -231,52 +231,19 @@
 	form {
 		display: flex;
 		flex-direction: column;
-		gap: 0.85rem;
+		gap: 1.25rem;
 		max-width: 46rem;
 	}
 
-	.field {
-		display: flex;
-		flex-direction: column;
-		gap: 0.3rem;
+	form > button {
+		align-self: flex-start;
 	}
 
-	label {
-		font-size: 0.9rem;
-	}
-
-	input,
-	select {
-		font: inherit;
-		color: var(--fg);
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		padding: 0.45rem 0.55rem;
-	}
-
-	input[aria-invalid='true'],
-	select[aria-invalid='true'] {
-		border-color: var(--danger);
+	form h2 {
+		margin: 0.75rem 0 0;
 	}
 
 	option:disabled {
 		color: var(--muted);
-	}
-
-	.field-error {
-		color: var(--danger);
-		font-size: 0.9rem;
-	}
-
-	.banner-error {
-		margin: 0 0 0.75rem;
-		padding: 0.55rem 0.75rem;
-		background: var(--danger-bg);
-		color: var(--danger);
-	}
-
-	.banner-error p {
-		margin: 0.15rem 0;
 	}
 </style>

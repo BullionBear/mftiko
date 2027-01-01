@@ -256,7 +256,7 @@
 	<title>Deploy session · mftiko</title>
 </svelte:head>
 
-<p><a href="/sessions">Sessions</a></p>
+<p class="crumb"><a href="/sessions">Sessions</a></p>
 <h1>Deploy session</h1>
 
 {#if banner.length > 0}
@@ -278,7 +278,7 @@
 	<ol class="steps">
 		{#each steps as label, i (label)}
 			<li>
-				<button type="button" aria-current={stepIndex === i ? 'step' : undefined} onclick={() => goTo(i)}>
+				<button type="button" class="step" aria-current={stepIndex === i ? 'step' : undefined} onclick={() => goTo(i)}>
 					{i + 1}. {label}
 				</button>
 			</li>
@@ -484,7 +484,7 @@
 						{@render fieldError(`/accounts/${i}/td_instance`)}
 					</div>
 					<div class="field">
-						<span id="algos-label-{row.key}">algo_id</span>
+						<span class="label" id="algos-label-{row.key}">algo_id</span>
 						{#if row.algoIds.length === 0}
 							<p class="status">None yet.</p>
 						{:else}
@@ -804,62 +804,25 @@
 	form {
 		display: flex;
 		flex-direction: column;
-		gap: 0.85rem;
+		gap: 1.25rem;
 		max-width: 46rem;
+	}
+
+	form > button {
+		align-self: flex-start;
+	}
+
+	form h2 {
+		margin: 0;
 	}
 
 	.steps {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.35rem;
-		margin: 0 0 1rem;
+		gap: 0.25rem;
+		margin: 0 0 1.5rem;
 		padding: 0;
 		list-style: none;
-	}
-
-	.steps button[aria-current='step'] {
-		background: var(--accent);
-		color: var(--accent-fg);
-		border-color: transparent;
-	}
-
-	.field {
-		display: flex;
-		flex-direction: column;
-		gap: 0.3rem;
-	}
-
-	label,
-	.field > span {
-		font-size: 0.9rem;
-	}
-
-	input,
-	select,
-	textarea {
-		font: inherit;
-		color: var(--fg);
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		padding: 0.45rem 0.55rem;
-	}
-
-	textarea {
-		font-family: var(--mono);
-		font-size: 0.9rem;
-		resize: vertical;
-	}
-
-	input[aria-invalid='true'],
-	select[aria-invalid='true'],
-	textarea[aria-invalid='true'] {
-		border-color: var(--danger);
-	}
-
-	.field-error {
-		color: var(--danger);
-		font-size: 0.9rem;
 	}
 
 	.row,
@@ -867,68 +830,75 @@
 	.add-algo {
 		display: grid;
 		grid-template-columns: 1fr 1fr auto;
-		gap: 0.5rem;
-		align-items: end;
+		gap: 1rem 0.75rem;
+		align-items: start;
+	}
+
+	/* Beside the inputs, below their labels, with or without an error under them. */
+	.row > button {
+		margin-top: 1.6875rem;
+	}
+
+	/* A feed's name is longer than an instance's. */
+	.row {
+		grid-template-columns: 2fr 1fr auto;
 	}
 
 	.nums {
 		grid-template-columns: 1fr 1fr;
-		margin-top: 0.75rem;
 	}
 
 	.add-algo {
 		grid-template-columns: auto 1fr auto;
+		gap: 0.5rem;
 		align-items: center;
 	}
 
 	fieldset {
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		margin: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.75rem;
+		gap: 1rem;
+		min-width: 0;
+		margin: 0;
+		padding: 1.25rem;
+		background: var(--surface);
+		border: 0;
+		border-radius: var(--radius-lg);
 	}
 
+	/* Inside the block instead of across its edge. */
 	legend {
-		padding: 0 0.3rem;
+		float: left;
+		padding: 0;
+		color: var(--ink);
+		font-size: 1rem;
+		font-weight: 600;
+	}
+
+	fieldset p {
+		margin: 0;
+	}
+
+	fieldset > button {
+		align-self: flex-start;
 	}
 
 	ul {
-		margin: 0.2rem 0;
-		padding-left: 1.2rem;
+		margin: 0;
+		padding: 0;
+		list-style: none;
 	}
 
-	li {
-		margin: 0.2rem 0;
-	}
-
-	.actions {
+	.field li {
 		display: flex;
-		gap: 0.5rem;
-	}
-
-	.banner-error {
-		margin: 0 0 0.75rem;
-		padding: 0.55rem 0.75rem;
-		background: var(--danger-bg);
-		color: var(--danger);
-	}
-
-	.banner-error p {
-		margin: 0.15rem 0;
+		gap: 0.75rem;
+		align-items: center;
+		margin: 0.25rem 0;
 	}
 
 	pre.params {
 		white-space: pre-wrap;
-		word-break: break-word;
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		padding: 0.55rem;
-		margin: 0;
-		font-family: var(--mono);
-		font-size: 0.85rem;
+		overflow-wrap: anywhere;
 	}
 
 	@media (max-width: 40rem) {
@@ -936,6 +906,11 @@
 		.nums,
 		.add-algo {
 			grid-template-columns: 1fr;
+		}
+
+		.row > button {
+			justify-self: start;
+			margin-top: 0;
 		}
 	}
 </style>

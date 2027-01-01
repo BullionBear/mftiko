@@ -1,4 +1,6 @@
 <script lang="ts">
+	import '@fontsource-variable/inter';
+	import '@fontsource-variable/jetbrains-mono';
 	import '../app.css';
 	import favicon from '#lib/assets/favicon.svg';
 	import { goto } from '$app/navigation';
@@ -37,6 +39,12 @@
 		void goto(`/login?next=${encodeURIComponent(next)}`, { replaceState: true });
 	});
 
+	// On a narrow screen the links scroll sideways; keep the current one in view.
+	let links: HTMLElement | undefined = $state();
+	$effect(() => {
+		if (page.url.pathname) links?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+	});
+
 	const liveLabel = $derived(
 		pageStream.phase === 'open'
 			? 'Live'
@@ -58,7 +66,7 @@
 {:else if consoleState.auth === 'in'}
 	<header class="top">
 		<a class="brand" href="/">mftiko</a>
-		<nav aria-label="Primary">
+		<nav aria-label="Primary" bind:this={links}>
 			{#each nav as item (item.href)}
 				<a href={item.href} aria-current={current(item.href, page.url.pathname) ? 'page' : undefined}>
 					{item.label}
@@ -67,7 +75,7 @@
 		</nav>
 		<div class="user">
 			{#if liveLabel}
-				<span class="live" data-phase={pageStream.phase}>{liveLabel}</span>
+				<span class="state" data-tone={pageStream.phase === 'open' ? 'ok' : pageStream.phase === 'reconnecting' ? 'wait' : 'bad'}>{liveLabel}</span>
 			{/if}
 			<a class="me" href="/settings" aria-current={current('/settings', page.url.pathname) ? 'page' : undefined}>
 				{consoleState.user?.name}
@@ -77,7 +85,7 @@
 	</header>
 
 	{#if consoleState.meError}
-		<p class="status error" role="alert">{consoleState.meError}</p>
+		<p class="banner error" role="alert">{consoleState.meError}</p>
 	{/if}
 	{#if consoleState.unavailableRegions.length > 0}
 		<p class="banner" role="status">
@@ -104,65 +112,105 @@
 
 <style>
 	.top {
+		position: sticky;
+		top: 0;
+		z-index: 1;
 		display: flex;
-		flex-wrap: wrap;
-		gap: 0.75rem 1.25rem;
+		gap: 1.5rem;
 		align-items: center;
-		padding: 0.75rem 1rem;
-		background: var(--surface);
-		border-bottom: 1px solid var(--border);
+		min-height: 4rem;
+		padding: 0 1.5rem;
+		background: var(--canvas);
+		border-bottom: 1px solid var(--hairline-strong);
 	}
 
 	.brand {
-		color: var(--fg);
+		color: var(--ink);
+		font-size: 1.125rem;
 		font-weight: 600;
+		letter-spacing: -0.02em;
 		text-decoration: none;
 	}
 
 	nav {
 		display: flex;
-		flex-wrap: wrap;
-		gap: 0.25rem 0.9rem;
+		gap: 0.25rem;
 	}
 
 	nav a {
-		color: var(--muted);
+		padding: 0.375rem 0.75rem;
+		color: var(--body);
+		font-weight: 500;
 		text-decoration: none;
+		border-radius: var(--radius-sm);
+	}
+
+	nav a:hover {
+		color: var(--ink);
 	}
 
 	nav a[aria-current='page'] {
-		color: var(--fg);
-		font-weight: 600;
+		color: var(--ink);
+		background: var(--surface-raised);
 	}
 
 	.user {
 		margin-left: auto;
 		display: flex;
-		gap: 0.75rem;
+		gap: 1rem;
 		align-items: center;
 	}
 
 	.me {
-		color: var(--fg);
-	}
-
-	.live[data-phase='open'] {
-		color: var(--accent);
-	}
-
-	.live[data-phase='reconnecting'],
-	.live[data-phase='closed'] {
-		color: var(--danger);
+		color: var(--ink);
 	}
 
 	.banner {
 		margin: 0;
-		padding: 0.55rem 1rem;
+		padding: 0.625rem 1.5rem;
 		background: var(--warning-bg);
-		color: var(--warning-fg);
+		color: var(--warning);
+	}
+
+	.banner.error {
+		background: var(--danger-bg);
+		color: var(--danger-fg);
 	}
 
 	main {
-		padding: 1rem;
+		max-width: 90rem;
+		margin: 0 auto;
+		padding: 2rem 1.5rem 4rem;
+	}
+
+	/* The links get a line of their own, which scrolls sideways. */
+	@media (max-width: 60rem) {
+		.top {
+			flex-wrap: wrap;
+			gap: 0 1rem;
+			padding: 0.5rem 1rem;
+		}
+
+		nav {
+			order: 1;
+			flex-basis: 100%;
+			overflow-x: auto;
+			margin-top: 0.25rem;
+		}
+
+		/* The outline stays inside the strip that scrolls. */
+		nav a {
+			flex: none;
+			padding-block: 0.625rem;
+			outline-offset: -2px;
+		}
+
+		.banner {
+			padding-inline: 1rem;
+		}
+
+		main {
+			padding: 1.25rem 1rem 3rem;
+		}
 	}
 </style>

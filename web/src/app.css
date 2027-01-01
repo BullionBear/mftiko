@@ -1,50 +1,116 @@
-/* Global tokens for the console (E10-D074). Component rules stay in scoped style blocks. */
+/* Tokens and shared controls for the console (E10-D074, E10-D130). DESIGN.md says what each one is for.
+   A rule that only one page or component uses stays in its scoped style block. */
 
 :root {
-	color-scheme: light dark;
-	--bg: #f3f4f6;
-	--fg: #1b1e23;
-	--muted: #5c6570;
-	--surface: #ffffff;
-	--border: #d5d9e0;
-	--accent: #0c5c4c;
-	--accent-fg: #f4fffb;
-	--danger: #8d1d1d;
-	--danger-bg: #fdecec;
-	--warning-bg: #fff4d4;
-	--warning-fg: #5c4300;
-	--font: "Segoe UI", "Helvetica Neue", sans-serif;
-	--mono: ui-monospace, "Cascadia Code", "Source Code Pro", monospace;
-	--radius: 4px;
-	--space: 0.75rem;
+	color-scheme: dark;
+
+	/* Surfaces: depth is a step in brightness, never a shadow. */
+	--canvas: #0f0f0f;
+	--canvas-deep: #000000;
+	--surface: #181818;
+	--surface-raised: #222222;
+	--surface-strong: #2a2a2a;
+	--hairline: #222222;
+	--hairline-strong: #333333;
+	/* The edge of a field: 3:1 on canvas and on surface. */
+	--control: #666666;
+
+	/* Text */
+	--ink: #ffffff;
+	--body: #a8a8a8;
+	--muted: #888888;
+
+	/* --primary is a fill only: as text or as a line on the canvas it is 1.75:1. --link is its readable tint. */
+	--primary: #0007cd;
+	--primary-active: #0005a3;
+	--on-primary: #ffffff;
+	--link: #949bff;
+
+	/* State */
+	--success: #33d17a;
+	--warning: #f5c451;
+	--warning-bg: #2b230f;
+	--danger: #ff4d4d;
+	--danger-fg: #ff8080;
+	--danger-bg: #2a1212;
+
+	--font: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+	--mono: 'JetBrains Mono Variable', ui-monospace, Menlo, Consolas, monospace;
+
+	--text-sm: 0.8125rem;
+	--text-md: 0.875rem;
+
+	--radius-sm: 6px;
+	--radius: 8px;
+	--radius-lg: 12px;
+
+	--control-height: 2.25rem;
 }
 
-@media (prefers-color-scheme: dark) {
+/* A finger needs more than a mouse does. */
+@media (pointer: coarse) {
 	:root {
-		--bg: #14171b;
-		--fg: #e7ebf0;
-		--muted: #a7b0bb;
-		--surface: #1d2127;
-		--border: #343b44;
-		--accent: #46c7aa;
-		--accent-fg: #04241c;
-		--danger: #ffb4b4;
-		--danger-bg: #3c1818;
-		--warning-bg: #3a3014;
-		--warning-fg: #f6e2a8;
+		--control-height: 2.75rem;
 	}
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
 }
 
 body {
 	margin: 0;
-	background: var(--bg);
-	color: var(--fg);
+	background: var(--canvas);
+	color: var(--body);
 	font-family: var(--font);
-	line-height: 1.45;
+	font-size: var(--text-md);
+	line-height: 1.5;
+	-webkit-font-smoothing: antialiased;
+}
+
+/* ---------- text ---------- */
+
+h1,
+h2,
+h3 {
+	color: var(--ink);
+	line-height: 1.25;
+}
+
+h1 {
+	margin: 0 0 1rem;
+	font-size: 1.5rem;
+	font-weight: 500;
+	letter-spacing: -0.02em;
+}
+
+h2 {
+	margin: 2rem 0 0.75rem;
+	font-size: 1.125rem;
+	font-weight: 600;
+}
+
+h3 {
+	margin: 1.25rem 0 0.5rem;
+	font-size: 1rem;
+	font-weight: 600;
+}
+
+p {
+	margin: 0.5rem 0;
+}
+
+strong {
+	color: var(--ink);
+	font-weight: 600;
 }
 
 a {
-	color: var(--accent);
+	color: var(--link);
+	text-underline-offset: 0.2em;
+	text-decoration-thickness: 1px;
 }
 
 a:hover {
@@ -52,76 +118,33 @@ a:hover {
 }
 
 :focus-visible {
-	outline: 2px solid var(--accent);
+	outline: 2px solid var(--link);
 	outline-offset: 2px;
 }
 
-button {
-	font: inherit;
-	color: var(--fg);
-	background: var(--surface);
-	border: 1px solid var(--border);
-	border-radius: var(--radius);
-	padding: 0.35rem 0.7rem;
-	cursor: pointer;
-}
-
-button:disabled {
-	opacity: 0.6;
-	cursor: default;
-}
-
-button.primary {
-	background: var(--accent);
-	color: var(--accent-fg);
-	border-color: transparent;
-}
-
-h1,
-h2 {
-	font-weight: 600;
-	line-height: 1.2;
-}
-
-h1 {
-	margin: 0 0 0.75rem;
-	font-size: 1.4rem;
-}
-
-h2 {
-	margin: 1.25rem 0 0.5rem;
-	font-size: 1.05rem;
-}
-
-p {
-	margin: 0.4rem 0;
-}
-
-table.data {
-	width: 100%;
-	border-collapse: collapse;
-	background: var(--surface);
-}
-
-table.data th,
-table.data td {
-	padding: 0.45rem 0.6rem;
-	border-bottom: 1px solid var(--border);
-	text-align: left;
-	vertical-align: top;
-}
-
-table.data th {
-	color: var(--muted);
-	font-size: 0.75rem;
-	font-weight: 600;
-	letter-spacing: 0.04em;
-	text-transform: uppercase;
-}
-
+code,
+pre,
 .mono {
 	font-family: var(--mono);
-	font-size: 0.85em;
+	font-size: var(--text-sm);
+	font-variant-ligatures: none;
+}
+
+p .mono {
+	overflow-wrap: anywhere;
+}
+
+h1 .mono {
+	font-size: inherit;
+	font-weight: 500;
+}
+
+pre {
+	margin: 0;
+	padding: 0.75rem 1rem;
+	overflow: auto;
+	background: var(--canvas-deep);
+	border-radius: var(--radius);
 }
 
 .status {
@@ -129,13 +152,306 @@ table.data th {
 }
 
 .status.error {
-	color: var(--danger);
+	color: var(--danger-fg);
+}
+
+/* The way back to the list a page belongs to. */
+.crumb {
+	margin: 0 0 0.25rem;
+}
+
+/* For screen readers only. */
+.hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
+/* ---------- buttons ---------- */
+
+button,
+.button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-height: var(--control-height);
+	padding: 0.25rem 0.875rem;
+	font: inherit;
+	font-weight: 500;
+	color: var(--ink);
+	background: var(--surface-raised);
+	border: 1px solid var(--hairline-strong);
+	border-radius: var(--radius);
+	text-decoration: none;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+button:hover,
+.button:hover {
+	background: var(--surface-strong);
+}
+
+button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+button.primary,
+.button.primary {
+	color: var(--on-primary);
+	background: var(--primary);
+	border-color: transparent;
+}
+
+button.primary:hover:not(:disabled),
+.button.primary:hover,
+button.primary:active:not(:disabled),
+.button.primary:active {
+	background: var(--primary-active);
+}
+
+/* Beside a value or in a row. */
+button.small,
+table.data button {
+	min-height: calc(var(--control-height) - 0.5rem);
+	padding: 0 0.625rem;
+	font-size: var(--text-sm);
+}
+
+/* Ends, deletes or revokes something. */
+button.danger {
+	color: var(--danger-fg);
+	background: transparent;
+	border-color: var(--danger);
+}
+
+button.danger:hover:not(:disabled) {
+	background: var(--danger-bg);
+}
+
+/* A choice between views: log streams, steps. The chosen one is a brighter surface, not the primary colour. */
+button[role='tab'],
+button.step {
+	color: var(--body);
+	background: transparent;
+	border-color: transparent;
+}
+
+button[role='tab']:hover,
+button.step:hover {
+	color: var(--ink);
+}
+
+button[role='tab'][aria-selected='true'],
+button.step[aria-current='step'] {
+	color: var(--ink);
+	background: var(--surface-raised);
+	border-color: var(--hairline-strong);
+}
+
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+}
+
+/* ---------- fields ---------- */
+
+input,
+select,
+textarea {
+	font: inherit;
+	color: var(--ink);
+	background: var(--surface);
+	border: 1px solid var(--control);
+	border-radius: var(--radius);
+}
+
+input:not([type='checkbox'], [type='file']),
+select {
+	min-height: var(--control-height);
+	min-width: 0;
+	max-width: 100%;
+	padding: 0.25rem 0.75rem;
+}
+
+textarea {
+	padding: 0.625rem 0.75rem;
+	font-family: var(--mono);
+	font-size: var(--text-sm);
+	resize: vertical;
+}
+
+input[type='file'] {
+	color: var(--body);
+	background: none;
+	border: 0;
+}
+
+input[type='checkbox'] {
+	width: 1rem;
+	height: 1rem;
+	margin: 0;
+	accent-color: var(--link);
+}
+
+::placeholder {
+	color: var(--muted);
+	opacity: 1;
+}
+
+input:disabled,
+select:disabled {
+	opacity: 0.5;
+}
+
+[aria-invalid='true'] {
+	border-color: var(--danger);
+}
+
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: 0.375rem;
+	min-width: 0;
+}
+
+.field > label,
+.field > .label {
+	color: var(--ink);
+	font-weight: 500;
+}
+
+.field > p {
+	margin: 0;
+	font-size: var(--text-sm);
+}
+
+.field > button {
+	align-self: flex-start;
+}
+
+.field-error {
+	color: var(--danger-fg);
+	font-size: var(--text-sm);
+}
+
+.check {
+	display: inline-flex;
+	gap: 0.5rem;
+	align-items: center;
+}
+
+/* ---------- blocks ---------- */
+
+/* A page's title with its main action on the right. */
+.heading {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem 1.25rem;
+	align-items: center;
+	justify-content: space-between;
+	margin-bottom: 1rem;
+}
+
+.heading h1 {
+	margin: 0;
+}
+
+.card {
+	padding: 1.25rem;
+	background: var(--surface);
+	border-radius: var(--radius-lg);
+}
+
+.card > :first-child {
+	margin-top: 0;
+}
+
+.card > :last-child {
+	margin-bottom: 0;
+}
+
+/* Why a form was not accepted, above it. */
+.banner-error {
+	margin: 0 0 1rem;
+	padding: 0.625rem 1rem;
+	color: var(--danger-fg);
+	background: var(--danger-bg);
+	border-radius: var(--radius);
+}
+
+.banner-error p {
+	margin: 0.125rem 0;
+}
+
+.banner-error ul {
+	margin: 0.375rem 0 0;
+	padding-left: 1.25rem;
+}
+
+/* Every table.data sits in a .scroll, so a wide one scrolls by itself and the page does not. */
+.scroll {
+	position: relative;
+	overflow-x: auto;
+	background: var(--surface);
+	border-radius: var(--radius-lg);
+}
+
+.card .scroll {
+	margin-inline: -1.25rem;
+	border-radius: 0;
+}
+
+.card > .scroll:last-child {
+	margin-bottom: -0.75rem;
+}
+
+table.data {
+	width: 100%;
+	border-collapse: collapse;
+}
+
+table.data th,
+table.data td {
+	padding: 0.625rem 0.75rem;
+	text-align: left;
+	vertical-align: baseline;
+}
+
+table.data :is(th, td):first-child {
+	padding-left: 1.25rem;
+}
+
+table.data :is(th, td):last-child {
+	padding-right: 1.25rem;
+}
+
+table.data th {
+	color: var(--muted);
+	font-size: var(--text-sm);
+	font-weight: 500;
+	white-space: nowrap;
+}
+
+/* --hairline is the colour of a raised surface, too faint between rows. */
+table.data td {
+	border-top: 1px solid var(--hairline-strong);
+}
+
+/* A name in a table: it has hyphens, and would break at each. */
+.nowrap {
+	white-space: nowrap;
 }
 
 dl.facts {
 	display: grid;
-	grid-template-columns: 9rem 1fr;
-	gap: 0.35rem 0.75rem;
+	grid-template-columns: 9rem minmax(0, 1fr);
+	gap: 0.5rem 1rem;
+	align-items: baseline;
 	margin: 0;
 }
 
@@ -145,4 +461,55 @@ dl.facts dt {
 
 dl.facts dd {
 	margin: 0;
+	color: var(--ink);
+	overflow-wrap: anywhere;
+}
+
+@media (max-width: 40rem) {
+	dl.facts {
+		grid-template-columns: 7rem minmax(0, 1fr);
+	}
+}
+
+/* Two pairs to a line where there is room. */
+@media (min-width: 64rem) {
+	dl.facts.wide {
+		grid-template-columns: 9rem minmax(0, 1fr) 9rem minmax(0, 1fr);
+	}
+}
+
+/* ---------- state ---------- */
+
+/* A dot and the word itself: the colour never says it alone. State.svelte picks the tone. */
+.state {
+	display: inline-flex;
+	gap: 0.5rem;
+	align-items: baseline;
+	color: var(--ink);
+	white-space: nowrap;
+}
+
+.state::before {
+	content: '';
+	flex: none;
+	width: 0.5rem;
+	height: 0.5rem;
+	border-radius: 50%;
+	background: var(--muted);
+}
+
+.state[data-tone='ok']::before {
+	background: var(--success);
+}
+
+.state[data-tone='wait']::before {
+	background: var(--warning);
+}
+
+.state[data-tone='bad'] {
+	color: var(--danger-fg);
+}
+
+.state[data-tone='bad']::before {
+	background: var(--danger);
 }

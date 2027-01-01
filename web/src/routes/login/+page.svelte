@@ -139,19 +139,27 @@
 
 <style>
 	.card {
-		max-width: 22rem;
-		margin: 4rem auto;
-		padding: 1.5rem;
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
+		max-width: 24rem;
+		margin: 6rem auto 2rem;
+		padding: 2rem;
+	}
+
+	@media (max-width: 30rem) {
+		.card {
+			margin: 1rem;
+			padding: 1.25rem;
+		}
 	}
 
 	form,
 	.providers {
 		display: flex;
 		flex-direction: column;
-		gap: 0.75rem;
+		gap: 1rem;
+	}
+
+	.providers {
+		gap: 0.5rem;
 	}
 
 	form {
@@ -166,24 +174,15 @@
 		display: flex;
 		align-items: center;
 		gap: 0.75rem;
-		margin: 1rem 0;
+		margin: 1.25rem 0;
 		color: var(--muted);
-		font-size: 0.9rem;
+		font-size: var(--text-sm);
 	}
 
 	.or::before,
 	.or::after {
 		content: '';
 		flex: 1;
-		border-top: 1px solid var(--border);
-	}
-
-	.button {
-		padding: 0.35rem 0.7rem;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		color: var(--fg);
-		text-align: center;
-		text-decoration: none;
+		border-top: 1px solid var(--hairline-strong);
 	}
 </style>

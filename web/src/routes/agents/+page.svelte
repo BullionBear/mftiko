@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { openPageStream } from '#lib/events.svelte.ts';
 	import FeedStatus from '#lib/FeedStatus.svelte';
+	import State from '#lib/State.svelte';
 	import type { AgentStatus } from '#lib/api.ts';
 	import { InstanceFeed, type InstanceRow } from '#lib/live.svelte.ts';
 	import { onMount } from 'svelte';
@@ -27,7 +28,7 @@
 </script>
 
 {#snippet agentFields(agent: AgentStatus)}
-	<dl class="facts">
+	<dl class="facts wide">
 		<dt>Epoch</dt>
 		<dd>{agent.epoch}</dd>
 		<dt>Release</dt>
@@ -55,13 +56,13 @@
 {#if feed.controller}
 	<h2>Controller</h2>
 	<section class="card">
-		<dl class="facts">
+		<dl class="facts wide">
 			<dt>Present</dt>
-			<dd>{feed.controller.present ? 'yes' : 'no'}</dd>
+			<dd><span class="state" data-tone={feed.controller.present ? 'ok' : 'bad'}>{feed.controller.present ? 'yes' : 'no'}</span></dd>
 			<dt>Home region</dt>
 			<dd>{feed.controller.home_region}</dd>
 		</dl>
-		<h3>Agent</h3>
+		<h4>Agent</h4>
 		{#if feed.controller.agent}
 			{@render agentFields(feed.controller.agent)}
 		{:else}
@@ -79,19 +80,19 @@
 			{#each grouped[plane] as instance (instance.name)}
 				<section class="card">
 					<h3>{instance.name}</h3>
-					<dl class="facts">
+					<dl class="facts wide">
 						<dt>Region</dt>
 						<dd>{instance.region}</dd>
 						<dt>Availability</dt>
-						<dd>{instance.region_available ? 'up' : 'unavailable'}</dd>
+						<dd><span class="state" data-tone={instance.region_available ? 'ok' : 'bad'}>{instance.region_available ? 'up' : 'unavailable'}</span></dd>
 					</dl>
-					<h3>Agent</h3>
+					<h4>Agent</h4>
 					{#if instance.agent}
 						{@render agentFields(instance.agent)}
 					{:else}
 						<p class="status">No agent.</p>
 					{/if}
-					<h3>Workers</h3>
+					<h4>Workers</h4>
 					{#if !instance.region_available}
 						<p class="status">Region unavailable.</p>
 					{:else if instance.workers === undefined}
@@ -99,28 +100,30 @@
 					{:else if instance.workers.length === 0}
 						<p class="status">No workers.</p>
 					{:else}
-						<table class="data">
-							<thead>
-								<tr>
-									<th>Key</th>
-									<th>Phase</th>
-									<th>Incarnation</th>
-									<th>Restarts</th>
-									<th>Stage</th>
-								</tr>
-							</thead>
-							<tbody>
-								{#each instance.workers as worker (`${worker.key}:${worker.incarnation}`)}
+						<div class="scroll">
+							<table class="data">
+								<thead>
 									<tr>
-										<td class="mono">{worker.key}</td>
-										<td>{worker.phase}</td>
-										<td>{worker.incarnation}</td>
-										<td>{worker.restarts}</td>
-										<td>{worker.stage ?? '—'}</td>
+										<th>Key</th>
+										<th>Phase</th>
+										<th>Incarnation</th>
+										<th>Restarts</th>
+										<th>Stage</th>
 									</tr>
-								{/each}
-							</tbody>
-						</table>
+								</thead>
+								<tbody>
+									{#each instance.workers as worker (`${worker.key}:${worker.incarnation}`)}
+										<tr>
+											<td class="mono">{worker.key}</td>
+											<td><State value={worker.phase} /></td>
+											<td>{worker.incarnation}</td>
+											<td>{worker.restarts}</td>
+											<td>{worker.stage ?? '—'}</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
 					{/if}
 				</section>
 			{/each}
@@ -129,29 +132,18 @@
 {/if}
 
 <style>
-	.card {
-		margin: 0.75rem 0 1.25rem;
-		padding: 0.75rem;
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
+	.card + .card {
+		margin-top: 1rem;
 	}
 
-	.card h3 {
-		margin: 0.85rem 0 0.4rem;
-		font-size: 1rem;
+	h4 {
+		margin: 1.25rem 0 0.5rem;
+		color: var(--ink);
+		font-size: var(--text-md);
 		font-weight: 600;
 	}
 
-	.card h3:first-of-type {
-		margin-top: 0.35rem;
-	}
-
 	.mark {
-		color: var(--warning-fg);
-	}
-
-	.mono {
-		word-break: break-all;
+		color: var(--warning);
 	}
 </style>

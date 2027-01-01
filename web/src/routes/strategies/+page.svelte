@@ -77,7 +77,7 @@
 </svelte:head>
 
 {#if chosen !== ''}
-	<p><a href="/strategies">Strategies</a></p>
+	<p class="crumb"><a href="/strategies">Strategies</a></p>
 {/if}
 <h1>{chosen === '' ? 'Strategies' : 'Strategy tags'}</h1>
 <form onsubmit={submit}>
@@ -91,28 +91,30 @@
 	{#if used.items && used.items.length === 0}
 		<p class="status">None.</p>
 	{:else if used.items}
-		<table class="data">
-			<thead>
-				<tr>
-					<th>Repository</th>
-					<th>Last session</th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each used.items as item (item.repository)}
+		<div class="scroll">
+			<table class="data">
+				<thead>
 					<tr>
-						<td class="mono repository"><a href={hrefOf(item.repository)}>{item.repository}</a></td>
-						<td>{new Date(item.lastUsed).toLocaleString()}</td>
+						<th>Repository</th>
+						<th>Last session</th>
 					</tr>
-				{/each}
-			</tbody>
-		</table>
+				</thead>
+				<tbody>
+					{#each used.items as item (item.repository)}
+						<tr>
+							<td class="mono repository"><a href={hrefOf(item.repository)}>{item.repository}</a></td>
+							<td>{new Date(item.lastUsed).toLocaleString()}</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
 	{/if}
 	{#if used.partial}
 		<p class="status">From the latest {RepositoryFeed.RECORDS} sessions.</p>
 	{/if}
 {:else if error}
-	<p class="status">{error}</p>
+	<p class="status error" role="alert">{error}</p>
 {:else if loading}
 	<p class="status">Loading…</p>
 {:else if items && items.length === 0}
@@ -122,32 +124,35 @@
 	{#if latest}
 		<p class="status">Latest <span class="mono">{latest.tag}</span> <span class="mono">{latest.digest}</span></p>
 	{/if}
-	<table class="data">
-		<thead>
-			<tr>
-				<th>Tag</th>
-				<th>Digest</th>
-				<th>Latest</th>
-			</tr>
-		</thead>
-		<tbody>
-			{#each items as tag (tag.tag)}
+	<div class="scroll">
+		<table class="data">
+			<thead>
 				<tr>
-					<td>{tag.tag}</td>
-					<td class="mono">{tag.digest}</td>
-					<td>{marked(tag) ? 'latest' : ''}</td>
+					<th>Tag</th>
+					<th>Digest</th>
+					<th>Latest</th>
 				</tr>
-			{/each}
-		</tbody>
-	</table>
+			</thead>
+			<tbody>
+				{#each items as tag (tag.tag)}
+					<tr>
+						<td>{tag.tag}</td>
+						<td class="mono">{tag.digest}</td>
+						<td>{marked(tag) ? 'latest' : ''}</td>
+					</tr>
+				{/each}
+			</tbody>
+		</table>
+	</div>
 {/if}
 
 <style>
 	form {
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
+		gap: 0.75rem;
 		max-width: 46rem;
+		margin-bottom: 1.5rem;
 	}
 
 	form button {
