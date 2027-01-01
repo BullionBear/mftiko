@@ -2,7 +2,7 @@
 	import { goto } from '$app/navigation';
 	import FeedStatus from '#lib/FeedStatus.svelte';
 	import { api, collectPages, createSession, failureOf, isProblem, type Account, type StrategyTag } from '#lib/api.ts';
-	import { AccountFeed, InstanceFeed } from '#lib/live.svelte.ts';
+	import { AccountFeed, InstanceFeed, RepositoryFeed } from '#lib/live.svelte.ts';
 	import {
 		applyProblem,
 		emptyDraft,
@@ -25,6 +25,8 @@
 	const accountsFeed = new AccountFeed();
 	const sts = new InstanceFeed('sts');
 	const td = new InstanceFeed('td');
+	// Only suggestions: without them the repository is typed, so their error is not shown (E10-D129).
+	const used = new RepositoryFeed();
 
 	let draft = $state<Draft>(emptyDraft());
 	let stepIndex = $state(0);
@@ -66,11 +68,13 @@
 		void accountsFeed.reload();
 		void sts.reload();
 		void td.reload();
+		void used.reload();
 		return () => {
 			versionGen += 1;
 			accountsFeed.cancel();
 			sts.cancel();
 			td.cancel();
+			used.cancel();
 		};
 	});
 
@@ -318,6 +322,7 @@
 			<input
 				id="repository"
 				name="repository"
+				list="repositories"
 				bind:value={draft.repository}
 				autocomplete="off"
 				autocapitalize="off"
@@ -333,6 +338,11 @@
 					clearServer();
 				}}
 			/>
+			<datalist id="repositories">
+				{#each used.items ?? [] as item (item.repository)}
+					<option value={item.repository}></option>
+				{/each}
+			</datalist>
 			{@render fieldError('/strategy/repository')}
 			{@render fieldError('/strategy')}
 			<button type="button" onclick={() => void loadTags()} disabled={versionsLoading || draft.repository.trim() === ''}>

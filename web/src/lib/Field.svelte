@@ -6,6 +6,7 @@
 		error = undefined,
 		type = 'text',
 		autocomplete = 'off',
+		placeholder = undefined,
 		value = $bindable('')
 	}: {
 		label: string;
@@ -13,6 +14,7 @@
 		error?: string;
 		type?: 'text' | 'password';
 		autocomplete?: 'off' | 'username' | 'current-password' | 'new-password';
+		placeholder?: string;
 		value?: string;
 	} = $props();
 
@@ -27,6 +29,7 @@
 		{type}
 		bind:value
 		{autocomplete}
+		{placeholder}
 		autocapitalize="off"
 		spellcheck="false"
 		aria-invalid={error ? 'true' : undefined}

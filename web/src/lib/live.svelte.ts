@@ -19,6 +19,7 @@ import {
 } from './api';
 import { consoleState } from './console.svelte';
 import { subscribe } from './events.svelte';
+import { usedRepositories, type UsedRepository } from './repositories';
 
 function preferSession(current: Session | undefined, next: Session): Session {
 	if (!current || next.revision >= current.revision) return next;
@@ -567,3 +568,40 @@ export class AccountKindFeed {
 	}
 }
 
+/** The repositories of past sessions, the last used first (E10-D129). One request: the newest RECORDS sessions. */
+export class RepositoryFeed {
+	static readonly RECORDS = 1000;
+	items = $state<UsedRepository[] | null>(null);
+	/** There are sessions older than the ones looked at. */
+	partial = $state(false);
+	loading = $state(false);
+	error = $state<string | null>(null);
+	private gen = 0;
+
+	cancel(): void {
+		this.gen += 1;
+	}
+
+	async reload(): Promise<void> {
+		const mine = ++this.gen;
+		this.loading = true;
+		try {
+			const result = await api.GET('/session-records', { params: { query: { limit: RepositoryFeed.RECORDS } } });
+			if (mine !== this.gen) return;
+			this.loading = false;
+			if (result.response.status === 401) return;
+			const failure = failureOf(result.error, result.response);
+			if (failure || !result.data) {
+				this.error = failure?.message ?? 'Empty response';
+				return;
+			}
+			this.items = usedRepositories(result.data.items);
+			this.partial = result.data.next_cursor !== undefined;
+			this.error = null;
+		} catch {
+			if (mine !== this.gen) return;
+			this.loading = false;
+			this.error = 'API unreachable';
+		}
+	}
+}
