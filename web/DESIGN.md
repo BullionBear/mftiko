@@ -38,7 +38,7 @@ The console is dark only. Tokens live in `src/app.css`; a component names a toke
 
 ## Type
 
-Inter for everything, JetBrains Mono for ids, digests, paths, feeds, JSON and logs. Both come from npm and are served by `mftiko-api`: the deployment has no CDN to load them from.
+Inter for everything, JetBrains Mono for ids, digests, paths, feeds, JSON and logs. Both come from npm and are served by `mftiko-api`: the deployment has no CDN to load them from. Their licence (OFL-1.1) goes out with them, in `static/licenses`.
 
 Text is 14px, tables' headings and mono 13px. A page's title is 24px at weight 500, a section 18px and a card 16px at 600. Headings and column names are in sentence case: `api_id` in capitals is another name.
 
