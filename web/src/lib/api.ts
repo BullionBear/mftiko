@@ -12,6 +12,7 @@ export type AccessToken = components['schemas']['AccessToken'];
 export type AuditEntry = components['schemas']['AuditEntry'];
 export type Session = components['schemas']['Session'];
 export type SessionDetail = components['schemas']['SessionDetail'];
+export type SessionRecord = components['schemas']['SessionRecord'];
 export type Instance = components['schemas']['Instance'];
 export type InstanceDetail = components['schemas']['InstanceDetail'];
 export type InstanceSession = components['schemas']['InstanceSession'];
