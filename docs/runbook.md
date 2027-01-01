@@ -120,6 +120,7 @@ systemctl restart mftiko-<md|td|sts>-agent      # 或 mftiko-controller
 | NATS 的 user creds | `/etc/mftiko/md-agent/nats.creds`、`/etc/mftiko/sym/nats.creds`（0600，屬該服務的使用者） | `systemctl restart mftiko-md-agent`、`mftiko-sym`。worker 照跑，下次重連用新的 |
 | registry 的帳密 | `MFTIKO_REGISTRY_CREDS` 指的同一份 `config.json`（0600）。多個 host 各做一次 `docker login <host>`，寫進這份檔的 `auths` | 該 agent，或 API（`registry_creds`） |
 | 某個人的登入密碼 | 不是檔案。知道舊密碼在 console 的 Settings 改；忘記了在主機上 `mftiko-user set <名字>` | 不用重啟。那個人在其他地方全部登出，見[登入與使用者](operations.md#登入與使用者) |
+| 交易所的 API key | 不是檔案。console 的帳號頁勾「更換憑證」，或 `mftiko account update <api_id> -key-file … -secret-file …` | API 不用重啟。用這個帳號的 account worker 會重啟，新連線完成前它的單會失敗（E10-D034）。換完在帳號頁看 API key 的頭尾與「Credentials changed」，Audit 也有一列（E21-D088） |
 | 在 console 發的 token | 不是檔案。Settings 的「Access tokens」：發新的、換掉程式的設定、撤銷舊的 | 不用重啟 API，見[給程式用的 token](operations.md#給程式用的-token) |
 | OAuth 的 client secret | `/etc/mftiko/api/env` 的 `MFTIKO_GOOGLE_CLIENT_SECRET`、`MFTIKO_DISCORD_CLIENT_SECRET` | `mftiko-api`。已登入的不受影響 |
 | API 的帳號金鑰 | `/etc/mftiko/api/env` 的 `MFTIKO_ACCOUNT_KEYS` | `mftiko-api`。所有 replica 同一份。步驟見 [§2.6.1](#261-輪換-api-的帳號金鑰)。備份要跟 Postgres 分開，見 [operations.md](operations.md#api-的帳號金鑰)。整把遺失要重新輸入帳號（E21-D003） |

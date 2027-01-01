@@ -466,7 +466,7 @@ type AccessTokenList struct {
 	Items        []AccessToken `json:"items"`
 }
 
-// Account 不含憑證、密文或指紋（E10-D063）。沒有 `td_instance`：同一個帳號可以在多個 TD instance 上各有一份副本（E21-D052、E21-D006）。
+// Account 不含憑證或密文，只有 `api_key_hint`（E10-D063、E21-D088）。沒有 `td_instance`：同一個帳號可以在多個 TD instance 上各有一份副本（E21-D052、E21-D006）。
 // 沒有 `region`：它以前是單一 `td_instance` 的 region（E21-D054）。
 // `revision` 是 Postgres 的 CAS 序號，從 1 起，成功的更新與軟刪除加 1，不是 store 的 revision（E21-D027）。
 // `exchange` 由 kind 的 registry 推出，不另存（E21-D008、E21-D031）；平台不認得的 kind 是建立時寫的（E24-D024）。
@@ -475,6 +475,16 @@ type AccessTokenList struct {
 type Account struct {
 	// ApiId API 隨機配發，1 到 2⁵³−1（E10-D008）。
 	ApiId APIIDValue `json:"api_id"`
+
+	// ApiKeyHint 現在用的是哪一把 API key：頭尾各 4 個字元，中間是 `…`（E21-D088）。不到 16 個字元的 key 露得更少，至少遮住一半。
+	// 印不出來的字元是 `�`，例如一起貼上的換行。憑證解不開時省略。
+	//
+	//
+	// Example: vmPU…X9q4
+	ApiKeyHint *string `json:"api_key_hint,omitempty"`
+
+	// CredentialsChangedAt 憑證最後一次設定的時間（UTC），建立也算。`4.2.0` 以前更新過的帳號沒有紀錄，省略，直到下一次更換。
+	CredentialsChangedAt *time.Time `json:"credentials_changed_at,omitempty"`
 
 	// DeletedAt 軟刪除的時間（UTC）。活著的帳號省略（E21-D012）。
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
@@ -500,7 +510,7 @@ type Account struct {
 
 // AccountCreate defines model for AccountCreate.
 type AccountCreate struct {
-	// Credentials 只寫不讀（E10-D011、E10-D063）。回應、log、`audit` 都不含明文或密文。
+	// Credentials 只寫不讀（E10-D011、E10-D063）。回應、log、`audit` 都不含明文或密文，只有 `key` 的頭尾（E21-D088）。
 	Credentials *Credentials `json:"credentials,omitempty"`
 
 	// ExchAccountUid 去掉前後空白後 1 到 64 字元，建立之後不能改（E21-D008、E21-D025）。
@@ -582,7 +592,7 @@ type AccountSettings struct {
 
 // AccountUpdate defines model for AccountUpdate.
 type AccountUpdate struct {
-	// Credentials 只寫不讀（E10-D011、E10-D063）。回應、log、`audit` 都不含明文或密文。
+	// Credentials 只寫不讀（E10-D011、E10-D063）。回應、log、`audit` 都不含明文或密文，只有 `key` 的頭尾（E21-D088）。
 	Credentials *Credentials `json:"credentials,omitempty"`
 
 	// ExchAccountUid 省略則不變。去掉前後空白後必須與現值相同，否則 400（E21-D008）。
@@ -663,7 +673,7 @@ type AuditEntry struct {
 	Body          *json.RawMessage `json:"body,omitempty"`
 	BodyTruncated bool             `json:"body_truncated"`
 
-	// Detail 失敗時是錯誤的說明。OAuth 的 callback 是 `signed_in`、`linked` 或失敗的原因；撤銷 token 是它的名稱。
+	// Detail 失敗時是錯誤的說明。OAuth 的 callback 是 `signed_in`、`linked` 或失敗的原因；撤銷 token 是它的名稱；建立帳號與更換憑證是新的 `api_key_hint`，更新時沒有就是沒換（E21-D088）。
 	Detail     *string `json:"detail,omitempty"`
 	DurationMs float64 `json:"duration_ms"`
 	Id         int64   `json:"id"`
@@ -732,8 +742,9 @@ type ControllerStatus struct {
 	Present    bool         `json:"present"`
 }
 
-// Credentials 只寫不讀（E10-D011、E10-D063）。回應、log、`audit` 都不含明文或密文。
+// Credentials 只寫不讀（E10-D011、E10-D063）。回應、log、`audit` 都不含明文或密文，只有 `key` 的頭尾（E21-D088）。
 type Credentials struct {
+	// Key 識別碼，不是祕密：讀取帳號看得到頭尾，見 `Account.api_key_hint`（E21-D088）。自己實作的種類要把祕密放在 `secret`。
 	Key        string  `json:"key"`
 	KeyType    KeyType `json:"key_type"`
 	Passphrase *string `json:"passphrase,omitempty"`

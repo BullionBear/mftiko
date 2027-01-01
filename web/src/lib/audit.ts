@@ -6,6 +6,8 @@ export type Operation = {
 	/** What it was done to, and its page. */
 	target?: string;
 	href?: string;
+	/** The API key that an account was given, its first and last characters (E21-D088). */
+	key?: string;
 };
 
 const PROVIDERS: Record<string, string> = { google: 'Google', discord: 'Discord' };
@@ -32,7 +34,9 @@ export function operationOf(entry: AuditEntry): Operation {
 	const account = (text: string): Operation => {
 		const name = field(entry, 'name');
 		if (entry.api_id === undefined) return { text, target: name };
-		return { text, target: name ? `${name} (${entry.api_id})` : String(entry.api_id), href: `/accounts/${entry.api_id}` };
+		// The API puts the key in detail; an update without one left the credentials as they were.
+		const key = succeeded(entry) ? entry.detail : undefined;
+		return { text, target: name ? `${name} (${entry.api_id})` : String(entry.api_id), href: `/accounts/${entry.api_id}`, key };
 	};
 	// "PUT accounts/*": the kind of resource, and what is done to it. Under auth the second part is the resource.
 	const shape = parts[0] === 'auth' ? `auth/${parts[1]}` : parts.map((part, i) => (i === 1 ? '*' : part)).join('/');

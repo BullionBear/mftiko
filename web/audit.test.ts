@@ -22,8 +22,8 @@ function entry(method: string, path: string, more: Partial<AuditEntry> = {}): Au
 
 test('every operation of the API has words', () => {
 	const said = (e: AuditEntry) => {
-		const { text, target, href } = operationOf(e);
-		return [text, target, href].filter(Boolean).join(' | ');
+		const { text, target, href, key } = operationOf(e);
+		return [text, target, href, key].filter(Boolean).join(' | ');
 	};
 	const nobody = { user: '', auth: undefined };
 	for (const [e, want] of [
@@ -43,7 +43,10 @@ test('every operation of the API has words', () => {
 		[entry('POST', '/sessions/ab12cd/end', { session_id: 'ab12cd' }), 'End session | ab12cd | /sessions/ab12cd'],
 		[entry('DELETE', '/sessions/ab12cd', { session_id: 'ab12cd' }), 'Delete session | ab12cd | /sessions/ab12cd'],
 		[entry('POST', '/accounts', { status: 201, api_id: 42, body: { name: 'desk' } }), 'Create account | desk (42) | /accounts/42'],
+		[entry('POST', '/accounts', { status: 201, api_id: 42, detail: 'vmPU…X9q4' }), 'Create account | 42 | /accounts/42 | vmPU…X9q4'],
 		[entry('PUT', '/accounts/42', { api_id: 42, body: {} }), 'Update account | 42 | /accounts/42'],
+		[entry('PUT', '/accounts/42', { api_id: 42, body: {}, detail: 'vmPU…X9q4' }), 'Update account | 42 | /accounts/42 | vmPU…X9q4'],
+		[entry('PUT', '/accounts/42', { api_id: 42, body: {}, status: 409, detail: 'revision conflict' }), 'Update account | 42 | /accounts/42'],
 		[entry('DELETE', '/accounts/42', { api_id: 42 }), 'Delete account | 42 | /accounts/42'],
 		[entry('POST', '/instances/sts-1/retire'), 'Retire agent | sts-1'],
 		[entry('PATCH', '/new/thing'), 'PATCH /api/v1/new/thing']

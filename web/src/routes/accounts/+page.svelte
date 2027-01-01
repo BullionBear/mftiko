@@ -34,6 +34,7 @@
 					<th>Kind</th>
 					<th>Exchange</th>
 					<th>UID</th>
+					<th>API key</th>
 					<th>Used by</th>
 				</tr>
 			</thead>
@@ -45,6 +46,7 @@
 						<td>{account.kind}</td>
 						<td>{#if account.exchange}<ExchangeMark exchange={account.exchange} alone />{:else}—{/if}</td>
 						<td>{account.exch_account_uid ?? '—'}</td>
+						<td class="mono nowrap">{account.api_key_hint ?? '—'}</td>
 						<td>
 							{#if account.referenced_by.length === 0}
 								—

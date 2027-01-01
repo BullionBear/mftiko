@@ -493,7 +493,7 @@ export interface paths {
         };
         /**
          * 取得帳號
-         * @description 讀 Postgres（E21-D029）。不含憑證、密文或指紋（E10-D063）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。
+         * @description 讀 Postgres（E21-D029）。不含憑證或密文，只有 `api_key_hint`（E10-D063、E21-D088）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。
          */
         get: operations["getAccount"];
         /**
@@ -796,7 +796,7 @@ export interface components {
             /** @description 對象，包含這個請求建立的。 */
             session_id?: string;
             api_id?: components["schemas"]["APIIDValue"];
-            /** @description 失敗時是錯誤的說明。OAuth 的 callback 是 `signed_in`、`linked` 或失敗的原因；撤銷 token 是它的名稱。 */
+            /** @description 失敗時是錯誤的說明。OAuth 的 callback 是 `signed_in`、`linked` 或失敗的原因；撤銷 token 是它的名稱；建立帳號與更換憑證是新的 `api_key_hint`，更新時沒有就是沒換（E21-D088）。 */
             detail?: string;
             /** @description 請求的 body，密碼與憑證已遮蔽。太大或不是 JSON 就省略。 */
             body?: unknown;
@@ -1163,9 +1163,10 @@ export interface components {
         };
         /** @enum {string} */
         KeyType: "hmac" | "ed25519";
-        /** @description 只寫不讀（E10-D011、E10-D063）。回應、log、`audit` 都不含明文或密文。 */
+        /** @description 只寫不讀（E10-D011、E10-D063）。回應、log、`audit` 都不含明文或密文，只有 `key` 的頭尾（E21-D088）。 */
         Credentials: {
             key_type: components["schemas"]["KeyType"];
+            /** @description 識別碼，不是祕密：讀取帳號看得到頭尾，見 `Account.api_key_hint`（E21-D088）。自己實作的種類要把祕密放在 `secret`。 */
             key: string;
             /** @description HMAC secret，或 PEM 編碼的 ed25519 私鑰。 */
             secret: string;
@@ -1229,7 +1230,7 @@ export interface components {
             };
         };
         /**
-         * @description 不含憑證、密文或指紋（E10-D063）。沒有 `td_instance`：同一個帳號可以在多個 TD instance 上各有一份副本（E21-D052、E21-D006）。
+         * @description 不含憑證或密文，只有 `api_key_hint`（E10-D063、E21-D088）。沒有 `td_instance`：同一個帳號可以在多個 TD instance 上各有一份副本（E21-D052、E21-D006）。
          *     沒有 `region`：它以前是單一 `td_instance` 的 region（E21-D054）。
          *     `revision` 是 Postgres 的 CAS 序號，從 1 起，成功的更新與軟刪除加 1，不是 store 的 revision（E21-D027）。
          *     `exchange` 由 kind 的 registry 推出，不另存（E21-D008、E21-D031）；平台不認得的 kind 是建立時寫的（E24-D024）。
@@ -1244,6 +1245,17 @@ export interface components {
             exchange?: string;
             /** @description 交易所帳戶識別（E21-D008、E21-D025）。回應會帶。 */
             exch_account_uid?: string;
+            /**
+             * @description 現在用的是哪一把 API key：頭尾各 4 個字元，中間是 `…`（E21-D088）。不到 16 個字元的 key 露得更少，至少遮住一半。
+             *     印不出來的字元是 `�`，例如一起貼上的換行。憑證解不開時省略。
+             * @example vmPU…X9q4
+             */
+            api_key_hint?: string;
+            /**
+             * Format: date-time
+             * @description 憑證最後一次設定的時間（UTC），建立也算。`4.2.0` 以前更新過的帳號沒有紀錄，省略，直到下一次更換。
+             */
+            credentials_changed_at?: string;
             settings: components["schemas"]["AccountSettings"];
             worker?: components["schemas"]["AccountWorker"];
             revision: components["schemas"]["Revision"];
@@ -2158,7 +2170,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 帳號。不含憑證、密文或指紋（E10-D063）。 */
+            /** @description 帳號。不含憑證或密文（E10-D063）。 */
             200: {
                 headers: {
                     [name: string]: unknown;

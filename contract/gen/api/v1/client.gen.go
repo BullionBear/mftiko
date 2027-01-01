@@ -144,7 +144,7 @@ type ClientInterface interface {
 
 	// GetAccount 取得帳號
 	//
-	// 讀 Postgres（E21-D029）。不含憑證、密文或指紋（E10-D063）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。.
+	// 讀 Postgres（E21-D029）。不含憑證或密文，只有 `api_key_hint`（E10-D063、E21-D088）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。.
 	//
 	// Corresponds with GET /accounts/{api_id} (the `GetAccount` operationId).
 	GetAccount(ctx context.Context, apiId APIID, params *GetAccountParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -586,7 +586,7 @@ func (c *Client) DeleteAccount(ctx context.Context, apiId APIID, params *DeleteA
 
 // GetAccount 取得帳號
 //
-// 讀 Postgres（E21-D029）。不含憑證、密文或指紋（E10-D063）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。.
+// 讀 Postgres（E21-D029）。不含憑證或密文，只有 `api_key_hint`（E10-D063、E21-D088）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。.
 //
 // Corresponds with GET /accounts/{api_id} (the `GetAccount` operationId).
 func (c *Client) GetAccount(ctx context.Context, apiId APIID, params *GetAccountParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -3226,7 +3226,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetAccountWithResponse 取得帳號
 	//
-	// 讀 Postgres（E21-D029）。不含憑證、密文或指紋（E10-D063）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。.
+	// 讀 Postgres（E21-D029）。不含憑證或密文，只有 `api_key_hint`（E10-D063、E21-D088）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -5806,7 +5806,7 @@ func (c *ClientWithResponses) DeleteAccountWithResponse(ctx context.Context, api
 
 // GetAccountWithResponse 取得帳號
 //
-// 讀 Postgres（E21-D029）。不含憑證、密文或指紋（E10-D063）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。.
+// 讀 Postgres（E21-D029）。不含憑證或密文，只有 `api_key_hint`（E10-D063、E21-D088）。已軟刪除的帳號省略 `include_deleted` 時回 404。store 不可用仍回 200。.
 //
 // Returns a wrapper object for the known response body format(s).
 //

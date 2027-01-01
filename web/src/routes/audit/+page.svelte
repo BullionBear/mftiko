@@ -126,6 +126,9 @@
 							{:else if operation.target}
 								<strong>{operation.target}</strong>
 							{/if}
+							{#if operation.key}
+								<span class="status">{entry.method === 'POST' ? 'API key' : 'new API key'} <span class="mono">{operation.key}</span></span>
+							{/if}
 						</td>
 						<td class="wrap" class:failed={!succeeded(entry)}>{resultOf(entry)}</td>
 						<td class="more">
