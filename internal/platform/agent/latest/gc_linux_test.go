@@ -147,3 +147,46 @@ func startWorker(t *testing.T, data string) string {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// GC between two layer downloads keeps the layers the pull already has, and nothing is held afterwards (E09-D101).
+func TestSourceGCDuringDownload(t *testing.T) {
+	reg := artifacttest.New(t)
+	s := newSource(t, reg)
+	_, layers := reg.PutLayers(t, repo, Tag, artifact.Manifest{
+		Schema: artifact.Schema, Kind: artifact.KindMDConn, Name: "a", Runtime: "go",
+		OS: "linux", Arch: "amd64", Entrypoint: []string{"one"}, Contracts: s.contracts,
+	}, "one", "two")
+	onDisk := func() int {
+		found, err := filepath.Glob(filepath.Join(s.cfg.DataDir, "layers", "sha256:*"))
+		if err != nil {
+			t.Error(err)
+		}
+		return len(found)
+	}
+	ran := false
+	reg.OnBlob(func(d string) {
+		if d != layers[1] {
+			return
+		}
+		ran = true
+		if err := s.GC(); err != nil {
+			t.Error(err)
+		}
+		if n := onDisk(); n != 1 {
+			t.Errorf("%d layers after GC during the download, want 1", n)
+		}
+	})
+	if err := s.step(context.Background()); err != nil || !ran {
+		t.Fatalf("step: %v, gc ran %v", err, ran)
+	}
+	// The ready image is kept, and names its layers. Without it only a hold would keep them.
+	s.mu.Lock()
+	s.cur = nil
+	s.mu.Unlock()
+	if err := s.GC(); err != nil {
+		t.Fatal(err)
+	}
+	if n := onDisk(); n != 0 {
+		t.Fatalf("%d layers still held after the pull", n)
+	}
+}
