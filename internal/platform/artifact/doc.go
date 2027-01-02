@@ -16,7 +16,8 @@
 // there is reused and its record is left as it is.
 // GC deletes every other rootfs, then layers no remaining rootfs references (E09-D056). An optional
 // second set keeps input layers that are still being pulled or unpacked. HoldLayers keeps digests
-// a caller is still using, including strategy layers between Pull and UnpackImage (E09-D073).
+// a caller is still using: every pull holds its layers from before the first download until the unpack
+// ends (E09-D073, E09-D101).
 // Catalog lists tags, resolves a tag to a digest, and reads a worker or data manifest without
 // downloading layers (E10-D056, E10-D012). Pull and PullData are unchanged: STS still fetches by digest.
 package artifact

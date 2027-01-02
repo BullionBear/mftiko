@@ -3,7 +3,12 @@
 package artifacttest
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +33,7 @@ type Registry struct {
 	blobs     map[string][]byte
 	manifests map[string][]byte
 	down      atomic.Bool
+	onBlob    atomic.Pointer[func(digest string)]
 }
 
 // New starts a registry that stops when the test ends.
@@ -44,6 +50,10 @@ func (r *Registry) Addr() string { return strings.TrimPrefix(r.srv.URL, "http://
 // SetDown makes every request fail with 503 while v is true, the way an unavailable registry does.
 func (r *Registry) SetDown(v bool) { r.down.Store(v) }
 
+// OnBlob runs f before each blob GET is answered. A pull downloads its layers in order, so when f sees a layer
+// the ones before it are on disk. f runs on the server's goroutine.
+func (r *Registry) OnBlob(f func(digest string)) { r.onBlob.Store(&f) }
+
 func (r *Registry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if r.down.Load() {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -54,7 +64,11 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case strings.Contains(rest, "/blobs/uploads/"):
 		r.upload(w, req, rest)
 	case strings.Contains(rest, "/blobs/"):
-		r.get(w, req, r.blobs, rest[strings.Index(rest, "/blobs/")+len("/blobs/"):], "application/octet-stream")
+		leaf := rest[strings.Index(rest, "/blobs/")+len("/blobs/"):]
+		if f := r.onBlob.Load(); f != nil && req.Method == http.MethodGet {
+			(*f)(leaf)
+		}
+		r.get(w, req, r.blobs, leaf, "application/octet-stream")
 	case strings.Contains(rest, "/manifests/"):
 		// Key by repository. A tag in one repository is not a tag in another.
 		i := strings.Index(rest, "/manifests/")
@@ -122,4 +136,46 @@ func (r *Registry) Push(t testing.TB, repository, tag, kind string, binary []byt
 		t.Fatal(err)
 	}
 	return img.Digest
+}
+
+// PutLayers stores an image of m with one layer per name, each holding one file of that name, so the same name in
+// two images is the same layer. It returns the image digest and the layer digests in order.
+func (r *Registry) PutLayers(t testing.TB, repository, tag string, m artifact.Manifest, names ...string) (image string, layers []string) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	put := func(mediaType string, body []byte) ocispec.Descriptor {
+		d := digest.FromBytes(body)
+		r.blobs[d.String()] = body
+		return ocispec.Descriptor{MediaType: mediaType, Digest: d, Size: int64(len(body))}
+	}
+	config, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	im := ocispec.Manifest{MediaType: ocispec.MediaTypeImageManifest, Config: put(artifact.MediaTypeConfig, config)}
+	im.SchemaVersion = 2
+	for _, name := range names {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(name))})
+		if err == nil {
+			_, err = tw.Write([]byte(name))
+		}
+		if err := errors.Join(err, tw.Close(), gz.Close()); err != nil {
+			t.Fatal(err)
+		}
+		desc := put(ocispec.MediaTypeImageLayerGzip, buf.Bytes())
+		im.Layers = append(im.Layers, desc)
+		layers = append(layers, desc.Digest.String())
+	}
+	raw, err := json.Marshal(im)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image = digest.FromBytes(raw).String()
+	r.manifests[repository+"\x00"+image] = raw
+	r.manifests[repository+"\x00"+tag] = raw
+	return image, layers
 }

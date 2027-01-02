@@ -234,9 +234,9 @@ func (c *Client) removeLayer(name string) error {
 	return nil
 }
 
-// HoldLayers keeps these layer digests across GC until release is called (E09-D073). A data pull holds
-// its layer before the download. A strategy pull holds Fetched.Layers after Pull returns and releases
-// when UnpackImage finishes. release is safe to call more than once. A digest that is not sha256 holds
+// HoldLayers keeps these layer digests across GC until release is called (E09-D073). A pull holds
+// its layers from OnLayers, before the first download, and releases when the unpack finishes or the pull
+// fails (E09-D101). Holds are counted, so two pulls can share a layer. release is safe to call more than once. A digest that is not sha256 holds
 // nothing and returns ErrRequest.
 func (c *Client) HoldLayers(digests []string) (release func(), err error) {
 	for _, d := range digests {

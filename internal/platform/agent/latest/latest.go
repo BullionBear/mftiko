@@ -165,9 +165,21 @@ func (s *Source) step(ctx context.Context) error {
 		}
 		s.mu.Unlock()
 	}()
+	// Until UnpackImage records them, GC has no rootfs that names these layers. Hold them from before the
+	// first download: GC can run between two layers (E09-D101).
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	fetched, err := s.client.Pull(ctx, artifact.Request{
 		Repository: s.cfg.Repository, Digest: dig, Kind: s.cfg.Kind, OS: s.cfg.OS, Arch: s.cfg.Arch,
 		Contracts: s.contracts, MaxBytes: s.cfg.MaxBytes,
+		OnLayers: func(digests []string) (err error) {
+			release, err = s.client.HoldLayers(digests)
+			return err
+		},
 	})
 	if err != nil {
 		return s.fail(dig, err)
@@ -175,13 +187,6 @@ func (s *Source) step(ctx context.Context) error {
 	if err := fetched.Manifest.CheckLaunchFields(); err != nil {
 		return s.fail(dig, &artifact.Error{Reason: artifact.ReasonBadManifest, Permanent: true, Err: err})
 	}
-	// Hold the layers Pull just wrote. Until UnpackImage records them, GC has no rootfs reference
-	// and would delete them (E09-D073, E12-D014). The download itself is not held.
-	release, err := s.client.HoldLayers(layerDigests(fetched.Layers))
-	if err != nil {
-		return s.fail(dig, err)
-	}
-	defer release()
 	root, err := s.client.UnpackImageFrom(ctx, fetched.Digest, s.cfg.Repository, fetched.Layers, artifact.UnpackLimits{})
 	if err != nil {
 		return s.fail(dig, err)
@@ -218,14 +223,6 @@ func (s *Source) fail(dig string, err error) error {
 	s.cfg.Log.Warn().Err(err).Str("kind", s.cfg.Kind).Str("digest", dig).Str("reason", reason).
 		Str("in_use", kept).Bool("permanent", artifact.Permanent(err)).Msg("worker artifact not updated")
 	return err
-}
-
-func layerDigests(layers []artifact.Layer) []string {
-	out := make([]string, len(layers))
-	for i, layer := range layers {
-		out[i] = layer.Digest
-	}
-	return out
 }
 
 func (s *Source) settle(reason string) {

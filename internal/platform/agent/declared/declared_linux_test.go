@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -119,4 +120,43 @@ func TestStoreReasons(t *testing.T) {
 	clock.Add(int64(time.Minute))
 	s.Want([]Ref{late})
 	wait(t, func() bool { ok, _, _ := s.Ready(late); return ok })
+}
+
+// GC between two layer downloads keeps the layers the pull already has, and nothing is held afterwards (E09-D101).
+func TestStoreGCDuringDownload(t *testing.T) {
+	reg := artifacttest.New(t)
+	s := open(t, reg, nil)
+	image, layers := reg.PutLayers(t, "desk/a", "v1", artifact.Manifest{
+		Schema: artifact.Schema, Kind: artifact.KindMDConn, Name: "a", Runtime: "go",
+		OS: runtime.GOOS, Arch: runtime.GOARCH, Entrypoint: []string{"one"}, Contracts: s.cfg.Contracts,
+	}, "one", "two")
+	onDisk := func() int {
+		found, err := filepath.Glob(filepath.Join(s.cfg.DataDir, "layers", "sha256:*"))
+		if err != nil {
+			t.Error(err)
+		}
+		return len(found)
+	}
+	ran := false
+	reg.OnBlob(func(d string) {
+		if d != layers[1] {
+			return
+		}
+		ran = true
+		if err := s.GC(); err != nil {
+			t.Error(err)
+		}
+		if n := onDisk(); n != 1 {
+			t.Errorf("%d layers after GC during the download, want 1", n)
+		}
+	})
+	if _, _, err := s.pull(context.Background(), Ref{reg.Addr() + "/desk/a", image}); err != nil || !ran {
+		t.Fatalf("pull: %v, gc ran %v", err, ran)
+	}
+	if err := s.GC(); err != nil {
+		t.Fatal(err)
+	}
+	if n := onDisk(); n != 0 {
+		t.Fatalf("%d layers still held after the pull", n)
+	}
 }

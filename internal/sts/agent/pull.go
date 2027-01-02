@@ -51,9 +51,9 @@ type puller struct {
 	jobs   map[string]*pullJob
 	inputs map[string]*inputJob
 
-	// afterHold, when set, runs after a strategy Pull's layers are held and before
-	// UnpackImage. Tests GC in that window (E09-D073). Production leaves it nil.
-	afterHold func(*artifact.Fetched)
+	// afterPull, when set, runs after a strategy Pull returns and before UnpackImage.
+	// Tests GC in that window (E09-D073). Production leaves it nil.
+	afterPull func(*artifact.Fetched)
 }
 
 type pullJob struct {
@@ -155,21 +155,25 @@ func (p *puller) run(req artifact.Request, ctx context.Context) {
 	req.Kind = artifact.KindStrategy
 	req.Contracts = sdk.Contracts()
 	req.MaxBytes = p.maxBytes
+	// Until UnpackImage records them, GC has no rootfs that names these layers. Hold them from before the
+	// first download: GC can run between two layers (E09-D101).
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	req.OnLayers = func(digests []string) (err error) {
+		release, err = p.client.HoldLayers(digests)
+		return err
+	}
 	fetched, err := p.client.Pull(ctx, req)
 	if err != nil {
 		p.finish(dig, "", artifact.Manifest{}, err)
 		return
 	}
-	// Hold the layers Pull just wrote. Until UnpackImage records them, GC has no
-	// rootfs reference and would delete them (E09-D073). The download itself is not held.
-	release, err := p.client.HoldLayers(layerDigests(fetched.Layers))
-	if err != nil {
-		p.finish(dig, "", artifact.Manifest{}, err)
-		return
-	}
-	defer release()
-	if p.afterHold != nil {
-		p.afterHold(fetched)
+	if p.afterPull != nil {
+		p.afterPull(fetched)
 	}
 	root, err := p.client.UnpackImageFrom(ctx, fetched.Digest, req.Repository, fetched.Layers, p.limits)
 	if err != nil {
@@ -177,14 +181,6 @@ func (p *puller) run(req artifact.Request, ctx context.Context) {
 		return
 	}
 	p.finish(dig, root, fetched.Manifest, nil)
-}
-
-func layerDigests(layers []artifact.Layer) []string {
-	out := make([]string, len(layers))
-	for i, layer := range layers {
-		out[i] = layer.Digest
-	}
-	return out
 }
 
 func (p *puller) finish(dig, rootfs string, m artifact.Manifest, err error) {

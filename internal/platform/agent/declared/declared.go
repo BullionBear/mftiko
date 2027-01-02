@@ -209,8 +209,20 @@ func (s *Store) pull(ctx context.Context, r Ref) (string, artifact.Manifest, err
 	case <-ctx.Done():
 		return "", artifact.Manifest{}, ctx.Err()
 	}
+	// Until UnpackImage records them, GC has no rootfs that names these layers. Hold them from before the
+	// first download: GC can run between two layers (E09-D101).
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	fetched, err := s.client.Pull(ctx, artifact.Request{
 		Repository: r.Repository, Digest: r.Digest, Kind: s.cfg.Kind, Contracts: s.cfg.Contracts, MaxBytes: s.cfg.MaxBytes,
+		OnLayers: func(digests []string) (err error) {
+			release, err = s.client.HoldLayers(digests)
+			return err
+		},
 	})
 	if err != nil {
 		return "", artifact.Manifest{}, err
@@ -218,16 +230,6 @@ func (s *Store) pull(ctx context.Context, r Ref) (string, artifact.Manifest, err
 	if err := fetched.Manifest.CheckLaunchFields(); err != nil {
 		return "", artifact.Manifest{}, &artifact.Error{Reason: artifact.ReasonBadManifest, Permanent: true, Err: err}
 	}
-	layers := make([]string, len(fetched.Layers))
-	for i, l := range fetched.Layers {
-		layers[i] = l.Digest
-	}
-	// Until UnpackImage records them, GC has no rootfs that names these layers (E09-D073).
-	release, err := s.client.HoldLayers(layers)
-	if err != nil {
-		return "", artifact.Manifest{}, err
-	}
-	defer release()
 	root, err := s.client.UnpackImageFrom(ctx, fetched.Digest, r.Repository, fetched.Layers, s.cfg.Limits)
 	return root, fetched.Manifest, err
 }

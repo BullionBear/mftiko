@@ -41,7 +41,7 @@ func TestStrategyLayersHeldBeforeUnpack(t *testing.T) {
 	var mu sync.Mutex
 	var hookErr error
 	hooked := false
-	p.afterHold = func(fetched *artifact.Fetched) {
+	p.afterPull = func(fetched *artifact.Fetched) {
 		err := gcBetweenPullAndUnpack(data, client, fetched)
 		mu.Lock()
 		hookErr = err

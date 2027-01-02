@@ -53,6 +53,8 @@ type Registry struct {
 // Request is one worker artifact, addressed by the image manifest digest (E09-D011). OS and Arch default to
 // the host. Contracts are the majors the caller needs; the manifest must contain every one of them (E09-D029).
 // MaxBytes is the limit on the config plus the layers; zero means DefaultMaxBytes (E09-D013).
+// OnLayers, when set, runs after the manifest and config have been checked and before the first layer
+// download, so the caller can hold every layer across GC (E09-D101). Its error ends the pull.
 type Request struct {
 	Repository string
 	Digest     string
@@ -61,6 +63,7 @@ type Request struct {
 	Arch       string
 	Contracts  []string
 	MaxBytes   int64
+	OnLayers   func(digests []string) error
 }
 
 // Layer is one verified layer in the cache. Path is ${DATA}/layers/<digest>.
@@ -259,6 +262,15 @@ func (c *Client) Pull(ctx context.Context, req Request) (*Fetched, error) {
 		return nil, permanent(ReasonContractsMismatch, fmt.Errorf("manifest has %q, need %q", m.Contracts, req.Contracts))
 	}
 
+	if req.OnLayers != nil {
+		digests := make([]string, len(manifest.Layers))
+		for i, layer := range manifest.Layers {
+			digests[i] = layer.Digest.String()
+		}
+		if err := req.OnLayers(digests); err != nil {
+			return nil, err
+		}
+	}
 	layers := make([]Layer, len(manifest.Layers))
 	for i, layer := range manifest.Layers {
 		path, err := ensureLayer(ctx, repo, c.layers, layer)
